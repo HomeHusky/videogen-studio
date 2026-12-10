@@ -1,0 +1,90 @@
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+from dotenv import load_dotenv
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(BASE_DIR / ".env")
+
+# Support Render persistent disk via DATA_DIR / DB_PATH env overrides
+DATA_DIR = Path(os.getenv("DATA_DIR", str(BASE_DIR / "data")))
+INBOX_DIR = DATA_DIR / "inbox"
+RAW_IMPORTS_DIR = DATA_DIR / "raw_imports"
+STAGING_DIR = DATA_DIR / "staging"
+REJECTED_DIR = DATA_DIR / "rejected"
+PUBLISHED_DIR = DATA_DIR / "published"
+CREDENTIALS_DIR = Path(os.getenv("CREDENTIALS_DIR", str(BASE_DIR / "credentials")))
+DB_PATH = Path(os.getenv("DB_PATH", str(BASE_DIR / "pipeline.db")))
+
+# Auth config (on Render set APP_AUTH_ENABLED=true, APP_USERNAME, APP_PASSWORD, WORKER_API_TOKEN)
+APP_AUTH_ENABLED = os.getenv("APP_AUTH_ENABLED", "false").lower() == "true"
+APP_USERNAME = os.getenv("APP_USERNAME", "admin")
+APP_PASSWORD = os.getenv("APP_PASSWORD", "videogen123")
+APP_SECRET_KEY = os.getenv("APP_SECRET_KEY", "videogen-local-dev-secret-change-on-render")
+WORKER_API_TOKEN = os.getenv("WORKER_API_TOKEN", "")
+
+for _d in (DATA_DIR, INBOX_DIR, RAW_IMPORTS_DIR, STAGING_DIR, REJECTED_DIR, PUBLISHED_DIR, CREDENTIALS_DIR):
+    _d.mkdir(parents=True, exist_ok=True)
+
+DEFAULT_CTA_POOL = [
+    "Part {next_part} in bio!",
+    "Check bio for the winner!",
+    "Watch Part {next_part} in bio to see who wins!",
+    "Who wins? Full result in bio!",
+]
+
+DEFAULT_SETTINGS: dict[str, Any] = {
+    "ai_auth_mode": os.getenv("AI_AUTH_MODE", "antigravity_native"),  # antigravity_native | api_key
+    "antigravity_model": os.getenv("ANTIGRAVITY_MODEL", "pro"),  # pro | flash
+    "gemini_api_key": os.getenv("GEMINI_API_KEY", ""),
+    "coder_model": os.getenv("CODER_MODEL", "gemini-2.5-pro"),
+    "reviewer_model": os.getenv("REVIEWER_MODEL", "gemini-2.5-flash"),
+    "watch_raw_imports": True,
+    "max_part_seconds": int(os.getenv("MAX_PART_SECONDS", "45")),
+    "min_part_seconds": 18,
+    "max_total_seconds": 135,
+    "min_qa_score": int(os.getenv("MIN_QA_SCORE", "80")),
+    "max_repair_rounds": int(os.getenv("MAX_REPAIR_ROUNDS", "2")),
+    "video_width": 1080,
+    "video_height": 1920,
+    "video_fps": 60,
+    "auto_run_enabled": os.getenv("AUTO_RUN_ENABLED", "false").lower() == "true",
+    "auto_run_time": os.getenv("AUTO_RUN_TIME", "06:00"),
+    "cta_pool": DEFAULT_CTA_POOL,
+    "gdrive_enabled": os.getenv("GDRIVE_ENABLED", "false").lower() == "true",
+    "gdrive_folder_id": os.getenv("GDRIVE_FOLDER_ID", ""),
+    "gdrive_auth_mode": os.getenv("GDRIVE_AUTH_MODE", "oauth"),  # oauth | service_account
+    "gdrive_credentials_path": os.getenv(
+        "GDRIVE_CREDENTIALS_PATH", str(CREDENTIALS_DIR / "gdrive_client_secret.json")
+    ),
+    "gdrive_token_path": os.getenv(
+        "GDRIVE_TOKEN_PATH", str(CREDENTIALS_DIR / "gdrive_token.json")
+    ),
+    "youtube_client_secret_path": os.getenv(
+        "YOUTUBE_CLIENT_SECRET_PATH", str(CREDENTIALS_DIR / "youtube_client_secret.json")
+    ),
+    "youtube_token_path": os.getenv(
+        "YOUTUBE_TOKEN_PATH", str(CREDENTIALS_DIR / "youtube_token.json")
+    ),
+    "tiktok_access_token": os.getenv("TIKTOK_ACCESS_TOKEN", ""),
+    "meta_access_token": os.getenv("META_ACCESS_TOKEN", ""),
+    "meta_ig_user_id": os.getenv("META_IG_USER_ID", ""),
+    "publish_webhook_url": os.getenv("PUBLISH_WEBHOOK_URL", ""),
+    "part_publish_interval_hours": int(os.getenv("PART_PUBLISH_INTERVAL_HOURS", "4")),
+    "default_platforms": ["youtube_shorts", "tiktok", "instagram_reels"],
+}
+
+
+def serialize_setting(val: Any) -> str:
+    return json.dumps(val, ensure_ascii=False)
+
+
+def deserialize_setting(raw: str, default: Any) -> Any:
+    try:
+        return json.loads(raw)
+    except Exception:
+        return default

@@ -1,0 +1,708 @@
+from __future__ import annotations
+
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from apscheduler.schedulers.background import BackgroundScheduler
+from apscheduler.triggers.cron import CronTrigger
+
+from app import db
+from app.agents.antigravity_bridge import dispatch_to_antigravity
+from app.agents.coder import build_external_video_prompt, generate_and_render_game
+from app.agents.reviewer import review_job_outputs
+from app.config import RAW_IMPORTS_DIR, STAGING_DIR
+from app.integrations.gdrive import upload_job_to_gdrive
+from app.integrations.publisher import build_english_metadata, publish_task_now
+from app.video_sdk.harness import run_simulation_harness
+from app.video_sdk.video_post import process_raw_video_dropin
+
+_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="video_worker")
+_scheduler = BackgroundScheduler()
+_lock = threading.Lock()
+_active_jobs: set[str] = set()
+
+
+def _log(job_id: str, stage: str, msg: str) -> None:
+    db.append_job_log(job_id, stage, msg)
+
+
+def process_single_job(job_id: str, user_override_feedback: str | None = None) -> None:
+    with _lock:
+        if job_id in _active_jobs:
+            return
+        _active_jobs.add(job_id)
+
+    try:
+        job = db.get_job(job_id)
+        if not job:
+            return
+        settings = db.get_settings()
+        batch = db.get_batch(job["batch_id"])
+        batch_name = batch["name"] if batch else job["batch_id"]
+        job_dir = STAGING_DIR / job["batch_id"] / job_id
+        job_dir.mkdir(parents=True, exist_ok=True)
+
+        max_repair = int(settings.get("max_repair_rounds", 2))
+        qa_feedback = user_override_feedback or job.get("user_note")
+        prev_code: str | None = None
+        if job.get("sim_code_path") and Path(job["sim_code_path"]).exists():
+            prev_code = Path(job["sim_code_path"]).read_text(encoding="utf-8")
+
+        final_qa: dict[str, Any] | None = None
+        last_parts: list[dict[str, Any]] = []
+        last_res = None
+
+        for round_idx in range(1, max_repair + 2):
+            db.update_job(job_id, status="CODING", attempt=round_idx, error_message=None)
+            _log(job_id, "STAGE_1", f"Starting dynamic game build round {round_idx}/{max_repair + 1}")
+
+            try:
+                res, sim_path = generate_and_render_game(
+                    job_dir=job_dir,
+                    title=job["title"],
+                    brief=job["brief"],
+                    image_paths=job["image_paths"],
+                    settings=settings,
+                    max_part_sec=int(job["max_part_sec"]),
+                    qa_feedback=qa_feedback,
+                    previous_code=prev_code,
+                    log_cb=lambda m: _log(job_id, "CODER", m),
+                )
+            except Exception as exc:
+                db.update_job(job_id, status="FAILED", error_message=str(exc))
+                _log(job_id, "ERROR", str(exc))
+                return
+
+            last_res = res
+            if sim_path.exists():
+                prev_code = sim_path.read_text(encoding="utf-8")
+
+            if not res.ok or not res.parts:
+                db.update_job(
+                    job_id,
+                    status="FAILED",
+                    sim_code_path=str(sim_path),
+                    error_message=res.error or "Render harness failed",
+                )
+                _log(job_id, "ERROR", res.error or "Render harness failed")
+                return
+
+            last_parts = db.replace_video_parts(job_id, res.parts)
+            db.update_job(
+                job_id,
+                status="QA_REVIEW",
+                seed=res.seed,
+                winner=res.winner,
+                total_duration=res.total_duration,
+                num_parts=len(last_parts),
+                sim_code_path=str(sim_path),
+                qa_sheet_path=res.qa_sheet_path,
+            )
+
+            _log(job_id, "STAGE_2", f"Running QA Reviewer Agent on {len(last_parts)} part(s)...")
+            qa_report = review_job_outputs(
+                job_dir=job_dir,
+                title=job["title"],
+                brief=job["brief"],
+                image_paths=job["image_paths"],
+                parts=last_parts,
+                winner=res.winner,
+                qa_sheet_path=res.qa_sheet_path,
+                sim_code_path=sim_path,
+                settings=settings,
+                log_cb=lambda m: _log(job_id, "QA", m),
+            )
+            final_qa = qa_report
+            db.update_job(
+                job_id,
+                qa_score=qa_report["total_score"],
+                qa_passed=1 if qa_report["passed"] else 0,
+                qa_report=qa_report,
+            )
+            _log(
+                job_id,
+                "QA",
+                f"Score: {qa_report['total_score']}/100 | Passed: {qa_report['passed']} | {qa_report.get('summary_vi', '')}",
+            )
+
+            if qa_report["passed"]:
+                break
+
+            if round_idx <= max_repair:
+                qa_feedback = (
+                    f"QA Reviewer rejected previous render (score {qa_report['total_score']}/100). "
+                    f"Hard fails: {qa_report.get('hard_fails')}. "
+                    f"Fix instructions: {qa_report.get('fix_instructions')}"
+                )
+                _log(job_id, "REPAIR", f"Sending QA feedback back to Coder Agent: {qa_feedback[:240]}")
+                db.update_job(job_id, status="REPAIRING")
+
+        if not final_qa or not final_qa["passed"]:
+            db.update_job(
+                job_id,
+                status="QA_FAILED",
+                error_message=f"QA score {final_qa['total_score'] if final_qa else 0}/100 below threshold or hard-fail.",
+            )
+            _refresh_batch_status(job["batch_id"])
+            return
+
+        # Stage 2.5: Optional Google Drive Upload
+        if settings.get("gdrive_enabled"):
+            db.update_job(job_id, status="UPLOADING_GDRIVE")
+            try:
+                gd = upload_job_to_gdrive(
+                    batch_name=batch_name,
+                    job_title=job["title"],
+                    parts=last_parts,
+                    qa_sheet_path=last_res.qa_sheet_path if last_res else None,
+                    settings=settings,
+                    log_cb=lambda m: _log(job_id, "GDRIVE", m),
+                )
+                for up in gd["parts"]:
+                    db.update_video_part_gdrive(up["part_id"], up["file_id"], up["web_link"])
+                db.update_job(job_id, gdrive_folder_url=gd["folder_url"])
+                _log(job_id, "GDRIVE", f"Uploaded to Google Drive: {gd['folder_url']}")
+            except Exception as exc:
+                _log(job_id, "GDRIVE_WARN", f"Google Drive upload failed (kept locally): {exc}")
+
+        db.update_job(job_id, status="PENDING_APPROVAL")
+        _log(job_id, "READY", "Ready for human review & final approval!")
+        _refresh_batch_status(job["batch_id"])
+
+    finally:
+        with _lock:
+            _active_jobs.discard(job_id)
+
+
+def _refresh_batch_status(batch_id: str) -> None:
+    jobs = db.list_jobs(batch_id=batch_id)
+    if not jobs:
+        return
+    running_states = {"QUEUED", "CODING", "RENDERING", "QA_REVIEW", "REPAIRING", "UPLOADING_GDRIVE"}
+    if any(j["status"] in running_states for j in jobs):
+        db.update_batch_status(batch_id, "RUNNING")
+    else:
+        db.update_batch_status(batch_id, "READY_FOR_REVIEW", finished_at=db.utc_now())
+
+
+def run_batch_async(batch_id: str) -> dict[str, Any]:
+    jobs = db.list_jobs(batch_id=batch_id)
+    target_jobs = [
+        j for j in jobs
+        if j.get("source_mode", "auto_code") == "auto_code"
+        and j["status"] in ("QUEUED", "FAILED", "QA_FAILED")
+    ]
+    if not target_jobs:
+        return {"started_jobs": 0, "mode": "none"}
+
+    settings = db.get_settings()
+    mode = (settings.get("ai_auth_mode") or "antigravity_native").lower()
+    db.update_batch_status(batch_id, "RUNNING", started_at=db.utc_now())
+
+    if mode != "api_key":
+        for j in target_jobs:
+            db.update_job(j["id"], status="QUEUED", error_message=None)
+            _log(j["id"], "DISPATCH", "Dispatching job to Antigravity Native Worker (0 API key)...")
+        disp = dispatch_to_antigravity(
+            batch_id=batch_id,
+            model=settings.get("antigravity_model") or "pro",
+        )
+        if disp.get("ok"):
+            cid = disp.get("conversation_id", "")
+            for j in target_jobs:
+                _log(j["id"], "ANTIGRAVITY", f"Worker spawned (conversation {cid}).")
+            return {
+                "started_jobs": len(target_jobs),
+                "mode": "antigravity_native",
+                "conversation_id": cid,
+            }
+        # Bridge unavailable (launched outside Antigravity) — leave QUEUED with instruction
+        for j in target_jobs:
+            _log(j["id"], "QUEUE", disp.get("error", "Waiting for Antigravity worker"))
+        return {
+            "started_jobs": len(target_jobs),
+            "mode": "antigravity_manual",
+            "message": disp.get("error"),
+        }
+
+    for j in target_jobs:
+        _executor.submit(process_single_job, j["id"])
+    return {"started_jobs": len(target_jobs), "mode": "api_key"}
+
+
+def run_job_async(job_id: str, note: str | None = None) -> dict[str, Any]:
+    if note is not None:
+        db.update_job(job_id, user_note=note)
+    db.update_job(job_id, status="QUEUED", error_message=None)
+    settings = db.get_settings()
+    mode = (settings.get("ai_auth_mode") or "antigravity_native").lower()
+
+    if mode != "api_key":
+        _log(job_id, "DISPATCH", "Dispatching single job to Antigravity Native Worker (0 API key)...")
+        disp = dispatch_to_antigravity(
+            job_id=job_id,
+            note=note,
+            model=settings.get("antigravity_model") or "pro",
+        )
+        if disp.get("ok"):
+            cid = disp.get("conversation_id", "")
+            _log(job_id, "ANTIGRAVITY", f"Worker spawned (conversation {cid}).")
+            return {"ok": True, "mode": "antigravity_native", "conversation_id": cid}
+        _log(job_id, "QUEUE", disp.get("error", "Waiting for Antigravity worker"))
+        return {"ok": True, "mode": "antigravity_manual", "message": disp.get("error")}
+
+    _executor.submit(process_single_job, job_id, note)
+    return {"ok": True, "mode": "api_key"}
+
+
+def process_raw_dropin_job(
+    job_id: str, raw_video_path: str, winner_name: str | None = None
+) -> dict[str, Any]:
+    """
+    Post-process a raw MP4 created in Google Flow / Muse AI / Gemini Web:
+    Normalize 9:16 -> Auto-Split -> Burn EN Bio CTA + Winner Card -> QA Agent -> GDrive -> Pending Approval.
+    """
+    with _lock:
+        if job_id in _active_jobs:
+            return db.get_job(job_id) or {}
+        _active_jobs.add(job_id)
+
+    try:
+        job = db.get_job(job_id)
+        if not job:
+            raise ValueError("Job not found")
+        settings = db.get_settings()
+        batch = db.get_batch(job["batch_id"])
+        batch_name = batch["name"] if batch else job["batch_id"]
+        job_dir = STAGING_DIR / job["batch_id"] / job_id
+        job_dir.mkdir(parents=True, exist_ok=True)
+
+        db.update_job(
+            job_id,
+            status="RENDERING",
+            raw_video_path=raw_video_path,
+            attempt=(job.get("attempt") or 0) + 1,
+            error_message=None,
+        )
+        _log(job_id, "DROP_IN", f"Processing raw video from Google Flow / Muse AI: {Path(raw_video_path).name}")
+
+        res = process_raw_video_dropin(
+            raw_video_path=Path(raw_video_path),
+            output_dir=job_dir,
+            max_part_sec=int(job["max_part_sec"]),
+            winner_name=winner_name,
+            width=int(settings.get("video_width", 1080)),
+            height=int(settings.get("video_height", 1920)),
+            fps=30,
+            cta_pool=settings.get("cta_pool"),
+            log_cb=lambda m: _log(job_id, "POST_PROC", m),
+        )
+        if not res.ok or not res.parts:
+            db.update_job(job_id, status="FAILED", error_message=res.error or "Post-processing failed")
+            _log(job_id, "ERROR", res.error or "Post-processing failed")
+            return db.get_job(job_id) or {}
+
+        parts = db.replace_video_parts(job_id, res.parts)
+        db.update_job(
+            job_id,
+            status="QA_REVIEW",
+            winner=res.winner,
+            total_duration=res.total_duration,
+            num_parts=len(parts),
+            qa_sheet_path=res.qa_sheet_path,
+        )
+
+        qa_report = review_job_outputs(
+            job_dir=job_dir,
+            title=job["title"],
+            brief=job["brief"],
+            image_paths=job["image_paths"],
+            parts=parts,
+            winner=res.winner,
+            qa_sheet_path=res.qa_sheet_path,
+            sim_code_path=None,
+            settings=settings,
+            log_cb=lambda m: _log(job_id, "QA", m),
+        )
+        db.update_job(
+            job_id,
+            qa_score=qa_report["total_score"],
+            qa_passed=1 if qa_report["passed"] else 0,
+            qa_report=qa_report,
+        )
+        _log(job_id, "QA", f"Score {qa_report['total_score']}/100 | Passed={qa_report['passed']}")
+
+        if not qa_report["passed"]:
+            db.update_job(job_id, status="QA_FAILED", error_message=qa_report.get("summary_vi"))
+            _refresh_batch_status(job["batch_id"])
+            return db.get_job(job_id) or {}
+
+        if settings.get("gdrive_enabled") and Path(settings.get("gdrive_token_path") or "").exists():
+            db.update_job(job_id, status="UPLOADING_GDRIVE")
+            try:
+                gd = upload_job_to_gdrive(
+                    batch_name=batch_name,
+                    job_title=job["title"],
+                    parts=parts,
+                    qa_sheet_path=res.qa_sheet_path,
+                    settings=settings,
+                    log_cb=lambda m: _log(job_id, "GDRIVE", m),
+                )
+                for up in gd["parts"]:
+                    db.update_video_part_gdrive(up["part_id"], up["file_id"], up["web_link"])
+                db.update_job(job_id, gdrive_folder_url=gd["folder_url"])
+            except Exception as exc:
+                _log(job_id, "GDRIVE_WARN", f"GDrive sync skipped: {exc}")
+
+        db.update_job(job_id, status="PENDING_APPROVAL")
+        _log(job_id, "READY", "Drop-in video processed & ready for human approval!")
+        _refresh_batch_status(job["batch_id"])
+        return db.get_job(job_id) or {}
+    finally:
+        with _lock:
+            _active_jobs.discard(job_id)
+
+
+def run_raw_dropin_async(job_id: str, raw_video_path: str, winner_name: str | None = None) -> None:
+    _executor.submit(process_raw_dropin_job, job_id, raw_video_path, winner_name)
+
+
+def _scan_raw_imports_folder() -> None:
+    settings = db.get_settings()
+    if not settings.get("watch_raw_imports", True):
+        return
+    processed_dir = RAW_IMPORTS_DIR / "_processed"
+    processed_dir.mkdir(parents=True, exist_ok=True)
+
+    for mp4 in sorted(RAW_IMPORTS_DIR.glob("*.mp4")):
+        if not mp4.is_file() or mp4.stat().st_size < 10_000:
+            continue
+        dest = processed_dir / f"{db.new_id('imp')}_{mp4.name}"
+        try:
+            mp4.rename(dest)
+        except Exception:
+            continue
+        batches = db.list_batches()
+        batch_id = batches[0]["id"] if batches else db.create_batch("Auto-Import Flow / Muse")["id"]
+        title = mp4.stem.replace("_", " ").replace("-", " ").strip().title() or "Imported Clip"
+        job = db.create_job(
+            batch_id=batch_id,
+            title=title,
+            brief=f"Auto-imported from raw_imports/{mp4.name} (Google Flow / Muse AI / Gemini Web).",
+            image_paths=[],
+            platforms=settings.get("default_platforms") or ["youtube_shorts", "tiktok"],
+            max_part_sec=int(settings.get("max_part_seconds", 45)),
+            source_mode="external_dropin",
+            external_prompt=build_external_video_prompt(title, title, int(settings.get("max_part_seconds", 45))),
+            initial_status="RENDERING",
+        )
+        run_raw_dropin_async(job["id"], str(dest), winner_name=None)
+
+
+def approve_job_and_schedule(job_id: str, platforms: list[str] | None = None) -> list[dict[str, Any]]:
+    job = db.get_job(job_id)
+    if not job:
+        raise ValueError("Job not found")
+    settings = db.get_settings()
+    chosen_platforms = platforms or job.get("platforms") or settings.get("default_platforms") or ["youtube_shorts"]
+    interval_hours = max(1, int(settings.get("part_publish_interval_hours", 4)))
+
+    created_tasks: list[dict[str, Any]] = []
+    base_time = datetime.now(timezone.utc) + timedelta(minutes=2)
+
+    for part in job["parts"]:
+        idx = part["part_index"]
+        total = part["total_parts"]
+        sched = (base_time + timedelta(hours=(idx - 1) * interval_hours)).isoformat()
+        title, caption = build_english_metadata(
+            job_title=job["title"],
+            winner=job.get("winner"),
+            part_index=idx,
+            total_parts=total,
+            cta_text=part.get("cta_text"),
+        )
+        for plat in chosen_platforms:
+            t = db.create_publish_task(
+                job_id=job_id,
+                part_id=part["id"],
+                platform=plat,
+                title=title,
+                caption=caption,
+                scheduled_at=sched,
+            )
+            created_tasks.append(t)
+
+    db.update_job(job_id, status="APPROVED")
+    _log(job_id, "APPROVED", f"Approved by user. Scheduled {len(created_tasks)} publish task(s).")
+    return created_tasks
+
+
+def reject_job(job_id: str) -> None:
+    db.update_job(job_id, status="REJECTED")
+    _log(job_id, "REJECTED", "Rejected by user during final review.")
+
+
+def execute_publish_task(task_id: str) -> dict[str, Any]:
+    tasks = db.list_publish_tasks()
+    task = next((t for t in tasks if t["id"] == task_id), None)
+    if not task:
+        raise ValueError("Publish task not found")
+    settings = db.get_settings()
+    db.update_publish_task(task_id, status="PUBLISHING", error_message=None)
+    try:
+        remote_url = publish_task_now(task, settings)
+        db.update_publish_task(
+            task_id,
+            status="PUBLISHED",
+            published_at=db.utc_now(),
+            remote_url=remote_url,
+            error_message=None,
+        )
+        return {"ok": True, "remote_url": remote_url}
+    except Exception as exc:
+        db.update_publish_task(task_id, status="FAILED", error_message=str(exc))
+        return {"ok": False, "error": str(exc)}
+
+
+def _scheduled_morning_run() -> None:
+    batches = db.list_batches()
+    for b in batches:
+        if b["status"] == "DRAFT":
+            run_batch_async(b["id"])
+
+
+def _scheduled_publish_poll() -> None:
+    now_iso = db.utc_now()
+    tasks = db.list_publish_tasks(status="SCHEDULED")
+    for t in tasks:
+        if t["scheduled_at"] <= now_iso:
+            _executor.submit(execute_publish_task, t["id"])
+
+
+def start_scheduler() -> None:
+    if _scheduler.running:
+        return
+    _scheduler.add_job(_scheduled_publish_poll, "interval", seconds=60, id="publish_poller", replace_existing=True)
+    _scheduler.add_job(_scan_raw_imports_folder, "interval", seconds=15, id="raw_import_watcher", replace_existing=True)
+    sync_schedule_from_settings()
+    _scheduler.start()
+
+
+def sync_schedule_from_settings() -> None:
+    settings = db.get_settings()
+    job_id = "daily_batch_runner"
+    if _scheduler.get_job(job_id):
+        _scheduler.remove_job(job_id)
+    if settings.get("auto_run_enabled"):
+        hhmm = str(settings.get("auto_run_time") or "06:00")
+        try:
+            hh, mm = [int(x) for x in hhmm.split(":")[:2]]
+        except Exception:
+            hh, mm = 6, 0
+        _scheduler.add_job(
+            _scheduled_morning_run,
+            CronTrigger(hour=hh, minute=mm),
+            id=job_id,
+            replace_existing=True,
+        )
+
+
+def run_demo_self_test(batch_id: str, max_part_sec: int = 20) -> dict[str, Any]:
+    """
+    Runs a built-in sandbox simulation through the EXACT same Harness -> Auto-Split ->
+    English Bio CTA -> Winner Banner -> QA Reviewer -> Pending Approval pipeline
+    so the user can test the entire Web App end-to-end immediately (even before setting GEMINI_API_KEY).
+    """
+    demo_code = '''
+import math
+import random
+from PIL import Image, ImageDraw
+from app.video_sdk import (
+    BaseGameSim, SimStatus, SAFE_TOP, SAFE_BOTTOM, SAFE_LEFT, SAFE_RIGHT,
+    load_font, draw_glow_circle, draw_rounded_badge,
+)
+
+class DemoOrbDuelSim(BaseGameSim):
+    def reset(self, seed: int) -> None:
+        self.rng = random.Random(seed)
+        self.time = 0.0
+        self.sound_events.clear()
+        self._combo_idx = 0
+        self.cx, self.cy = self.width // 2, 920
+        self.arena_r = 410
+        self.red_hp = 100.0
+        self.blue_hp = 100.0
+        self.orbs = [
+            {"team": "RED", "x": self.cx - 170.0, "y": self.cy - 40.0, "vx": 380.0, "vy": 260.0, "r": 46.0, "color": (244, 63, 94), "angle": 0.0},
+            {"team": "BLUE", "x": self.cx + 170.0, "y": self.cy + 40.0, "vx": -350.0, "vy": -290.0, "r": 46.0, "color": (56, 189, 248), "angle": 1.2},
+        ]
+        self.sparks = []
+        self._winner = None
+        self._tension = 0.2
+
+    def step(self, dt: float) -> None:
+        if self._winner:
+            return
+        speed_mult = 1.0 + min(1.3, self.time / 24.0)
+        # Gentle magnetic duel pull so orbs actively clash instead of orbiting forever
+        a, b = self.orbs[0], self.orbs[1]
+        pdx, pdy = b["x"] - a["x"], b["y"] - a["y"]
+        pdist = max(1.0, math.hypot(pdx, pdy))
+        pull = 420.0 * (1.5 if self.time > 18.0 else 1.0)
+        a["vx"] += (pdx / pdist) * pull * dt
+        a["vy"] += (pdy / pdist) * pull * dt
+        b["vx"] -= (pdx / pdist) * pull * dt
+        b["vy"] -= (pdy / pdist) * pull * dt
+
+        for o in self.orbs:
+            spd = math.hypot(o["vx"], o["vy"])
+            target_spd = 520.0 * speed_mult
+            if spd > 1.0:
+                o["vx"] = (o["vx"] / spd) * min(spd, target_spd)
+                o["vy"] = (o["vy"] / spd) * min(spd, target_spd)
+            o["angle"] += dt * 7.5 * speed_mult
+            o["x"] += o["vx"] * dt
+            o["y"] += o["vy"] * dt
+            dx, dy = o["x"] - self.cx, o["y"] - self.cy
+            dist = math.hypot(dx, dy)
+            max_d = self.arena_r - o["r"]
+            if dist > max_d and dist > 0:
+                nx, ny = dx / dist, dy / dist
+                o["x"] = self.cx + nx * max_d
+                o["y"] = self.cy + ny * max_d
+                dot = o["vx"] * nx + o["vy"] * ny
+                o["vx"] = (o["vx"] - 2 * dot * nx) + self.rng.uniform(-45, 45)
+                o["vy"] = (o["vy"] - 2 * dot * ny) + self.rng.uniform(-45, 45)
+                self.emit_note(wave="marimba", volume=0.22, pan=nx * 0.6)
+
+        dx, dy = b["x"] - a["x"], b["y"] - a["y"]
+        dist = math.hypot(dx, dy)
+        min_d = a["r"] + b["r"]
+        if dist < min_d and dist > 0:
+            nx, ny = dx / dist, dy / dist
+            overlap = min_d - dist
+            a["x"] -= nx * overlap * 0.55
+            a["y"] -= ny * overlap * 0.55
+            b["x"] += nx * overlap * 0.55
+            b["y"] += ny * overlap * 0.55
+            a["vx"], b["vx"] = -nx * 540.0 + self.rng.uniform(-90, 90), nx * 540.0 + self.rng.uniform(-90, 90)
+            a["vy"], b["vy"] = -ny * 540.0 + self.rng.uniform(-90, 90), ny * 540.0 + self.rng.uniform(-90, 90)
+
+            dmg_scale = 1.0 + (1.1 if self.time > 18.0 else 0.0)
+            if self.rng.random() < 0.54:
+                self.blue_hp = max(0.0, self.blue_hp - self.rng.uniform(3.2, 5.8) * dmg_scale)
+            else:
+                self.red_hp = max(0.0, self.red_hp - self.rng.uniform(3.2, 5.8) * dmg_scale)
+            self.emit_sfx(wave="boom", freq=220.0, duration=0.14, volume=0.35)
+            mx, my = (a["x"] + b["x"]) / 2, (a["y"] + b["y"]) / 2
+            for _ in range(10):
+                ang = self.rng.uniform(0, math.tau)
+                spd = self.rng.uniform(120, 420)
+                self.sparks.append([mx, my, math.cos(ang) * spd, math.sin(ang) * spd, 0.35])
+
+        self.sparks = [[x + vx * dt, y + vy * dt, vx * 0.94, vy * 0.94, life - dt] for x, y, vx, vy, life in self.sparks if life - dt > 0]
+        min_hp = min(self.red_hp, self.blue_hp)
+        self._tension = min(1.0, max(0.1, 1.0 - min_hp / 100.0 + (0.2 if abs(self.red_hp - self.blue_hp) < 15 else 0.0)))
+        if self.red_hp <= 0:
+            self._winner = "BLUE"
+        elif self.blue_hp <= 0:
+            self._winner = "RED"
+
+    def render(self, img: Image.Image, draw: ImageDraw.ImageDraw) -> None:
+        draw.rectangle((0, 0, self.width, self.height), fill=(9, 12, 22))
+        title = "SUDDEN DEATH!" if self.time > 20.0 else "BLADE DUEL: WHO WINS?"
+        draw_rounded_badge(draw, (110, SAFE_TOP, self.width - 110, SAFE_TOP + 96), title, fill=(18, 24, 42), outline=(250, 204, 21) if self.time > 20 else (56, 189, 248), font_size=44)
+
+        # HP bars inside safe zone
+        draw_rounded_badge(draw, (80, SAFE_TOP + 122, 510, SAFE_TOP + 196), f"RED  {int(self.red_hp)} HP", fill=(45, 16, 26), outline=(244, 63, 94), font_size=38)
+        draw_rounded_badge(draw, (570, SAFE_TOP + 122, 1000, SAFE_TOP + 196), f"BLUE  {int(self.blue_hp)} HP", fill=(14, 34, 52), outline=(56, 189, 248), font_size=38)
+
+        # Circular neon arena
+        r = self.arena_r
+        draw.ellipse((self.cx - r, self.cy - r, self.cx + r, self.cy + r), fill=(15, 20, 34), outline=(226, 232, 240), width=10)
+
+        for x, y, _, _, life in self.sparks:
+            sr = max(3, int(life * 20))
+            draw.ellipse((x - sr, y - sr, x + sr, y + sr), fill=(254, 240, 138))
+
+        for o in self.orbs:
+            # Spinning blade spikes
+            for k in range(4):
+                ang = o["angle"] + k * (math.pi / 2)
+                bx = o["x"] + math.cos(ang) * (o["r"] + 24)
+                by = o["y"] + math.sin(ang) * (o["r"] + 24)
+                draw.line((o["x"], o["y"], bx, by), fill=(250, 204, 21), width=10)
+            draw_glow_circle(draw, o["x"], o["y"], o["r"], o["color"])
+            hp = int(self.red_hp if o["team"] == "RED" else self.blue_hp)
+            fnt = load_font(34, bold=True)
+            tb = draw.textbbox((0, 0), str(hp), font=fnt)
+            draw.text((o["x"] - (tb[2] - tb[0]) / 2, o["y"] - (tb[3] - tb[1]) / 2 - 4), str(hp), fill=(15, 23, 42), font=fnt)
+
+        draw_rounded_badge(draw, (190, SAFE_BOTTOM - 90, self.width - 190, SAFE_BOTTOM), f"TIME  {self.time:04.1f}s", fill=(18, 24, 42), outline=(148, 163, 184), font_size=36)
+
+    def get_status(self) -> SimStatus:
+        return SimStatus(winner=self._winner, tension=self._tension, scores={"RED": self.red_hp, "BLUE": self.blue_hp})
+'''
+    job = db.create_job(
+        batch_id=batch_id,
+        title="Demo Blade Duel (Multi-Part Test)",
+        brief="Sandbox pipeline verification: Red vs Blue spinning blade orbs in circular arena with Sudden Death escalation.",
+        image_paths=[],
+        platforms=["youtube_shorts", "tiktok"],
+        max_part_sec=max_part_sec,
+    )
+    job_id = job["id"]
+    job_dir = STAGING_DIR / batch_id / job_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+    sim_path = job_dir / "sim.py"
+    sim_path.write_text(demo_code.strip(), encoding="utf-8")
+
+    settings = db.get_settings()
+    db.update_job(job_id, status="CODING", attempt=1)
+    res = run_simulation_harness(
+        sim_path=sim_path,
+        output_dir=job_dir,
+        max_part_sec=max_part_sec,
+        min_part_sec=10,
+        max_total_sec=90,
+        width=1080,
+        height=1920,
+        fps=30,
+        cta_pool=settings.get("cta_pool"),
+        log_cb=lambda m: _log(job_id, "DEMO", m),
+    )
+    if not res.ok or not res.parts:
+        db.update_job(job_id, status="FAILED", error_message=res.error)
+        return db.get_job(job_id) or {}
+
+    parts = db.replace_video_parts(job_id, res.parts)
+    qa_report = review_job_outputs(
+        job_dir=job_dir,
+        title=job["title"],
+        brief=job["brief"],
+        image_paths=[],
+        parts=parts,
+        winner=res.winner,
+        qa_sheet_path=res.qa_sheet_path,
+        sim_code_path=sim_path,
+        settings=settings,
+        log_cb=lambda m: _log(job_id, "QA", m),
+    )
+    db.update_job(
+        job_id,
+        status="PENDING_APPROVAL" if qa_report["passed"] else "QA_FAILED",
+        seed=res.seed,
+        winner=res.winner,
+        total_duration=res.total_duration,
+        num_parts=len(parts),
+        sim_code_path=str(sim_path),
+        qa_sheet_path=res.qa_sheet_path,
+        qa_score=qa_report["total_score"],
+        qa_passed=1 if qa_report["passed"] else 0,
+        qa_report=qa_report,
+    )
+    _refresh_batch_status(batch_id)
+    return db.get_job(job_id) or {}

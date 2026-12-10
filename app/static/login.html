@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Đăng nhập — VideoGen Studio</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+  <style>
+    .login-shell {
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 20px;
+      background: var(--bg-band);
+    }
+    .login-box {
+      width: 100%;
+      max-width: 380px;
+      background: var(--bg);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 28px 24px;
+    }
+    .login-box h1 {
+      margin: 14px 0 4px;
+      font-family: var(--font-display);
+      font-size: 22px;
+      letter-spacing: -0.02em;
+    }
+    .login-box p {
+      margin: 0 0 20px;
+      font-size: 13.5px;
+      color: var(--muted);
+    }
+    .login-err {
+      color: var(--danger);
+      background: var(--danger-soft);
+      padding: 9px 12px;
+      border-radius: 8px;
+      font-size: 13px;
+      margin-bottom: 12px;
+      display: none;
+    }
+  </style>
+</head>
+<body>
+  <div class="login-shell">
+    <div class="login-box">
+      <div class="brand">
+        <span class="brand-dot">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+        </span>
+        <span class="brand-name">VideoGen</span>
+      </div>
+      <h1>Đăng nhập</h1>
+      <p>Quản lý kịch bản, duyệt video và đồng bộ lịch tự chạy từ Antigravity.</p>
+      <div id="err" class="login-err"></div>
+      <form id="f">
+        <div style="margin-bottom:12px;">
+          <label class="field-label" for="u">Tài khoản</label>
+          <input id="u" type="text" required autocomplete="username" placeholder="admin" />
+        </div>
+        <div style="margin-bottom:18px;">
+          <label class="field-label" for="p">Mật khẩu</label>
+          <input id="p" type="password" required autocomplete="current-password" />
+        </div>
+        <button type="submit" class="btn btn-primary" style="width:100%;">Đăng nhập</button>
+      </form>
+    </div>
+  </div>
+  <script>
+    const saved = localStorage.getItem("vg_theme") || "light";
+    document.documentElement.setAttribute("data-theme", saved);
+    document.getElementById("f").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errEl = document.getElementById("err");
+      errEl.style.display = "none";
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({
+          username: document.getElementById("u").value,
+          password: document.getElementById("p").value,
+        }),
+      });
+      if (res.ok) {
+        window.location.href = "/";
+      } else {
+        const d = await res.json().catch(() => ({}));
+        errEl.textContent = d.detail || "Sai tài khoản hoặc mật khẩu.";
+        errEl.style.display = "block";
+      }
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,28 @@
+[project]
+name = "video-gen-pipeline"
+version = "0.1.0"
+description = "Autonomous Gemini-powered dynamic game video generation, QA review, Google Drive storage, and short-video publishing pipeline"
+requires-python = ">=3.10"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "python-multipart>=0.0.12",
+    "google-genai>=1.10.0",
+    "pillow>=10.4.0",
+    "numpy>=1.26.4",
+    "pydantic>=2.9.0",
+    "pydantic-settings>=2.6.0",
+    "apscheduler>=3.10.4",
+    "httpx>=0.27.2",
+    "google-api-python-client>=2.150.0",
+    "google-auth-oauthlib>=1.2.1",
+    "google-auth-httplib2>=0.2.0",
+    "python-dotenv>=1.0.1",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]

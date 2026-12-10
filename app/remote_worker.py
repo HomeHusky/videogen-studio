@@ -1,0 +1,252 @@
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+import httpx
+from dotenv import load_dotenv
+
+from app.config import BASE_DIR, DATA_DIR
+from app.video_sdk.harness import run_simulation_harness
+
+load_dotenv(BASE_DIR / ".env")
+
+REMOTE_WORK_DIR = DATA_DIR / "remote_work"
+REMOTE_WORK_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _get_base_url(cli_url: str | None) -> str:
+    url = (cli_url or os.getenv("REMOTE_APP_URL") or "http://127.0.0.1:8000").strip().rstrip("/")
+    return url
+
+
+def _build_client(base_url: str, token: str | None, username: str | None, password: str | None) -> httpx.Client:
+    tok = (token or os.getenv("WORKER_API_TOKEN") or "").strip()
+    user = (username or os.getenv("REMOTE_USERNAME") or os.getenv("APP_USERNAME") or "").strip()
+    pwd = (password or os.getenv("REMOTE_PASSWORD") or os.getenv("APP_PASSWORD") or "").strip()
+
+    is_local = "127.0.0.1" in base_url or "localhost" in base_url
+    headers: dict[str, str] = {}
+    if tok:
+        headers["Authorization"] = f"Bearer {tok}"
+        return httpx.Client(base_url=base_url, headers=headers, timeout=60.0, trust_env=not is_local)
+
+    client = httpx.Client(base_url=base_url, timeout=60.0, trust_env=not is_local)
+    if user and pwd:
+        r = client.post("/api/auth/login", json={"username": user, "password": pwd})
+        if r.status_code == 200:
+            data = r.json()
+            if data.get("token"):
+                client.headers["Authorization"] = f"Bearer {data['token']}"
+    return client
+
+
+def cmd_pull(args: argparse.Namespace) -> None:
+    base_url = _get_base_url(args.url)
+    with _build_client(base_url, args.token, args.username, args.password) as client:
+        params: dict[str, str] = {}
+        if args.batch_id:
+            params["batch_id"] = args.batch_id
+        if args.job_id:
+            params["job_id"] = args.job_id
+        r = client.get("/api/worker/queued", params=params)
+        r.raise_for_status()
+        payload = r.json()
+
+        local_jobs = []
+        for j in payload.get("jobs") or []:
+            jid = j["job_id"]
+            work_dir = REMOTE_WORK_DIR / jid
+            work_dir.mkdir(parents=True, exist_ok=True)
+
+            local_imgs: list[str] = []
+            for idx, img_url in enumerate(j.get("image_urls") or [], start=1):
+                ir = client.get(img_url)
+                if ir.status_code == 200:
+                    ext = Path(img_url.split("?")[0]).suffix or ".png"
+                    dest = work_dir / f"ref_{idx}{ext}"
+                    dest.write_bytes(ir.content)
+                    local_imgs.append(str(dest))
+
+            meta = {
+                "job_id": jid,
+                "batch_id": j["batch_id"],
+                "batch_name": j["batch_name"],
+                "title": j["title"],
+                "brief": j["brief"],
+                "max_part_sec": j["max_part_sec"],
+                "status": j["status"],
+                "user_note": j.get("user_note"),
+                "image_paths": local_imgs,
+                "work_dir": str(work_dir),
+                "sim_code_path": str(work_dir / "sim.py"),
+                "settings": payload.get("settings") or {},
+            }
+            (work_dir / "job_meta.json").write_text(
+                json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8"
+            )
+            local_jobs.append(meta)
+
+        print(json.dumps({
+            "remote_url": base_url,
+            "count": len(local_jobs),
+            "settings": payload.get("settings") or {},
+            "jobs": local_jobs,
+        }, indent=2, ensure_ascii=False))
+
+
+def cmd_status(args: argparse.Namespace) -> None:
+    base_url = _get_base_url(args.url)
+    with _build_client(base_url, args.token, args.username, args.password) as client:
+        r = client.post(
+            f"/api/worker/jobs/{args.job_id}/status",
+            json={"status": args.status, "stage": args.stage, "msg": args.msg},
+        )
+        r.raise_for_status()
+        print(json.dumps(r.json(), ensure_ascii=False))
+
+
+def cmd_render(args: argparse.Namespace) -> None:
+    work_dir = REMOTE_WORK_DIR / args.job_id
+    meta_path = work_dir / "job_meta.json"
+    if not meta_path.exists():
+        raise SystemExit(f"Missing {meta_path}. Run `pull` first.")
+    meta = json.loads(meta_path.read_text(encoding="utf-8-sig"))
+    sim_path = Path(args.sim_path) if args.sim_path else (work_dir / "sim.py")
+    if not sim_path.exists():
+        raise SystemExit(f"Missing sim.py at {sim_path}")
+
+    settings = meta.get("settings") or {}
+    res = run_simulation_harness(
+        sim_path=sim_path,
+        output_dir=work_dir,
+        max_part_sec=int(meta.get("max_part_sec", 45)),
+        min_part_sec=14,
+        max_total_sec=135,
+        width=1080,
+        height=1920,
+        fps=int(args.fps or 30),
+        cta_pool=settings.get("cta_pool"),
+    )
+    if not res.ok or not res.parts:
+        print(json.dumps({"ok": False, "error": res.error}, indent=2, ensure_ascii=False))
+        sys.exit(1)
+
+    out = {
+        "ok": True,
+        "job_id": args.job_id,
+        "winner": res.winner,
+        "seed": res.seed,
+        "total_duration": res.total_duration,
+        "qa_sheet_path": res.qa_sheet_path,
+        "parts": res.parts,
+    }
+    (work_dir / "render_result.json").write_text(json.dumps(out, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(json.dumps(out, indent=2, ensure_ascii=False))
+
+
+def cmd_push(args: argparse.Namespace) -> None:
+    base_url = _get_base_url(args.url)
+    work_dir = REMOTE_WORK_DIR / args.job_id
+    rr_path = work_dir / "render_result.json"
+    if not rr_path.exists():
+        raise SystemExit(f"Missing {rr_path}. Run `render` first.")
+    rr = json.loads(rr_path.read_text(encoding="utf-8-sig"))
+
+    qa_report: dict[str, Any] = {}
+    if args.qa_file and Path(args.qa_file).exists():
+        qa_report = json.loads(Path(args.qa_file).read_text(encoding="utf-8-sig"))
+
+    gd_parts_map: dict[int, dict[str, str]] = {}
+    if args.gdrive_parts_json:
+        for item in json.loads(args.gdrive_parts_json):
+            gd_parts_map[int(item["part_index"])] = item
+
+    parts_payload = []
+    for p in rr.get("parts") or []:
+        gd = gd_parts_map.get(int(p["part_index"])) or {}
+        parts_payload.append({
+            "part_index": p["part_index"],
+            "total_parts": p["total_parts"],
+            "file_path": p.get("file_path") or "",
+            "duration": p["duration"],
+            "has_cta": p.get("has_cta", False),
+            "cta_text": p.get("cta_text"),
+            "is_final": p.get("is_final", False),
+            "gdrive_file_id": gd.get("file_id"),
+            "gdrive_web_link": gd.get("web_link"),
+        })
+
+    qa_score = int(qa_report.get("total_score", 85))
+    qa_passed = bool(qa_report.get("passed", qa_score >= 80 and not qa_report.get("hard_fails")))
+
+    with _build_client(base_url, args.token, args.username, args.password) as client:
+        qa_sheet = rr.get("qa_sheet_path")
+        if qa_sheet and Path(qa_sheet).exists():
+            with Path(qa_sheet).open("rb") as f:
+                client.post(
+                    f"/api/worker/jobs/{args.job_id}/qa-sheet",
+                    files={"file": ("qa_sheet.jpg", f, "image/jpeg")},
+                )
+
+        r = client.post(
+            f"/api/worker/jobs/{args.job_id}/complete",
+            json={
+                "winner": rr.get("winner"),
+                "seed": rr.get("seed"),
+                "total_duration": rr.get("total_duration", 0.0),
+                "qa_score": qa_score,
+                "qa_passed": qa_passed,
+                "qa_report": qa_report,
+                "gdrive_folder_url": args.gdrive_folder_url or None,
+                "parts": parts_payload,
+            },
+        )
+        r.raise_for_status()
+        print(json.dumps(r.json(), indent=2, ensure_ascii=False))
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Sync local Antigravity /schedule Worker with Render Web App")
+    parser.add_argument("--url", default=None, help="Remote Web App URL (default: REMOTE_APP_URL env)")
+    parser.add_argument("--token", default=None, help="Bearer WORKER_API_TOKEN")
+    parser.add_argument("--username", default=None, help="Web App login username")
+    parser.add_argument("--password", default=None, help="Web App login password")
+
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_pull = sub.add_parser("pull")
+    p_pull.add_argument("--batch-id", default=None)
+    p_pull.add_argument("--job-id", default=None)
+    p_pull.set_defaults(func=cmd_pull)
+
+    p_st = sub.add_parser("status")
+    p_st.add_argument("job_id")
+    p_st.add_argument("status")
+    p_st.add_argument("--stage", default=None)
+    p_st.add_argument("--msg", default="")
+    p_st.set_defaults(func=cmd_status)
+
+    p_ren = sub.add_parser("render")
+    p_ren.add_argument("job_id")
+    p_ren.add_argument("--sim-path", default=None)
+    p_ren.add_argument("--fps", type=int, default=30)
+    p_ren.set_defaults(func=cmd_render)
+
+    p_push = sub.add_parser("push")
+    p_push.add_argument("job_id")
+    p_push.add_argument("--qa-file", required=True)
+    p_push.add_argument("--gdrive-folder-url", default="")
+    p_push.add_argument("--gdrive-parts-json", default="[]")
+    p_push.set_defaults(func=cmd_push)
+
+    args = parser.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>VideoGen Studio</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- TOP HEADER -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#ideas" onclick="switchView('ideas'); return false;">
+        <span class="brand-dot">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+        </span>
+        <span class="brand-name">VideoGen</span>
+      </a>
+
+      <nav class="desktop-tabs" aria-label="Điều hướng chính">
+        <button class="tab-btn active" data-view="ideas" onclick="switchView('ideas')">
+          Ý tưởng <span id="tab-cnt-ideas" class="count-dot">0</span>
+        </button>
+        <button class="tab-btn" data-view="review" onclick="switchView('review')">
+          Duyệt <span id="tab-cnt-review" class="count-dot">0</span>
+        </button>
+        <button class="tab-btn" data-view="schedule" onclick="switchView('schedule')">
+          Lịch đăng <span id="tab-cnt-schedule" class="count-dot">0</span>
+        </button>
+      </nav>
+
+      <div class="topbar-right">
+        <span id="engine-pill" class="pill ok" title="Trạng thái Antigravity Native Engine">
+          <span class="dot"></span><span id="engine-pill-txt">0 API key</span>
+        </span>
+        <button class="icon-btn" id="btn-theme" onclick="toggleTheme()" title="Đổi giao diện Sáng / Tối" aria-label="Đổi giao diện">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+        </button>
+        <button class="icon-btn" id="btn-settings" data-view="settings" onclick="switchView('settings')" title="Cài đặt" aria-label="Cài đặt">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- VIEW 1: Ý TƯỞNG & DANH SÁCH CHẠY -->
+    <section id="view-ideas" class="view active">
+      <div class="section-bar">
+        <div class="batch-strip">
+          <select id="batch-select" class="batch-select" onchange="selectBatch(this.value)" aria-label="Chọn batch"></select>
+          <button type="button" class="btn btn-sm" onclick="openNewBatchModal()">+ Batch mới</button>
+        </div>
+        <button type="button" class="btn btn-primary" onclick="runSelectedBatch()">
+          <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+          Chạy batch
+        </button>
+      </div>
+
+      <!-- Flat Composer Band -->
+      <div class="composer-band">
+        <div class="composer-inner">
+          <div class="segmented" id="mode-seg">
+            <button type="button" class="active" data-mode="auto_code" onclick="setMode('auto_code')">Tự tạo từ ảnh &amp; kịch bản</button>
+            <button type="button" data-mode="external_dropin" onclick="setMode('external_dropin')">Có sẵn .mp4 (Flow / Muse)</button>
+          </div>
+          <input type="hidden" id="job-source-mode" value="auto_code" />
+
+          <form id="job-form" onsubmit="submitJob(event)">
+            <div class="form-grid">
+              <div>
+                <label class="field-label" for="job-title">Tên ý tưởng game</label>
+                <input id="job-title" type="text" required placeholder="VD: Đấu trường chiếm lãnh thổ / Vòng cung công thành" />
+              </div>
+              <div>
+                <label class="field-label" for="job-max-part">Tối đa / Part (giây)</label>
+                <input id="job-max-part" type="number" min="15" max="90" value="45" />
+              </div>
+            </div>
+
+            <div>
+              <label class="field-label" for="job-brief">Mô tả kịch bản (viết tiếng Việt — video xuất 100% tiếng Anh, bắt buộc có bên thắng)</label>
+              <textarea id="job-brief" required placeholder="Mô tả luật chơi, đối kháng giữa các phe, cách thắng và điểm cao trào..."></textarea>
+            </div>
+
+            <div class="drop-row">
+              <div id="dropzone" class="upload-trigger" onclick="document.getElementById('job-images').click()">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+                <span>Thêm ảnh minh họa</span>
+                <input id="job-images" type="file" accept="image/*" multiple style="display:none;" />
+              </div>
+
+              <button type="submit" class="btn btn-ink">Thêm vào batch</button>
+            </div>
+
+            <div id="image-previews" class="thumb-strip"></div>
+          </form>
+        </div>
+      </div>
+
+      <!-- Flat Hairline Queue & Live Progress -->
+      <div class="list-section">
+        <div class="eyebrow" id="queue-eyebrow">Danh sách trong batch</div>
+        <div id="jobs-list"></div>
+      </div>
+    </section>
+
+    <!-- VIEW 2: DUYỆT VIDEO (APPROVAL STUDIO) -->
+    <section id="view-review" class="view">
+      <div class="section-bar">
+        <div>
+          <h1 class="section-title">Chờ duyệt</h1>
+          <p class="section-sub">Video đã qua QA Agent (0% tiếng Việt · Có bên thắng · Đủ Bio CTA). Duyệt để tự lên lịch đăng.</p>
+        </div>
+      </div>
+      <div id="review-list"></div>
+    </section>
+
+    <!-- VIEW 3: LỊCH ĐĂNG -->
+    <section id="view-schedule" class="view">
+      <div class="section-bar">
+        <div>
+          <h1 class="section-title">Lịch đăng</h1>
+          <p class="section-sub">Các Part được giãn cách tự động và đính kèm tiêu đề tiếng Anh.</p>
+        </div>
+      </div>
+
+      <div class="filter-bar" id="pub-filters">
+        <button class="filter-pill active" onclick="setPubFilter('ALL', this)">Tất cả</button>
+        <button class="filter-pill" onclick="setPubFilter('SCHEDULED', this)">Đã lên lịch</button>
+        <button class="filter-pill" onclick="setPubFilter('PUBLISHED', this)">Đã đăng</button>
+        <button class="filter-pill" onclick="setPubFilter('FAILED', this)">Lỗi</button>
+      </div>
+
+      <div id="schedule-list"></div>
+    </section>
+
+    <!-- VIEW 4: CÀI ĐẶT -->
+    <section id="view-settings" class="view">
+      <div class="section-bar">
+        <div>
+          <h1 class="section-title">Cài đặt</h1>
+          <p class="section-sub">Quản lý engine 0 API key, luật xuất video, Google Drive và lịch đăng.</p>
+        </div>
+        <button class="btn btn-primary" onclick="saveSettings()">Lưu thay đổi</button>
+      </div>
+
+      <div class="settings-section">
+        <div class="settings-info">
+          <h3>Antigravity Engine</h3>
+          <p>Chạy bằng tài khoản Google Pro đã đăng nhập trong Antigravity. Không cần API key.</p>
+        </div>
+        <div class="settings-fields">
+          <div class="field-row-2">
+            <div>
+              <label class="field-label">Trạng thái kết nối</label>
+              <div id="set-agy-status" class="pill ok"><span class="dot"></span>Đang kiểm tra...</div>
+            </div>
+            <div>
+              <label class="field-label" for="set-agy-model">Model ưu tiên</label>
+              <select id="set-agy-model">
+                <option value="pro">Pro (Đẹp, ổn định nhất)</option>
+                <option value="flash">Flash (Nhanh)</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label class="field-label">Lệnh chạy tự động mỗi sáng qua /schedule trong Antigravity</label>
+            <div id="schedule-prompt-box" class="code-snippet"></div>
+            <button type="button" class="text-link" onclick="copySchedulePrompt()">Copy lệnh /schedule</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="settings-section">
+        <div class="settings-info">
+          <h3>Luật video &amp; QA</h3>
+          <p>Các rule bắt buộc tự động ép trước khi gửi bạn duyệt.</p>
+        </div>
+        <div class="settings-fields">
+          <div class="field-row-3">
+            <div>
+              <label class="field-label" for="set-max-part">Max giây / Part</label>
+              <input id="set-max-part" type="number" min="15" max="90" value="45" />
+            </div>
+            <div>
+              <label class="field-label" for="set-min-qa">Điểm QA tối thiểu</label>
+              <input id="set-min-qa" type="number" min="50" max="100" value="80" />
+            </div>
+            <div>
+              <label class="field-label" for="set-part-interval">Cách nhau (giờ)</label>
+              <input id="set-part-interval" type="number" min="1" max="72" value="4" />
+            </div>
+          </div>
+
+          <div>
+            <label class="field-label" for="set-cta-pool">Câu CTA tiếng Anh cuối các Part trước (dùng {next_part})</label>
+            <textarea id="set-cta-pool"></textarea>
+          </div>
+
+          <div class="toggle-line">
+            <div>
+              <div style="font-weight:600;font-size:13.5px;">Tự xử lý .mp4 thả vào thư mục raw_imports</div>
+              <div class="mono" id="raw-imports-path" style="font-size:12px;color:var(--quiet);">d:\video_gen\data\raw_imports</div>
+            </div>
+            <label class="switch"><input id="set-watch-raw" type="checkbox" checked /><span class="slider"></span></label>
+          </div>
+        </div>
+      </div>
+
+      <div class="settings-section">
+        <div class="settings-info">
+          <h3>Google Drive &amp; Đăng bài</h3>
+          <p>Đồng bộ video đã duyệt lên Drive và tự đẩy lên YouTube Shorts, TikTok, Reels.</p>
+        </div>
+        <div class="settings-fields">
+          <div class="toggle-line">
+            <div>
+              <div style="font-weight:600;font-size:13.5px;">Tự động lưu video lên Google Drive</div>
+              <div style="font-size:12.5px;color:var(--quiet);">Antigravity dùng plugin Drive đã kết nối sẵn</div>
+            </div>
+            <label class="switch"><input id="set-gdrive-enabled" type="checkbox" /><span class="slider"></span></label>
+          </div>
+
+          <div>
+            <label class="field-label" for="set-gdrive-folder">Google Drive Folder ID</label>
+            <input id="set-gdrive-folder" type="text" placeholder="Để trống sẽ tự tạo VideoGen_Pipeline" />
+          </div>
+
+          <div>
+            <label class="field-label" for="set-webhook-url">Publish Webhook URL (Postiz / n8n / Make — tùy chọn)</label>
+            <input id="set-webhook-url" type="text" placeholder="https://..." />
+          </div>
+
+          <div>
+            <label class="field-label">Nền tảng mặc định khi duyệt</label>
+            <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:13.5px;">
+              <label style="display:inline-flex;align-items:center;gap:6px;"><input type="checkbox" name="def-plat" value="youtube_shorts" checked /> YouTube Shorts</label>
+              <label style="display:inline-flex;align-items:center;gap:6px;"><input type="checkbox" name="def-plat" value="tiktok" checked /> TikTok</label>
+              <label style="display:inline-flex;align-items:center;gap:6px;"><input type="checkbox" name="def-plat" value="instagram_reels" /> IG Reels</label>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- MOBILE FIXED BOTTOM TAB BAR (< 768px) -->
+  <nav class="mobile-nav" aria-label="Điều hướng di động">
+    <button class="mnav-btn active" data-view="ideas" onclick="switchView('ideas')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M12 8v8M8 12h8"/></svg>
+      <span>Ý tưởng</span>
+    </button>
+    <button class="mnav-btn" data-view="review" onclick="switchView('review')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+      <span>Duyệt</span>
+      <span id="m-cnt-review" class="mnav-badge" style="display:none;">0</span>
+    </button>
+    <button class="mnav-btn" data-view="schedule" onclick="switchView('schedule')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+      <span>Lịch đăng</span>
+    </button>
+    <button class="mnav-btn" data-view="settings" onclick="switchView('settings')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      <span>Cài đặt</span>
+    </button>
+  </nav>
+
+  <!-- MODAL: NEW BATCH -->
+  <div id="batch-modal" class="modal-bg" onclick="if(event.target===this) closeModal('batch-modal')">
+    <div class="modal">
+      <h3>Tạo batch mới</h3>
+      <input id="new-batch-name" type="text" placeholder="VD: Batch tối 11/12" style="margin-top:8px;" />
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">
+        <button class="btn btn-ghost" onclick="closeModal('batch-modal')">Hủy</button>
+        <button class="btn btn-primary" onclick="confirmCreateBatch()">Tạo batch</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: REGENERATE -->
+  <div id="regen-modal" class="modal-bg" onclick="if(event.target===this) closeModal('regen-modal')">
+    <div class="modal">
+      <h3>Yêu cầu sửa lại video</h3>
+      <div class="chip-row">
+        <button type="button" class="chip-btn" onclick="addRegenChip('Tăng tốc độ 2 giây đầu để giữ chân người xem.')">+ Hook nhanh hơn</button>
+        <button type="button" class="chip-btn" onclick="addRegenChip('Thêm pha lật kèo kịch tính hơn ở cuối trận.')">+ Kịch tính hơn</button>
+        <button type="button" class="chip-btn" onclick="addRegenChip('Làm chữ và màu nổi bật, dễ đọc hơn trên điện thoại.')">+ Rõ nét hơn</button>
+      </div>
+      <textarea id="regen-note" placeholder="Nhập ghi chú chỉnh sửa..."></textarea>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
+        <button class="btn btn-ghost" onclick="closeModal('regen-modal')">Hủy</button>
+        <button class="btn btn-primary" onclick="confirmRegen()">Chạy lại</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: QA SHEET LIGHTBOX -->
+  <div id="sheet-modal" class="modal-bg" onclick="if(event.target===this) closeModal('sheet-modal')">
+    <div class="modal wide">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <h3 style="margin:0;">QA Frame Sheet</h3>
+        <button class="btn btn-ghost btn-sm" onclick="closeModal('sheet-modal')">Đóng</button>
+      </div>
+      <img id="sheet-img" class="modal-img" src="" alt="QA Sheet" />
+    </div>
+  </div>
+
+  <div id="toast-wrap" class="toast-wrap"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

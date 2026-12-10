@@ -1,0 +1,651 @@
+let state = {
+  view: "ideas",
+  batches: [],
+  jobs: [],
+  publishTasks: [],
+  settings: {},
+  selectedBatchId: null,
+  activePartByJob: {},
+  safeZoneByJob: {},
+  openLogByJob: {},
+  pubFilter: "ALL",
+  stagedFiles: [],
+  regenJobId: null,
+  settingsLoaded: false,
+};
+
+const STATUS_VI = {
+  QUEUED: ["Chờ chạy", ""],
+  AWAITING_VIDEO: ["Chờ file .mp4", "warn"],
+  CODING: ["Đang viết game...", "brand"],
+  RENDERING: ["Đang render...", "brand"],
+  QA_REVIEW: ["Đang chấm QA...", "brand"],
+  REPAIRING: ["Đang tự sửa...", "warn"],
+  UPLOADING_GDRIVE: ["Đang tải lên Drive...", "brand"],
+  PENDING_APPROVAL: ["Chờ duyệt", "ok"],
+  APPROVED: ["Đã duyệt", "ok"],
+  PUBLISHED: ["Đã đăng", "ok"],
+  SCHEDULED: ["Đã lên lịch", "brand"],
+  PUBLISHING: ["Đang đăng...", "warn"],
+  FAILED: ["Lỗi", "danger"],
+  QA_FAILED: ["Chưa đạt QA", "danger"],
+  REJECTED: ["Đã loại", "danger"],
+};
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }[c]));
+}
+
+function toast(msg) {
+  const wrap = document.getElementById("toast-wrap");
+  const el = document.createElement("div");
+  el.className = "toast";
+  el.textContent = msg;
+  wrap.appendChild(el);
+  setTimeout(() => el.remove(), 3200);
+}
+
+async function api(url, opts = {}) {
+  const res = await fetch(url, opts);
+  if (res.status === 401) {
+    window.location.href = "/login";
+    throw new Error("Cần đăng nhập");
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+function pillHtml(status) {
+  const [label, cls] = STATUS_VI[status] || [status, ""];
+  return `<span class="pill ${cls}"><span class="dot"></span>${esc(label)}</span>`;
+}
+
+// Theme (Warm Editorial Light default, Warm Charcoal Dark optional)
+function initTheme() {
+  const saved = localStorage.getItem("vg_theme") || "light";
+  document.documentElement.setAttribute("data-theme", saved);
+}
+function toggleTheme() {
+  const cur = document.documentElement.getAttribute("data-theme") || "light";
+  const next = cur === "dark" ? "light" : "dark";
+  document.documentElement.setAttribute("data-theme", next);
+  localStorage.setItem("vg_theme", next);
+}
+
+// View Navigation
+function switchView(view) {
+  state.view = view;
+  document.querySelectorAll(".view").forEach(v => v.classList.toggle("active", v.id === "view-" + view));
+  document.querySelectorAll(".tab-btn, .mnav-btn, #btn-settings").forEach(b => {
+    b.classList.toggle("active", b.dataset.view === view);
+  });
+  window.scrollTo({ top: 0, behavior: "instant" });
+}
+
+// Composer mode
+function setMode(mode) {
+  document.getElementById("job-source-mode").value = mode;
+  document.querySelectorAll("#mode-seg button").forEach(b => b.classList.toggle("active", b.dataset.mode === mode));
+}
+
+// Image Upload Staging
+const dropzone = document.getElementById("dropzone");
+const imgInput = document.getElementById("job-images");
+
+function addFiles(files) {
+  for (const f of files) {
+    if (f.type.startsWith("image/")) state.stagedFiles.push(f);
+  }
+  renderThumbs();
+}
+function removeThumb(i) {
+  state.stagedFiles.splice(i, 1);
+  renderThumbs();
+}
+function renderThumbs() {
+  const wrap = document.getElementById("image-previews");
+  wrap.innerHTML = state.stagedFiles.map((f, i) => `
+    <div class="thumb">
+      <img src="${URL.createObjectURL(f)}" alt="${esc(f.name)}" />
+      <button type="button" onclick="removeThumb(${i})" aria-label="Xóa ảnh">×</button>
+    </div>
+  `).join("");
+}
+
+imgInput.addEventListener("change", () => { addFiles(imgInput.files); imgInput.value = ""; });
+["dragenter", "dragover"].forEach(ev => dropzone.addEventListener(ev, e => { e.preventDefault(); dropzone.classList.add("dragover"); }));
+["dragleave", "drop"].forEach(ev => dropzone.addEventListener(ev, e => { e.preventDefault(); dropzone.classList.remove("dragover"); }));
+dropzone.addEventListener("drop", e => addFiles(e.dataTransfer.files));
+
+// Data Sync
+async function refreshAll() {
+  try {
+    const [bRes, jRes, pRes, sRes] = await Promise.all([
+      api("/api/batches"),
+      api("/api/jobs"),
+      api("/api/publish-tasks"),
+      api("/api/settings"),
+    ]);
+    state.batches = bRes.batches || [];
+    state.jobs = jRes.jobs || [];
+    state.publishTasks = pRes.tasks || [];
+    state.settings = sRes || {};
+
+    if (!state.selectedBatchId && state.batches.length) {
+      state.selectedBatchId = state.batches[0].id;
+    }
+    if (!state.settingsLoaded) {
+      populateSettings();
+      state.settingsLoaded = true;
+    }
+
+    renderCounts();
+    renderBatchSelect();
+    renderJobsList();
+    renderReviewList();
+    renderScheduleList();
+  } catch (err) {
+    console.error(err);
+  }
+}
+
+function renderCounts() {
+  const pending = state.jobs.filter(j => j.status === "PENDING_APPROVAL").length;
+  const batchJobs = state.jobs.filter(j => j.batch_id === state.selectedBatchId).length;
+  document.getElementById("tab-cnt-ideas").textContent = batchJobs;
+  document.getElementById("tab-cnt-review").textContent = pending;
+  document.getElementById("tab-cnt-schedule").textContent = state.publishTasks.length;
+
+  const mb = document.getElementById("m-cnt-review");
+  mb.textContent = pending;
+  mb.style.display = pending > 0 ? "inline-block" : "none";
+
+  const bridge = state.settings.antigravity_bridge || {};
+  const ep = document.getElementById("engine-pill");
+  const ept = document.getElementById("engine-pill-txt");
+  const sAgy = document.getElementById("set-agy-status");
+  if (bridge.connected) {
+    ep.className = "pill ok";
+    ept.textContent = "Antigravity OK";
+    if (sAgy) { sAgy.className = "pill ok"; sAgy.innerHTML = `<span class="dot"></span>Đã kết nối (0 API key)`; }
+  } else {
+    ep.className = "pill warn";
+    ept.textContent = "Chạy qua /schedule";
+    if (sAgy) { sAgy.className = "pill warn"; sAgy.innerHTML = `<span class="dot"></span>Chạy bằng /schedule`; }
+  }
+
+  const spBox = document.getElementById("schedule-prompt-box");
+  if (spBox && state.settings.schedule_prompt) spBox.textContent = state.settings.schedule_prompt;
+  const rp = document.getElementById("raw-imports-path");
+  if (rp && state.settings.raw_imports_dir) rp.textContent = state.settings.raw_imports_dir;
+}
+
+function renderBatchSelect() {
+  const sel = document.getElementById("batch-select");
+  if (!state.batches.length) {
+    sel.innerHTML = `<option value="">Chưa có batch</option>`;
+    return;
+  }
+  sel.innerHTML = state.batches.map(b =>
+    `<option value="${b.id}" ${b.id === state.selectedBatchId ? "selected" : ""}>${esc(b.name)} (${b.job_count || 0})</option>`
+  ).join("");
+}
+
+function selectBatch(id) {
+  state.selectedBatchId = id;
+  renderCounts();
+  renderJobsList();
+}
+
+function renderJobsList() {
+  const wrap = document.getElementById("jobs-list");
+  const eyebrow = document.getElementById("queue-eyebrow");
+  const jobs = state.jobs.filter(j => j.batch_id === state.selectedBatchId);
+  eyebrow.textContent = `Trong batch này (${jobs.length})`;
+
+  if (!jobs.length) {
+    wrap.innerHTML = `
+      <div class="empty">
+        <h3>Chưa có ý tưởng nào</h3>
+        <p>Nhập tên game, mô tả kịch bản và ảnh minh họa ở trên để bắt đầu.</p>
+      </div>`;
+    return;
+  }
+
+  wrap.innerHTML = jobs.map(j => {
+    const thumb = j.image_urls && j.image_urls.length
+      ? `<img src="${j.image_urls[0]}" alt="" />`
+      : esc((j.title || "G")[0].toUpperCase());
+    const isDropin = j.source_mode === "external_dropin";
+    const isRunning = ["CODING", "RENDERING", "QA_REVIEW", "REPAIRING", "UPLOADING_GDRIVE"].includes(j.status);
+    const lastLog = j.logs && j.logs.length ? j.logs[j.logs.length - 1] : null;
+    const logOpen = !!state.openLogByJob[j.id];
+
+    let actionHtml = "";
+    if (j.status === "PENDING_APPROVAL") {
+      actionHtml = `<button class="btn btn-primary btn-sm" onclick="switchView('review')">Xem &amp; Duyệt →</button>`;
+    } else if (j.status === "FAILED" || j.status === "QA_FAILED") {
+      actionHtml = `<button class="btn btn-sm" onclick="rerunJob('${j.id}')">Chạy lại</button>`;
+    } else if (j.status === "APPROVED" && j.gdrive_folder_url) {
+      actionHtml = `<a class="btn btn-sm" href="${esc(j.gdrive_folder_url)}" target="_blank">Drive ↗</a>`;
+    }
+
+    return `
+      <div class="list-row">
+        <div class="list-row-main">
+          <div class="row-thumb">${thumb}</div>
+          <div style="min-width:0;flex:1;">
+            <div class="row-title">
+              <span>${esc(j.title)}</span>
+              ${pillHtml(j.status)}
+              ${j.qa_score != null ? `<span class="mono" style="font-size:12.5px;color:var(--ok);font-weight:600;">${j.qa_score}/100</span>` : ""}
+            </div>
+            <p class="row-brief">${esc(j.brief)}</p>
+            <div class="row-meta">
+              <span class="mono">${j.num_parts ? `${j.num_parts} part · ${j.total_duration}s` : `Max ${j.max_part_sec}s/part`}</span>
+              ${j.winner ? `<span>· Thắng: <strong>${esc(j.winner)}</strong></span>` : ""}
+              ${j.logs && j.logs.length ? `<button type="button" class="log-toggle" onclick="toggleLog('${j.id}')">${logOpen ? "Ẩn nhật ký" : "Nhật ký"}</button>` : ""}
+            </div>
+
+            ${isRunning && lastLog ? `<div class="mini-progress">${esc(lastLog.msg)}</div>` : ""}
+            ${j.error_message ? `<div style="margin-top:6px;font-size:12.5px;color:var(--danger);">${esc(j.error_message)}</div>` : ""}
+
+            ${j.logs && j.logs.length ? `
+              <div class="log-drawer ${logOpen ? "open" : ""}">
+                ${j.logs.slice(-8).map(l => `<div>[${esc(l.stage)}] ${esc(l.msg)}</div>`).join("")}
+              </div>` : ""}
+
+            ${isDropin && j.status === "AWAITING_VIDEO" ? `
+              <div class="dropin-strip">
+                <div class="dropin-links">
+                  <button type="button" class="text-link" onclick="copyText(${JSON.stringify(j.external_prompt || "")})">Copy prompt tiếng Anh</button>
+                  <span style="color:var(--line-strong);">·</span>
+                  <a class="text-link" href="https://labs.google/fx/tools/flow" target="_blank">Google Flow ↗</a>
+                  <span style="color:var(--line-strong);">·</span>
+                  <a class="text-link" href="https://muse.ai" target="_blank">Muse AI ↗</a>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                  <input id="win-${j.id}" type="text" placeholder="Bên thắng (EN, tùy chọn)" style="flex:1;min-width:150px;" />
+                  <input id="raw-${j.id}" type="file" accept="video/mp4,video/quicktime,video/webm" style="flex:1.4;min-width:180px;padding:7px;" />
+                  <button type="button" class="btn btn-ink btn-sm" onclick="uploadRawVideo('${j.id}')">Xử lý .mp4</button>
+                </div>
+              </div>` : ""}
+          </div>
+        </div>
+        ${actionHtml ? `<div class="row-actions">${actionHtml}</div>` : ""}
+      </div>
+    `;
+  }).join("");
+}
+
+function toggleLog(jobId) {
+  state.openLogByJob[jobId] = !state.openLogByJob[jobId];
+  renderJobsList();
+}
+
+function renderReviewList() {
+  const wrap = document.getElementById("review-list");
+  const pending = state.jobs.filter(j => j.status === "PENDING_APPROVAL");
+  if (!pending.length) {
+    wrap.dataset.sig = "";
+    wrap.innerHTML = `
+      <div class="empty">
+        <h3>Không có video chờ duyệt</h3>
+        <p>Khi batch chạy xong và đạt QA, video sẽ tự xuất hiện tại đây.</p>
+      </div>`;
+    return;
+  }
+
+  const sig = pending.map(j => `${j.id}:${state.activePartByJob[j.id] || 0}:${state.safeZoneByJob[j.id] ? 1 : 0}:${j.qa_score}`).join("|");
+  if (wrap.dataset.sig === sig) return;
+  wrap.dataset.sig = sig;
+
+  wrap.innerHTML = pending.map(j => {
+    const parts = j.parts || [];
+    const idx = state.activePartByJob[j.id] || 0;
+    const part = parts[idx] || parts[0];
+    const qa = j.qa_report || {};
+    const rules = qa.rules || {};
+    const sc = qa.scores || {};
+    const sz = !!state.safeZoneByJob[j.id];
+
+    return `
+      <article class="review-item">
+        <div class="player-col">
+          <div class="phone-wrap">
+            ${part && part.video_url
+              ? `<video controls playsinline preload="metadata" src="${part.video_url}"></video>`
+              : (part && part.drive_embed_url
+                ? `<iframe src="${esc(part.drive_embed_url)}" allow="autoplay" allowfullscreen style="width:100%;height:100%;border:0;"></iframe>`
+                : `<div style="padding:24px;color:#fff;font-size:13px;">Chưa có link video</div>`)}
+            <div class="safezone ${sz ? "visible" : ""}">
+              <div class="sz-top">TOP BAR</div>
+              <div class="sz-right"></div>
+              <div class="sz-bottom">CAPTION AREA</div>
+            </div>
+          </div>
+
+          ${parts.length > 1 ? `
+            <div class="part-bar">
+              ${parts.map((p, i) => `
+                <button type="button" class="part-btn ${i === idx ? "active" : ""}" onclick="switchPart('${j.id}', ${i})">
+                  P${p.part_index}/${p.total_parts} · ${p.duration}s
+                </button>`).join("")}
+            </div>` : ""}
+
+          <button type="button" class="text-link" style="margin-top:8px;font-size:12.5px;" onclick="toggleSafeZone('${j.id}')">
+            ${sz ? "Ẩn khung Safe-Zone" : "Kiểm tra khung Safe-Zone 9:16"}
+          </button>
+        </div>
+
+        <div>
+          <div class="review-head">
+            <div>
+              <h2 class="review-title">${esc(j.title)}</h2>
+              <div class="row-meta" style="margin-top:4px;">
+                <span class="mono">${parts.length} part · ${j.total_duration}s</span>
+                <span>· Bên thắng: <strong>${esc(j.winner || "—")}</strong></span>
+              </div>
+            </div>
+            <div class="score-badge">
+              <span class="score-big">${j.qa_score ?? "—"}</span>
+              <span class="score-label">điểm QA / 100</span>
+            </div>
+          </div>
+
+          <div class="rule-line">
+            <span class="pill ${rules.no_vietnamese !== false ? "ok" : "danger"}">${rules.no_vietnamese !== false ? "✓" : "✗"} 0% Tiếng Việt</span>
+            <span class="pill ${rules.has_winner !== false ? "ok" : "danger"}">${rules.has_winner !== false ? "✓" : "✗"} Có bên thắng</span>
+            <span class="pill ${rules.split_cta_ok !== false ? "ok" : "danger"}">${rules.split_cta_ok !== false ? "✓" : "✗"} ${parts.length > 1 ? "Chia Part + Bio CTA" : "1 Part gọn"}</span>
+          </div>
+
+          ${qa.summary_vi ? `<p class="qa-note">${esc(qa.summary_vi)}</p>` : ""}
+
+          <div class="metrics-2col">
+            ${metricBar("Hook 2 giây đầu", sc.hook_2s)}
+            ${metricBar("Thẩm mỹ & khớp ảnh", sc.visual_craft)}
+            ${metricBar("Kịch tính & điểm cắt", sc.pacing_cliffhanger)}
+            ${metricBar("Safe-zone & tiếng Anh", sc.safezone_english)}
+          </div>
+
+          <div class="quiet-links">
+            ${j.gdrive_folder_url ? `<a class="text-link" href="${esc(j.gdrive_folder_url)}" target="_blank">Mở Google Drive ↗</a>` : ""}
+            ${j.qa_sheet_url ? `<button type="button" class="text-link" onclick="openSheet('${j.qa_sheet_url}')">Xem bảng frame QA</button>` : ""}
+            ${part && part.video_url
+              ? `<a class="text-link" href="${part.video_url}" download>Tải Part ${part.part_index}</a>`
+              : (part && part.gdrive_web_link ? `<a class="text-link" href="${esc(part.gdrive_web_link)}" target="_blank">Mở Part ${part.part_index} trên Drive ↗</a>` : "")}
+          </div>
+
+          <div class="review-actions">
+            <button class="btn btn-primary" onclick="approveJob('${j.id}')">Duyệt &amp; Lên lịch đăng</button>
+            <button class="btn" onclick="openRegen('${j.id}')">Sửa lại</button>
+            <button class="btn btn-danger-ghost" onclick="rejectJob('${j.id}')">Loại bỏ</button>
+          </div>
+        </div>
+      </article>
+    `;
+  }).join("");
+}
+
+function metricBar(label, val) {
+  const v = Number(val || 0);
+  const pct = Math.min(100, Math.round((v / 25) * 100));
+  return `
+    <div>
+      <div class="m-head"><span>${label}</span><span class="mono">${v}/25</span></div>
+      <div class="m-track"><div class="m-fill" style="width:${pct}%"></div></div>
+    </div>
+  `;
+}
+
+function switchPart(jobId, idx) {
+  state.activePartByJob[jobId] = idx;
+  renderReviewList();
+}
+function toggleSafeZone(jobId) {
+  state.safeZoneByJob[jobId] = !state.safeZoneByJob[jobId];
+  renderReviewList();
+}
+
+function setPubFilter(f, btn) {
+  state.pubFilter = f;
+  document.querySelectorAll("#pub-filters .filter-pill").forEach(b => b.classList.toggle("active", b === btn));
+  renderScheduleList();
+}
+
+function renderScheduleList() {
+  const wrap = document.getElementById("schedule-list");
+  const rows = state.pubFilter === "ALL"
+    ? state.publishTasks
+    : state.publishTasks.filter(t => t.status === state.pubFilter);
+
+  if (!rows.length) {
+    wrap.innerHTML = `<div class="empty"><h3>Chưa có lịch đăng</h3><p>Duyệt video ở mục Duyệt để tự động xếp lịch đăng.</p></div>`;
+    return;
+  }
+
+  wrap.innerHTML = rows.map(t => `
+    <div class="list-row">
+      <div style="min-width:0;flex:1;">
+        <div class="row-title">
+          <span>${esc(t.job_title)}</span>
+          <span class="pill">Part ${t.part_index}/${t.total_parts}</span>
+          <span class="pill">${esc(t.platform.replace("_", " "))}</span>
+          ${pillHtml(t.status)}
+        </div>
+        <p class="row-brief">${esc(t.title)}</p>
+        <div class="row-meta">
+          <span class="mono">${new Date(t.scheduled_at).toLocaleString("vi-VN")}</span>
+          ${t.remote_url ? `<a class="text-link" href="${esc(t.remote_url)}" target="_blank">Xem bài đăng ↗</a>` : ""}
+          ${t.error_message ? `<span style="color:var(--danger);">${esc(t.error_message)}</span>` : ""}
+        </div>
+      </div>
+      <div class="row-actions">
+        ${t.status !== "PUBLISHED" ? `<button class="btn btn-sm" onclick="publishNow('${t.id}')">Đăng ngay</button>` : ""}
+      </div>
+    </div>
+  `).join("");
+}
+
+// Actions
+function openModal(id) { document.getElementById(id).classList.add("open"); }
+function closeModal(id) { document.getElementById(id).classList.remove("open"); }
+
+function openNewBatchModal() {
+  document.getElementById("new-batch-name").value = "";
+  openModal("batch-modal");
+  setTimeout(() => document.getElementById("new-batch-name").focus(), 50);
+}
+
+async function confirmCreateBatch() {
+  const name = document.getElementById("new-batch-name").value.trim() || `Batch ${new Date().toLocaleDateString("vi-VN")}`;
+  closeModal("batch-modal");
+  try {
+    const b = await api("/api/batches", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    });
+    state.selectedBatchId = b.id;
+    toast(`Đã tạo "${b.name}"`);
+    await refreshAll();
+  } catch (e) { toast(e.message); }
+}
+
+async function submitJob(ev) {
+  ev.preventDefault();
+  if (!state.selectedBatchId) {
+    const b = await api("/api/batches", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: `Batch ${new Date().toLocaleDateString("vi-VN")}` }),
+    });
+    state.selectedBatchId = b.id;
+  }
+  const mode = document.getElementById("job-source-mode").value || "auto_code";
+  const plats = state.settings.default_platforms || ["youtube_shorts", "tiktok"];
+  const fd = new FormData();
+  fd.append("batch_id", state.selectedBatchId);
+  fd.append("title", document.getElementById("job-title").value);
+  fd.append("brief", document.getElementById("job-brief").value);
+  fd.append("max_part_sec", document.getElementById("job-max-part").value);
+  fd.append("source_mode", mode);
+  fd.append("platforms_json", JSON.stringify(plats));
+  for (const f of state.stagedFiles) fd.append("images", f);
+
+  try {
+    await api("/api/jobs", { method: "POST", body: fd });
+    document.getElementById("job-form").reset();
+    document.getElementById("job-max-part").value = state.settings.max_part_seconds || 45;
+    state.stagedFiles = [];
+    renderThumbs();
+    toast("Đã thêm vào batch");
+    await refreshAll();
+  } catch (e) { toast(e.message); }
+}
+
+async function runSelectedBatch() {
+  if (!state.selectedBatchId) return toast("Tạo hoặc chọn 1 batch trước.");
+  try {
+    const r = await api(`/api/batches/${state.selectedBatchId}/run`, { method: "POST" });
+    if (r.started_jobs === 0) toast("Không có ý tưởng nào đang chờ chạy.");
+    else if (r.mode === "antigravity_native") toast(`Đang chạy ${r.started_jobs} ý tưởng bằng Antigravity (0 API key).`);
+    else toast(r.message || `Đã bắt đầu ${r.started_jobs} ý tưởng.`);
+    await refreshAll();
+  } catch (e) { toast(e.message); }
+}
+
+async function rerunJob(jobId) {
+  try {
+    await api(`/api/jobs/${jobId}/run`, { method: "POST" });
+    toast("Đã đẩy chạy lại.");
+    await refreshAll();
+  } catch (e) { toast(e.message); }
+}
+
+async function uploadRawVideo(jobId) {
+  const inp = document.getElementById(`raw-${jobId}`);
+  const win = document.getElementById(`win-${jobId}`);
+  if (!inp || !inp.files.length) return toast("Chọn file .mp4 trước.");
+  const fd = new FormData();
+  fd.append("video", inp.files[0]);
+  fd.append("winner_name", win ? win.value.trim() : "");
+  toast("Đang cắt Part, chèn Bio CTA & chấm QA...");
+  try {
+    await api(`/api/jobs/${jobId}/upload-raw-video`, { method: "POST", body: fd });
+    await refreshAll();
+  } catch (e) { toast(e.message); }
+}
+
+async function approveJob(jobId) {
+  try {
+    const r = await api(`/api/jobs/${jobId}/approve`, { method: "POST" });
+    toast(`Đã duyệt và lên ${r.scheduled_tasks} lịch đăng.`);
+    await refreshAll();
+  } catch (e) { toast(e.message); }
+}
+
+async function rejectJob(jobId) {
+  try {
+    await api(`/api/jobs/${jobId}/reject`, { method: "POST" });
+    toast("Đã loại video.");
+    await refreshAll();
+  } catch (e) { toast(e.message); }
+}
+
+function openRegen(jobId) {
+  state.regenJobId = jobId;
+  document.getElementById("regen-note").value = "";
+  openModal("regen-modal");
+}
+function addRegenChip(txt) {
+  const ta = document.getElementById("regen-note");
+  ta.value = (ta.value.trim() ? ta.value.trim() + " " : "") + txt;
+}
+async function confirmRegen() {
+  const note = document.getElementById("regen-note").value.trim();
+  if (!state.regenJobId) return;
+  closeModal("regen-modal");
+  try {
+    await api(`/api/jobs/${state.regenJobId}/run`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ note }),
+    });
+    toast("Đang chạy lại theo ghi chú của bạn.");
+    switchView("ideas");
+    await refreshAll();
+  } catch (e) { toast(e.message); }
+}
+
+function openSheet(url) {
+  document.getElementById("sheet-img").src = url;
+  openModal("sheet-modal");
+}
+
+async function publishNow(taskId) {
+  toast("Đang đăng...");
+  try {
+    const r = await api(`/api/publish-tasks/${taskId}/publish-now`, { method: "POST" });
+    toast(r.ok ? "Đăng thành công!" : `Lỗi: ${r.error}`);
+    await refreshAll();
+  } catch (e) { toast(e.message); }
+}
+
+async function copyText(txt) {
+  try { await navigator.clipboard.writeText(txt); toast("Đã copy."); }
+  catch { toast("Không copy được tự động."); }
+}
+function copySchedulePrompt() {
+  if (state.settings.schedule_prompt) copyText(state.settings.schedule_prompt);
+}
+
+// Settings
+function populateSettings() {
+  const s = state.settings;
+  document.getElementById("set-agy-model").value = s.antigravity_model || "pro";
+  document.getElementById("set-max-part").value = s.max_part_seconds || 45;
+  document.getElementById("set-min-qa").value = s.min_qa_score || 80;
+  document.getElementById("set-part-interval").value = s.part_publish_interval_hours || 4;
+  document.getElementById("set-cta-pool").value = (s.cta_pool || []).join("\n");
+  document.getElementById("set-watch-raw").checked = s.watch_raw_imports !== false;
+  document.getElementById("set-gdrive-enabled").checked = !!s.gdrive_enabled;
+  document.getElementById("set-gdrive-folder").value = s.gdrive_folder_id || "";
+  document.getElementById("set-webhook-url").value = s.publish_webhook_url || "";
+  const defPlats = new Set(s.default_platforms || ["youtube_shorts", "tiktok"]);
+  document.querySelectorAll('input[name="def-plat"]').forEach(c => { c.checked = defPlats.has(c.value); });
+}
+
+async function saveSettings() {
+  const ctaLines = document.getElementById("set-cta-pool").value.split("\n").map(x => x.trim()).filter(Boolean);
+  const defPlats = Array.from(document.querySelectorAll('input[name="def-plat"]:checked')).map(c => c.value);
+  const patch = {
+    ai_auth_mode: "antigravity_native",
+    antigravity_model: document.getElementById("set-agy-model").value,
+    max_part_seconds: Number(document.getElementById("set-max-part").value),
+    min_qa_score: Number(document.getElementById("set-min-qa").value),
+    part_publish_interval_hours: Number(document.getElementById("set-part-interval").value),
+    cta_pool: ctaLines.length ? ctaLines : ["Part {next_part} in bio!"],
+    watch_raw_imports: document.getElementById("set-watch-raw").checked,
+    gdrive_enabled: document.getElementById("set-gdrive-enabled").checked,
+    gdrive_folder_id: document.getElementById("set-gdrive-folder").value.trim(),
+    publish_webhook_url: document.getElementById("set-webhook-url").value.trim(),
+    default_platforms: defPlats.length ? defPlats : ["youtube_shorts"],
+  };
+  try {
+    await api("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    toast("Đã lưu cài đặt.");
+    await refreshAll();
+  } catch (e) { toast(e.message); }
+}
+
+initTheme();
+refreshAll();
+setInterval(refreshAll, 3500);
