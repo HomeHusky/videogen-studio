@@ -322,6 +322,7 @@ function renderReviewList() {
                    <div style="font-size:13px;">Bản preview đang đồng bộ</div>
                    ${part && part.gdrive_web_link ? `<a class="btn btn-primary btn-sm" href="${esc(part.gdrive_web_link)}" target="_blank">Mở trên Google Drive ↗</a>` : ""}
                  </div>`}
+            <button type="button" class="sz-fab ${sz ? "on" : ""}" onclick="toggleSafeZone('${j.id}')">${sz ? "Ẩn 9:16" : "Safe-Zone"}</button>
             <div class="safezone ${sz ? "visible" : ""}">
               <div class="sz-top">TOP BAR</div>
               <div class="sz-right"></div>
@@ -333,57 +334,59 @@ function renderReviewList() {
             <div class="part-bar">
               ${parts.map((p, i) => `
                 <button type="button" class="part-btn ${i === idx ? "active" : ""}" onclick="switchPart('${j.id}', ${i})">
-                  P${p.part_index}/${p.total_parts} · ${p.duration}s
+                  Part ${p.part_index}/${p.total_parts} · ${p.duration}s
                 </button>`).join("")}
             </div>` : ""}
-
-          <button type="button" class="text-link" style="margin-top:8px;font-size:12.5px;" onclick="toggleSafeZone('${j.id}')">
-            ${sz ? "Ẩn khung Safe-Zone" : "Kiểm tra khung Safe-Zone 9:16"}
-          </button>
         </div>
 
         <div>
           <div class="review-head">
-            <div>
+            <div style="min-width:0;">
               <h2 class="review-title">${esc(j.title)}</h2>
-              <div class="row-meta" style="margin-top:4px;">
+              <div class="row-meta" style="margin-top:3px;">
                 <span class="mono">${parts.length} part · ${j.total_duration}s</span>
-                <span>· Bên thắng: <strong>${esc(j.winner || "—")}</strong></span>
+                <span>· Thắng: <strong>${esc(j.winner || "—")}</strong></span>
               </div>
             </div>
             <div class="score-badge">
               <span class="score-big">${j.qa_score ?? "—"}</span>
-              <span class="score-label">điểm QA / 100</span>
+              <span class="score-label">QA / 100</span>
             </div>
           </div>
 
           <div class="rule-line">
             <span class="pill ${rules.no_vietnamese !== false ? "ok" : "danger"}">${rules.no_vietnamese !== false ? "✓" : "✗"} 0% Tiếng Việt</span>
             <span class="pill ${rules.has_winner !== false ? "ok" : "danger"}">${rules.has_winner !== false ? "✓" : "✗"} Có bên thắng</span>
-            <span class="pill ${rules.split_cta_ok !== false ? "ok" : "danger"}">${rules.split_cta_ok !== false ? "✓" : "✗"} ${parts.length > 1 ? "Chia Part + Bio CTA" : "1 Part gọn"}</span>
+            <span class="pill ${rules.split_cta_ok !== false ? "ok" : "danger"}">${rules.split_cta_ok !== false ? "✓" : "✗"} ${parts.length > 1 ? "Bio CTA" : "1 Part"}</span>
           </div>
 
-          ${qa.summary_vi ? `<p class="qa-note">${esc(qa.summary_vi)}</p>` : ""}
-
-          <div class="metrics-2col">
-            ${metricBar("Hook 2 giây đầu", sc.hook_2s)}
-            ${metricBar("Thẩm mỹ & khớp ảnh", sc.visual_craft)}
-            ${metricBar("Kịch tính & điểm cắt", sc.pacing_cliffhanger)}
-            ${metricBar("Safe-zone & tiếng Anh", sc.safezone_english)}
-          </div>
-
-          <div class="quiet-links">
-            ${j.gdrive_folder_url ? `<a class="text-link" href="${esc(j.gdrive_folder_url)}" target="_blank">Mở Google Drive ↗</a>` : ""}
-            ${j.qa_sheet_url ? `<button type="button" class="text-link" onclick="openSheet('${j.qa_sheet_url}')">Xem bảng frame QA</button>` : ""}
-            ${part && part.video_url
-              ? `<a class="text-link" href="${part.video_url}" download>Tải Part ${part.part_index}</a>`
-              : (part && part.gdrive_web_link ? `<a class="text-link" href="${esc(part.gdrive_web_link)}" target="_blank">Mở Part ${part.part_index} trên Drive ↗</a>` : "")}
-          </div>
+          <details class="qa-details">
+            <summary>
+              <span>Chi tiết QA &amp; Link gốc (Drive / Frame Sheet)</span>
+              <span class="mono" style="font-size:11px;">Xem ▾</span>
+            </summary>
+            ${qa.summary_vi ? `<p class="qa-note">${esc(qa.summary_vi)}</p>` : ""}
+            <div class="metrics-2col">
+              ${metricBar("Hook 2 giây đầu", sc.hook_2s)}
+              ${metricBar("Thẩm mỹ & khớp ảnh", sc.visual_craft)}
+              ${metricBar("Kịch tính & điểm cắt", sc.pacing_cliffhanger)}
+              ${metricBar("Safe-zone & tiếng Anh", sc.safezone_english)}
+            </div>
+            <div class="quiet-links" style="margin-bottom:4px;">
+              ${j.gdrive_folder_url ? `<a class="text-link" href="${esc(j.gdrive_folder_url)}" target="_blank">Mở Google Drive ↗</a>` : ""}
+              ${j.qa_sheet_url ? `<button type="button" class="text-link" onclick="openSheet('${j.qa_sheet_url}')">Xem bảng frame QA</button>` : ""}
+              ${part && part.video_url
+                ? `<a class="text-link" href="${part.video_url}" download>Tải Part ${part.part_index}</a>`
+                : (part && part.gdrive_web_link ? `<a class="text-link" href="${esc(part.gdrive_web_link)}" target="_blank">Mở Part ${part.part_index} trên Drive ↗</a>` : "")}
+            </div>
+          </details>
 
           <div class="review-actions">
-            <button class="btn btn-primary" onclick="approveJob('${j.id}')">Duyệt &amp; Lên lịch đăng</button>
-            <button class="btn" onclick="openRegen('${j.id}')">Sửa lại</button>
-            <button class="btn btn-danger-ghost" onclick="rejectJob('${j.id}')">Loại bỏ</button>
+            <button class="btn btn-primary review-actions-primary" onclick="approveJob('${j.id}')">Duyệt &amp; Lên lịch đăng</button>
+            <div class="review-actions-secondary">
+              <button class="btn" onclick="openRegen('${j.id}')">Sửa lại</button>
+              <button class="btn btn-danger-ghost" style="border-color:var(--line-strong);" onclick="rejectJob('${j.id}')">Loại bỏ</button>
+            </div>
           </div>
         </div>
       </article>
