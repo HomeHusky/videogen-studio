@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -149,6 +150,23 @@ def cmd_render(args: argparse.Namespace) -> None:
     print(json.dumps(out, indent=2, ensure_ascii=False))
 
 
+def _make_mobile_preview(src_mp4: Path, out_mp4: Path) -> Path:
+    """Transcode a crisp 540x960 faststart mobile preview (~1MB) for instant first-party HTML5 playback."""
+    cmd = [
+        "ffmpeg", "-y", "-loglevel", "error",
+        "-i", str(src_mp4),
+        "-vf", "scale=540:960:force_original_aspect_ratio=decrease",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "96k",
+        "-movflags", "+faststart",
+        str(out_mp4),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0 or not out_mp4.exists():
+        return src_mp4
+    return out_mp4
+
+
 def cmd_push(args: argparse.Namespace) -> None:
     base_url = _get_base_url(args.url)
     work_dir = REMOTE_WORK_DIR / args.job_id
@@ -162,8 +180,13 @@ def cmd_push(args: argparse.Namespace) -> None:
         qa_report = json.loads(Path(args.qa_file).read_text(encoding="utf-8-sig"))
 
     gd_parts_map: dict[int, dict[str, str]] = {}
-    if args.gdrive_parts_json:
-        for item in json.loads(args.gdrive_parts_json):
+    gd_raw = None
+    if getattr(args, "gdrive_parts_file", None) and Path(args.gdrive_parts_file).exists():
+        gd_raw = Path(args.gdrive_parts_file).read_text(encoding="utf-8-sig")
+    elif args.gdrive_parts_json:
+        gd_raw = args.gdrive_parts_json
+    if gd_raw:
+        for item in json.loads(gd_raw):
             gd_parts_map[int(item["part_index"])] = item
 
     parts_payload = []
@@ -172,7 +195,7 @@ def cmd_push(args: argparse.Namespace) -> None:
         parts_payload.append({
             "part_index": p["part_index"],
             "total_parts": p["total_parts"],
-            "file_path": p.get("file_path") or "",
+            "file_path": "",
             "duration": p["duration"],
             "has_cta": p.get("has_cta", False),
             "cta_text": p.get("cta_text"),
@@ -207,6 +230,18 @@ def cmd_push(args: argparse.Namespace) -> None:
             },
         )
         r.raise_for_status()
+
+        # Upload lightweight 540x960 faststart mobile previews so iOS/Android play natively without 3rd-party cookies!
+        for p in rr.get("parts") or []:
+            src = Path(p.get("file_path") or "")
+            if src.exists():
+                prev = _make_mobile_preview(src, work_dir / f"preview_part_{p['part_index']}.mp4")
+                with prev.open("rb") as vf:
+                    client.post(
+                        f"/api/worker/jobs/{args.job_id}/parts/{p['part_index']}/video",
+                        files={"file": (f"part_{p['part_index']}.mp4", vf, "video/mp4")},
+                        timeout=90.0,
+                    )
         print(json.dumps(r.json(), indent=2, ensure_ascii=False))
 
 
@@ -242,6 +277,7 @@ def main() -> None:
     p_push.add_argument("--qa-file", required=True)
     p_push.add_argument("--gdrive-folder-url", default="")
     p_push.add_argument("--gdrive-parts-json", default="[]")
+    p_push.add_argument("--gdrive-parts-file", default=None)
     p_push.set_defaults(func=cmd_push)
 
     args = parser.parse_args()

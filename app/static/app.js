@@ -317,10 +317,11 @@ function renderReviewList() {
         <div class="player-col">
           <div class="phone-wrap">
             ${part && part.video_url
-              ? `<video controls playsinline preload="metadata" src="${part.video_url}"></video>`
-              : (part && part.drive_embed_url
-                ? `<iframe src="${esc(part.drive_embed_url)}" allow="autoplay" allowfullscreen style="width:100%;height:100%;border:0;"></iframe>`
-                : `<div style="padding:24px;color:#fff;font-size:13px;">Chưa có link video</div>`)}
+              ? `<video controls playsinline webkit-playsinline preload="metadata" src="${part.video_url}"></video>`
+              : `<div style="height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;text-align:center;color:#e4e4e7;">
+                   <div style="font-size:13px;">Bản preview đang đồng bộ</div>
+                   ${part && part.gdrive_web_link ? `<a class="btn btn-primary btn-sm" href="${esc(part.gdrive_web_link)}" target="_blank">Mở trên Google Drive ↗</a>` : ""}
+                 </div>`}
             <div class="safezone ${sz ? "visible" : ""}">
               <div class="sz-top">TOP BAR</div>
               <div class="sz-right"></div>

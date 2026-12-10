@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -65,10 +65,21 @@ def _decorate_job(j: dict[str, Any]) -> dict[str, Any]:
     j["image_urls"] = [_to_media_url(p) for p in j.get("image_paths", []) if _to_media_url(p)]
     j["qa_sheet_url"] = _to_media_url(j.get("qa_sheet_path"))
     for p in j.get("parts", []):
-        p["video_url"] = _to_media_url(p.get("file_path"))
+        fp = p.get("file_path")
+        has_local = bool(fp and Path(fp).exists())
+        p["video_url"] = f"/api/parts/{p['id']}/stream" if has_local else None
         fid = p.get("gdrive_file_id")
         p["drive_embed_url"] = f"https://drive.google.com/file/d/{fid}/preview" if fid else None
     return j
+
+
+@app.get("/api/parts/{part_id}/stream")
+def api_stream_part(part_id: str):
+    with db.get_conn() as conn:
+        row = conn.execute("SELECT file_path FROM video_parts WHERE id = ?", (part_id,)).fetchone()
+    if not row or not row["file_path"] or not Path(row["file_path"]).exists():
+        raise HTTPException(404, "Preview video not found")
+    return FileResponse(row["file_path"], media_type="video/mp4")
 
 
 @app.get("/api/health")
@@ -395,6 +406,33 @@ class WorkerCompleteReq(BaseModel):
     qa_report: dict[str, Any] | None = None
     gdrive_folder_url: str | None = None
     parts: list[dict[str, Any]] = []
+
+
+@app.post("/api/worker/jobs/{job_id}/parts/{part_index}/video")
+async def api_worker_upload_part_video(
+    job_id: str,
+    part_index: int,
+    file: UploadFile = File(...),
+):
+    j = db.get_job(job_id)
+    if not j:
+        raise HTTPException(404, "Job not found")
+    job_dir = STAGING_DIR / j["batch_id"] / job_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+    dest = job_dir / f"part_{part_index}.mp4"
+    with dest.open("wb") as f:
+        shutil.copyfileobj(file.file, f)
+    with db.get_conn() as conn:
+        conn.execute(
+            "UPDATE video_parts SET file_path = ? WHERE job_id = ? AND part_index = ?",
+            (str(dest), job_id, part_index),
+        )
+        row = conn.execute(
+            "SELECT id FROM video_parts WHERE job_id = ? AND part_index = ?",
+            (job_id, part_index),
+        ).fetchone()
+    pid = row["id"] if row else ""
+    return {"ok": True, "part_id": pid, "video_url": f"/api/parts/{pid}/stream" if pid else None}
 
 
 @app.post("/api/worker/jobs/{job_id}/complete")
