@@ -2,12 +2,9 @@ services:
   - type: web
     name: videogen-studio
     runtime: docker
-    plan: starter
+    plan: free
+    region: singapore
     healthCheckPath: /api/health
-    disk:
-      name: videogen-data
-      mountPath: /var/data/videogen
-      sizeGB: 2
     envVars:
       - key: APP_AUTH_ENABLED
         value: "true"

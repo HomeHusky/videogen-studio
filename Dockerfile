@@ -10,14 +10,14 @@ COPY pyproject.toml ./
 COPY app ./app
 COPY run.py ./
 
-RUN pip install --no-cache-dir .
+RUN pip install --no-cache-dir . && mkdir -p /app/data/credentials
 
 ENV HOST=0.0.0.0
 ENV PORT=10000
 ENV APP_AUTH_ENABLED=true
-ENV DATA_DIR=/var/data/videogen
-ENV DB_PATH=/var/data/videogen/pipeline.db
-ENV CREDENTIALS_DIR=/var/data/videogen/credentials
+ENV DATA_DIR=/app/data
+ENV DB_PATH=/app/data/pipeline.db
+ENV CREDENTIALS_DIR=/app/data/credentials
 
 EXPOSE 10000
 CMD ["python", "run.py"]
