@@ -1734,6 +1734,22 @@ details[open] > summary .chev {
   gap: 4px;
 }
 
+.batch-filter-select {
+  width: auto;
+  min-width: 150px;
+  max-width: 220px;
+  min-height: 36px;
+  padding: 0 10px;
+  font-size: 12.5px;
+  flex-shrink: 0;
+}
+@media (max-width: 767px) {
+  .batch-filter-select {
+    min-width: 132px;
+    max-width: 175px;
+  }
+}
+
 .mem-header-bar {
   flex-wrap: nowrap;
   align-items: center;

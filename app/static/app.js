@@ -11,6 +11,8 @@ let state = {
   selectedChannelIds: new Set(),
   settings: {},
   selectedBatchId: "__ALL__",
+  reviewBatchId: "__ALL__",
+  scheduleBatchId: "__ALL__",
   activePartByJob: {},
   safeZoneByJob: {},
   openLogByJob: {},
@@ -267,6 +269,12 @@ async function refreshAll() {
       state.selectedBatchId = "__ALL__";
     } else if (state.selectedBatchId !== "__ALL__" && !state.batches.some(b => b.id === state.selectedBatchId)) {
       state.selectedBatchId = "__ALL__";
+    }
+    if (state.reviewBatchId !== "__ALL__" && !state.batches.some(b => b.id === state.reviewBatchId)) {
+      state.reviewBatchId = "__ALL__";
+    }
+    if (state.scheduleBatchId !== "__ALL__" && !state.batches.some(b => b.id === state.scheduleBatchId)) {
+      state.scheduleBatchId = "__ALL__";
     }
     if (!state.settingsLoaded) {
       populateSettings();
@@ -715,6 +723,43 @@ function renderBatchSelect() {
       `<option value="${b.id}" ${b.id === preferred ? "selected" : ""}>${esc(b.name)}</option>`
     ).join("");
   }
+
+  // Review tab batch filter
+  const revSel = document.getElementById("review-batch-select");
+  if (revSel) {
+    const allPending = state.jobs.filter(j => j.status === "PENDING_APPROVAL");
+    revSel.innerHTML = [
+      `<option value="__ALL__" ${state.reviewBatchId === "__ALL__" ? "selected" : ""}>Tất cả Batch (${allPending.length})</option>`,
+      ...state.batches.map(b => {
+        const cnt = allPending.filter(j => j.batch_id === b.id).length;
+        return `<option value="${b.id}" ${b.id === state.reviewBatchId ? "selected" : ""}>${esc(b.name)} (${cnt})</option>`;
+      }),
+    ].join("");
+  }
+
+  // Schedule tab batch filter
+  const schSel = document.getElementById("schedule-batch-select");
+  if (schSel) {
+    const jobBatchMap = Object.fromEntries(state.jobs.map(j => [j.id, j.batch_id]));
+    const taskBatch = t => t.batch_id || jobBatchMap[t.job_id] || "";
+    schSel.innerHTML = [
+      `<option value="__ALL__" ${state.scheduleBatchId === "__ALL__" ? "selected" : ""}>Tất cả Batch (${state.publishTasks.length})</option>`,
+      ...state.batches.map(b => {
+        const cnt = state.publishTasks.filter(t => taskBatch(t) === b.id).length;
+        return `<option value="${b.id}" ${b.id === state.scheduleBatchId ? "selected" : ""}>${esc(b.name)} (${cnt})</option>`;
+      }),
+    ].join("");
+  }
+}
+
+function setReviewBatchFilter(id) {
+  state.reviewBatchId = id || "__ALL__";
+  renderReviewList();
+}
+
+function setScheduleBatchFilter(id) {
+  state.scheduleBatchId = id || "__ALL__";
+  renderScheduleList();
 }
 
 function selectBatch(id) {
@@ -872,18 +917,27 @@ function toggleLog(jobId) {
 
 function renderReviewList() {
   const wrap = document.getElementById("review-list");
-  const pending = state.jobs.filter(j => j.status === "PENDING_APPROVAL");
+  let pending = state.jobs.filter(j => j.status === "PENDING_APPROVAL");
+  if (state.reviewBatchId && state.reviewBatchId !== "__ALL__") {
+    pending = pending.filter(j => j.batch_id === state.reviewBatchId);
+  }
+  const revPill = document.getElementById("review-count-pill");
+  if (revPill) {
+    revPill.textContent = `${pending.length} video`;
+    revPill.className = pending.length > 0 ? "pill brand" : "pill";
+  }
   if (!pending.length) {
     wrap.dataset.sig = "";
     wrap.innerHTML = `
       <div class="empty">
-        <h3>Không có video chờ duyệt</h3>
-        <p>Khi batch chạy xong và đạt QA, video sẽ tự xuất hiện tại đây.</p>
+        <h3>Không có video chờ duyệt${state.reviewBatchId !== "__ALL__" ? " trong batch này" : ""}</h3>
+        <p>${state.reviewBatchId !== "__ALL__" ? "Chọn \"Tất cả Batch\" ở góc phải để xem toàn bộ video chờ duyệt." : "Khi batch chạy xong và đạt QA, video sẽ tự xuất hiện tại đây."}</p>
       </div>`;
     return;
   }
 
-  const sig = pending.map(j => {
+  const batchNameById = Object.fromEntries(state.batches.map(b => [b.id, b.name]));
+  const sig = state.reviewBatchId + "::" + pending.map(j => {
     const idx = state.activePartByJob[j.id] || 0;
     const fbc = (j.feedback_history || []).length;
     return `${j.id}:${idx}:${state.safeZoneByJob[j.id] ? 1 : 0}:${j.qa_score}:${j.attempt || 1}:${fbc}`;
@@ -942,6 +996,7 @@ function renderReviewList() {
             <div style="min-width:0;">
               <h2 class="review-title">${esc(j.title)}</h2>
               <div class="row-meta" style="margin-top:3px;">
+                ${batchNameById[j.batch_id] ? `<span class="pill" style="padding:1px 7px;font-size:11px;">${esc(batchNameById[j.batch_id])}</span>` : ""}
                 <span class="mono">v${Math.max(1, Number(j.attempt || 1))} · ${parts.length} part · ${j.total_duration}s</span>
                 <span>· Thắng: <strong>${esc(j.winner || "—")}</strong></span>
               </div>
@@ -1081,16 +1136,25 @@ function setPubFilter(f, btn) {
 
 function renderScheduleList() {
   const wrap = document.getElementById("schedule-list");
-  const rows = state.pubFilter === "ALL"
+  const jobBatchMap = Object.fromEntries(state.jobs.map(j => [j.id, j.batch_id]));
+  const batchNameById = Object.fromEntries(state.batches.map(b => [b.id, b.name]));
+
+  let rows = state.pubFilter === "ALL"
     ? state.publishTasks
     : state.publishTasks.filter(t => t.status === state.pubFilter);
 
+  if (state.scheduleBatchId && state.scheduleBatchId !== "__ALL__") {
+    rows = rows.filter(t => (t.batch_id || jobBatchMap[t.job_id] || "") === state.scheduleBatchId);
+  }
+
   if (!rows.length) {
-    wrap.innerHTML = `<div class="empty"><h3>Chưa có lịch đăng</h3><p>Duyệt video ở mục Duyệt để tự động xếp lịch đăng.</p></div>`;
+    wrap.innerHTML = `<div class="empty"><h3>Chưa có lịch đăng${state.scheduleBatchId !== "__ALL__" ? " trong batch này" : ""}</h3><p>${state.scheduleBatchId !== "__ALL__" ? "Chọn \"Tất cả Batch\" để xem toàn bộ lịch đăng." : "Duyệt video ở mục Duyệt để tự động xếp lịch đăng."}</p></div>`;
     return;
   }
 
-  wrap.innerHTML = rows.map(t => `
+  wrap.innerHTML = rows.map(t => {
+    const bName = t.batch_name || batchNameById[t.batch_id || jobBatchMap[t.job_id]] || "";
+    return `
     <div class="list-row">
       <div style="min-width:0;flex:1;width:100%;">
         <div class="row-head-line">
@@ -1099,16 +1163,18 @@ function renderScheduleList() {
         </div>
         <p class="row-brief">${esc(t.title)}</p>
         <div class="row-meta">
+          ${bName ? `<span class="pill" style="padding:1px 7px;font-size:11px;">${esc(bName)}</span>` : ""}
           <span class="mono">P${t.part_index}/${t.total_parts}</span>
           <span>· ${esc(t.platform.replace("_", " "))}${t.account_name ? ` (${esc(t.account_name)})` : ""}</span>
           <span class="mono">· ${new Date(t.scheduled_at).toLocaleString("vi-VN", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" })}</span>
-          ${t.remote_url ? `<a class="text-link" href="${esc(t.remote_url)}" target="_blank">Xem ↗</a>` : ""}
+          ${t.remote_url ? `<a class="btn-chip" href="${esc(t.remote_url)}" target="_blank">${ICO.ext}<span>Xem</span></a>` : ""}
         </div>
         ${t.error_message ? `<div class="row-err">${esc(t.error_message)}</div>` : ""}
       </div>
       ${t.status !== "PUBLISHED" ? `<div class="row-actions"><button type="button" class="btn-chip primary" onclick="publishNow('${t.id}', this)">${ICO.send}<span>Đăng ngay</span></button></div>` : ""}
     </div>
-  `).join("");
+  `;
+  }).join("");
 }
 
 // Actions

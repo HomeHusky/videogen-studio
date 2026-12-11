@@ -893,9 +893,11 @@ def create_publish_task(
 def list_publish_tasks(status: str | None = None) -> list[dict[str, Any]]:
     with get_conn() as conn:
         q = """
-            SELECT pt.*, j.title AS job_title, vp.part_index, vp.total_parts, vp.file_path, vp.gdrive_file_id, vp.gdrive_web_link
+            SELECT pt.*, j.title AS job_title, j.batch_id AS batch_id, b.name AS batch_name,
+                   vp.part_index, vp.total_parts, vp.file_path, vp.gdrive_file_id, vp.gdrive_web_link
             FROM publish_tasks pt
             JOIN jobs j ON j.id = pt.job_id
+            LEFT JOIN batches b ON b.id = j.batch_id
             JOIN video_parts vp ON vp.id = pt.part_id
         """
         vals: list[Any] = []

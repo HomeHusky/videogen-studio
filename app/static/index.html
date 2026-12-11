@@ -153,8 +153,11 @@
     <!-- VIEW 2: DUYỆT VIDEO (APPROVAL STUDIO) -->
     <section id="view-review" class="view">
       <div class="section-bar compact-bar">
-        <h1 class="section-title">Chờ duyệt</h1>
-        <span id="review-count-pill" class="pill">0 video</span>
+        <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+          <h1 class="section-title">Chờ duyệt</h1>
+          <span id="review-count-pill" class="pill">0 video</span>
+        </div>
+        <select id="review-batch-select" class="compact-select batch-filter-select" onchange="setReviewBatchFilter(this.value)" aria-label="Lọc duyệt theo batch"></select>
       </div>
       <div id="review-list"></div>
     </section>
@@ -214,10 +217,11 @@
     <!-- VIEW 3: LỊCH ĐĂNG -->
     <section id="view-schedule" class="view">
       <div class="section-bar compact-bar">
-        <div>
+        <div style="min-width:0;">
           <h1 class="section-title">Lịch đăng</h1>
           <p class="section-sub hide-mobile">Các Part được giãn cách tự động và đính kèm tiêu đề tiếng Anh.</p>
         </div>
+        <select id="schedule-batch-select" class="compact-select batch-filter-select" onchange="setScheduleBatchFilter(this.value)" aria-label="Lọc lịch đăng theo batch"></select>
       </div>
 
       <div class="filter-bar" id="pub-filters">
