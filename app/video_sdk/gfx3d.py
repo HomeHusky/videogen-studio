@@ -888,3 +888,56 @@ class ShatterFX3D:
                     rx = sx + math.cos(ang) * ray_len
                     ry = sy + math.sin(ang) * ray_len * 0.75
                     bloom.add_spark_line((sx, sy), (rx, ry), color=col, width=2)
+
+
+class JuiceController:
+    """
+    Game-Feel / Juice Primitives for 9:16 viral game simulations:
+      - Hitstop: freezes simulation physics for 40-70ms on heavy impacts so hits feel weighty.
+      - Impact Frame: 1-2 frame high-contrast white/gold/invert flash right at collision.
+      - Coyote Time: grace window (~100ms) after leaving a platform/edge for fair clutch jumps.
+    """
+
+    def __init__(self, coyote_duration: float = 0.10) -> None:
+        self.hitstop_remaining: float = 0.0
+        self.impact_frames: int = 0
+        self.impact_style: str = "white"
+        self.coyote_duration: float = coyote_duration
+        self._coyote_timers: dict[str, float] = {}
+
+    def trigger_hitstop(self, seconds: float = 0.055) -> None:
+        self.hitstop_remaining = max(self.hitstop_remaining, float(seconds))
+
+    def trigger_impact_frame(self, frames: int = 2, style: str = "white") -> None:
+        self.impact_frames = max(self.impact_frames, int(frames))
+        self.impact_style = style
+
+    def consume_dt(self, dt: float) -> float:
+        """Returns 0.0 during hitstop freeze, else normal dt."""
+        if self.hitstop_remaining > 0.0:
+            self.hitstop_remaining = max(0.0, self.hitstop_remaining - dt)
+            return 0.0
+        return dt
+
+    def update_coyote(self, entity_id: str, grounded: bool, dt: float) -> None:
+        if grounded:
+            self._coyote_timers[entity_id] = self.coyote_duration
+        else:
+            self._coyote_timers[entity_id] = max(0.0, self._coyote_timers.get(entity_id, 0.0) - dt)
+
+    def can_coyote_jump(self, entity_id: str) -> bool:
+        return self._coyote_timers.get(entity_id, 0.0) > 0.0
+
+    def consume_coyote(self, entity_id: str) -> None:
+        self._coyote_timers[entity_id] = 0.0
+
+    def apply_impact_frame(self, frame: Image.Image) -> Image.Image:
+        """Apply crisp 1-2 frame impact flash if active and decrement counter."""
+        if self.impact_frames <= 0:
+            return frame
+        self.impact_frames -= 1
+        if self.impact_style == "invert":
+            return ImageChops.invert(frame)
+        tint = (255, 248, 224) if self.impact_style == "gold" else (255, 255, 255)
+        flash = Image.new("RGB", frame.size, tint)
+        return Image.blend(frame, flash, 0.55 if self.impact_frames > 0 else 0.30)

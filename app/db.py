@@ -582,24 +582,41 @@ def list_jobs(batch_id: str | None = None, status: str | None = None) -> list[di
         return [_hydrate_job(conn, r) for r in rows]
 
 
-def release_expired_leases() -> int:
+def release_expired_leases(stale_minutes: int = 25) -> int:
+    """
+    Liveness Reaper: guarantees no job or agent command ever gets stuck permanently.
+    1) Reclaims jobs with expired leases OR stuck in active stages > stale_minutes.
+    2) Times out agent_commands stuck in RUNNING > (stale_minutes + 5) minutes.
+    Fixed lock order: jobs -> agent_commands (deadlock-free).
+    """
     now = utc_now()
+    stale_cutoff = (datetime.now(timezone.utc) - timedelta(minutes=stale_minutes)).isoformat()
+    cmd_cutoff = (datetime.now(timezone.utc) - timedelta(minutes=stale_minutes + 5)).isoformat()
     with get_conn(immediate=True) as conn:
         expired = conn.fetchall(
             """
             SELECT id FROM jobs
-            WHERE status IN ('CLAIMED', 'CODING', 'RENDERING')
-              AND claimed_by IS NOT NULL
-              AND lease_until IS NOT NULL
-              AND lease_until < ?
+            WHERE status IN ('CLAIMED', 'CODING', 'RENDERING', 'QA_REVIEW', 'UPLOADING_GDRIVE')
+              AND (
+                (lease_until IS NOT NULL AND lease_until < ?)
+                OR (updated_at IS NOT NULL AND updated_at < ?)
+              )
             """,
-            (now,),
+            (now, stale_cutoff),
         )
         for row in expired:
             conn.execute(
                 "UPDATE jobs SET status = 'QUEUED', claimed_by = NULL, lease_until = NULL, updated_at = ? WHERE id = ?",
                 (now, row["id"]),
             )
+        conn.execute(
+            """
+            UPDATE agent_commands
+            SET status = 'TIMEOUT', finished_at = ?, result_msg = 'Auto-recovered by liveness reaper'
+            WHERE status = 'RUNNING' AND started_at IS NOT NULL AND started_at < ?
+            """,
+            (now, cmd_cutoff),
+        )
         return len(expired)
 
 
@@ -617,14 +634,15 @@ def claim_next_job(
     lease_until = utc_plus_seconds(lease_seconds)
 
     with get_conn(immediate=True) as conn:
-        # First reclaim any crashed worker leases
+        # First reclaim any crashed worker leases or stale stuck jobs (Liveness)
+        stale_cutoff = (datetime.now(timezone.utc) - timedelta(minutes=25)).isoformat()
         conn.execute(
             """
             UPDATE jobs SET status = 'QUEUED', claimed_by = NULL, lease_until = NULL, updated_at = ?
-            WHERE status IN ('CLAIMED', 'CODING', 'RENDERING')
-              AND claimed_by IS NOT NULL AND lease_until IS NOT NULL AND lease_until < ?
+            WHERE status IN ('CLAIMED', 'CODING', 'RENDERING', 'QA_REVIEW', 'UPLOADING_GDRIVE')
+              AND ((lease_until IS NOT NULL AND lease_until < ?) OR (updated_at IS NOT NULL AND updated_at < ?))
             """,
-            (now, now),
+            (now, now, stale_cutoff),
         )
 
         clauses = [

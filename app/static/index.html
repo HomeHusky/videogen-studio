@@ -41,6 +41,10 @@
         </button>
       </div>
     </div>
+    <div id="net-banner" class="net-banner">
+      <span class="btn-spinner"></span>
+      <span>Mất kết nối tạm thời — đang tự kết nối lại...</span>
+    </div>
   </header>
 
   <main>
@@ -115,7 +119,7 @@
                 <input id="job-images" type="file" accept="image/*" multiple style="display:none;" />
               </div>
 
-              <button type="submit" class="btn btn-ink composer-submit">Thêm vào batch</button>
+              <button type="submit" id="btn-submit-job" class="btn btn-ink composer-submit">Thêm vào batch</button>
             </div>
 
             <div id="image-previews" class="thumb-strip"></div>
@@ -165,7 +169,7 @@
           <h1 class="section-title">Cài đặt</h1>
           <p class="section-sub hide-mobile">Agent kết nối, luật xuất video, kênh đăng &amp; thông báo.</p>
         </div>
-        <button class="btn btn-primary btn-sm" onclick="saveSettings()">Lưu</button>
+        <button id="btn-save-settings" class="btn btn-primary btn-sm" onclick="saveSettings(this)">Lưu</button>
       </div>
 
       <!-- Primary Settings Block: Agents, Schedule & System Health (Merged & Zero Redundancy) -->
@@ -236,7 +240,7 @@
       <details class="settings-acc">
         <summary>
           <div>
-            <div class="acc-title">Cổng mở AI Intake (Đẩy kịch bản &amp; ảnh từ AI khác)</div>
+            <div class="acc-title">Cổng mở AI Intake <span id="scent-intake" class="acc-scent ok">Sẵn sàng</span></div>
             <div class="acc-sub">Kết nối ChatGPT, Claude, Gemini, Antigravity, n8n để đẩy thẳng ý tưởng vào lịch</div>
           </div>
           <span class="chev">▾</span>
@@ -271,7 +275,7 @@
       <details class="settings-acc">
         <summary>
           <div>
-            <div class="acc-title">Luật video &amp; QA</div>
+            <div class="acc-title">Luật video &amp; QA <span id="scent-rules" class="acc-scent">30–45s · QA≥80</span></div>
             <div class="acc-sub">Giới hạn Part, điểm QA tối thiểu &amp; câu CTA tiếng Anh</div>
           </div>
           <span class="chev">▾</span>
@@ -316,7 +320,7 @@
       <details class="settings-acc">
         <summary>
           <div>
-            <div class="acc-title">Nguồn render video</div>
+            <div class="acc-title">Nguồn render video <span id="scent-sources" class="acc-scent">2 nguồn</span></div>
             <div class="acc-sub">Antigravity Code, Muse AI API, Google Flow, Webhook</div>
           </div>
           <span class="chev">▾</span>
@@ -332,7 +336,7 @@
       <details class="settings-acc">
         <summary>
           <div>
-            <div class="acc-title">Kênh mạng xã hội</div>
+            <div class="acc-title">Kênh mạng xã hội <span id="scent-accounts" class="acc-scent">0 kênh</span></div>
             <div class="acc-sub">Kết nối nhiều tài khoản TikTok, YouTube Shorts, IG Reels</div>
           </div>
           <span class="chev">▾</span>
@@ -348,7 +352,7 @@
       <details class="settings-acc">
         <summary>
           <div>
-            <div class="acc-title">Thông báo Messenger &amp; Telegram</div>
+            <div class="acc-title">Thông báo Messenger &amp; Telegram <span id="scent-notify" class="acc-scent">Tắt</span></div>
             <div class="acc-sub">Gửi thẻ báo QA + nút duyệt 1 chạm khi có video mới</div>
           </div>
           <span class="chev">▾</span>
@@ -413,7 +417,7 @@
       <details class="settings-acc">
         <summary>
           <div>
-            <div class="acc-title">Google Drive &amp; Đăng bài</div>
+            <div class="acc-title">Google Drive &amp; Đăng bài <span id="scent-drive" class="acc-scent">Drive</span></div>
             <div class="acc-sub">Lưu master 1080p lên Drive &amp; nền tảng mặc định</div>
           </div>
           <span class="chev">▾</span>

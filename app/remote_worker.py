@@ -330,8 +330,13 @@ def cmd_push(args: argparse.Namespace) -> None:
             min_req = int((json.loads(meta_path.read_text(encoding="utf-8-sig")).get("settings") or {}).get("min_part_seconds", 30))
         except Exception:
             min_req = 30
-    # Hard Reference Fidelity + Minimum Duration Gate!
+    # Hard Reference Fidelity + Minimum Duration + Non-Vacuous QA Gate!
+    # Prevents vacuously true passes (empty parts, missing winner, empty scores dict)
     ref_ok = True
+    if not parts_payload or not (rr.get("winner") or "").strip():
+        ref_ok = False
+    if not scores:
+        ref_ok = False
     if float(rr.get("total_duration", 0.0)) < float(min_req) - 0.5:
         ref_ok = False
     if rules.get("matches_reference") is False:
@@ -342,7 +347,9 @@ def cmd_push(args: argparse.Namespace) -> None:
         ref_ok = False
     qa_passed = bool(
         ref_ok
-        and qa_report.get("passed", qa_score >= 80 and not qa_report.get("hard_fails"))
+        and qa_score >= 80
+        and not qa_report.get("hard_fails")
+        and qa_report.get("passed", True)
     )
 
     with _build_client(base_url, args.token, args.username, args.password) as client:

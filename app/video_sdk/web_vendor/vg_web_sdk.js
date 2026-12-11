@@ -233,6 +233,46 @@
       ctx.fillRect(0, 0, size, size);
       return new global.THREE.CanvasTexture(c);
     },
+
+    /**
+     * Game-Feel / Juice helper: Hitstop (50ms freeze on hit), Impact Frame (1-2 frame flash),
+     * and Coyote Time (100ms grace window after leaving ledge).
+     */
+    createJuice(coyoteSec = 0.1) {
+      let hitstop = 0;
+      let impactFrames = 0;
+      let impactColor = "rgba(255,255,255,0.52)";
+      const coyoteMap = new Map();
+      const flashEl = document.createElement("div");
+      flashEl.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:999;display:none;";
+      document.body.appendChild(flashEl);
+
+      return {
+        triggerHitstop(sec = 0.055) { hitstop = Math.max(hitstop, sec); },
+        triggerImpactFrame(frames = 2, color = "rgba(255,255,255,0.52)") {
+          impactFrames = Math.max(impactFrames, frames);
+          impactColor = color;
+        },
+        consumeDt(dt) {
+          if (hitstop > 0) { hitstop = Math.max(0, hitstop - dt); return 0; }
+          return dt;
+        },
+        updateCoyote(id, grounded, dt) {
+          coyoteMap.set(id, grounded ? coyoteSec : Math.max(0, (coyoteMap.get(id) || 0) - dt));
+        },
+        canCoyoteJump(id) { return (coyoteMap.get(id) || 0) > 0; },
+        consumeCoyote(id) { coyoteMap.set(id, 0); },
+        applyImpactFrame() {
+          if (impactFrames > 0) {
+            flashEl.style.display = "block";
+            flashEl.style.background = impactColor;
+            impactFrames -= 1;
+          } else {
+            flashEl.style.display = "none";
+          }
+        },
+      };
+    },
   };
 
   global.VG = VG;

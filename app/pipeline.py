@@ -680,12 +680,20 @@ def _check_per_agent_schedules() -> None:
             )
 
 
+def _liveness_reaper_tick() -> None:
+    try:
+        db.release_expired_leases(stale_minutes=25)
+    except Exception:
+        pass
+
+
 def start_scheduler() -> None:
     if _scheduler.running:
         return
     _scheduler.add_job(_scheduled_publish_poll, "interval", seconds=60, id="publish_poller", replace_existing=True)
     _scheduler.add_job(_scan_raw_imports_folder, "interval", seconds=15, id="raw_import_watcher", replace_existing=True)
     _scheduler.add_job(_check_per_agent_schedules, "interval", seconds=30, id="agent_schedule_checker", replace_existing=True)
+    _scheduler.add_job(_liveness_reaper_tick, "interval", seconds=120, id="liveness_reaper", replace_existing=True)
     sync_schedule_from_settings()
     _scheduler.start()
 

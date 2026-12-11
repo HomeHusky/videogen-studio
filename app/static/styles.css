@@ -273,6 +273,89 @@ main {
   background: var(--bg-subtle);
   border-color: var(--line);
 }
+.btn.is-loading {
+  pointer-events: none;
+  opacity: 0.78;
+}
+.btn-spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  display: inline-block;
+  animation: vg-spin 0.65s linear infinite;
+  flex-shrink: 0;
+}
+@keyframes vg-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* Perceived Latency: Shimmer Skeletons */
+.skel-row {
+  display: flex;
+  gap: 12px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line);
+}
+.skel-box, .skel-line {
+  background: linear-gradient(90deg, var(--bg-subtle) 25%, var(--line) 50%, var(--bg-subtle) 75%);
+  background-size: 200% 100%;
+  animation: vg-shimmer 1.2s ease-in-out infinite;
+  border-radius: 8px;
+}
+.skel-box { width: 48px; height: 48px; flex-shrink: 0; }
+.skel-line { height: 13px; margin-bottom: 8px; }
+@keyframes vg-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+/* Subtle Connection Degradation Banner */
+.net-banner {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--warn-soft);
+  color: var(--warn);
+  border-bottom: 1px solid var(--line);
+}
+.net-banner.show { display: flex; }
+
+/* Information Scent Badges on Settings Accordions */
+.acc-scent {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--bg-subtle);
+  padding: 2px 8px;
+  border-radius: 99px;
+  margin-left: 6px;
+  vertical-align: middle;
+}
+.acc-scent.ok { background: var(--ok-soft); color: var(--ok); }
+
+/* Graceful Video Fallback inside 9:16 Stage */
+.video-fallback {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 20px;
+  text-align: center;
+  color: #e4e4e7;
+  background: radial-gradient(circle at 50% 35%, #18181f 0%, #070709 100%);
+}
 .btn svg { width: 15px; height: 15px; flex-shrink: 0; }
 
 .btn-primary {

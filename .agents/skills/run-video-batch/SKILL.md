@@ -25,6 +25,11 @@ Use this skill whenever asked to process queued game video batches in this repos
      - Use real Three.js PBR `MeshStandardMaterial` / `MeshPhysicalMaterial`, shadows (`castShadow`/`receiveShadow`), `UnrealBloomPass` for glowing lasers/sparks, crisp HTML/CSS overlay typography inside the 9:16 safe-zone (`top >= 220px`, `bottom <= 1560px`).
   2. **3D Tabletop / Xiangqi Fast Engine — `<work_dir>/sim.py` + `app.video_sdk.gfx3d`**:
      - Best for Xiangqi / chess / tilted wooden board games (`PerspectiveBoard`, `bake_xiangqi_3d_board`, `bake_3d_piece_sprite`, `BloomComposer`, `ShatterFX3D`).
+- **Tactile Game Feel / Juice (Use on heavy hits, kills & clutch saves!)**:
+  - **Hitstop (`50ms`)**: Use `JuiceController.trigger_hitstop(0.05)` (Python) or `VG.createJuice().triggerHitstop(0.05)` (WebGL) on critical collisions/boss hits/kills to pause physics momentarily so impacts feel weighty.
+  - **Impact Frame (`1-2 frames`)**: Use `trigger_impact_frame(2)` right on explosive impacts or killing blows.
+  - **Coyote Time (`100ms`)**: For platformer/jump/escape games, use `update_coyote` / `can_coyote_jump` so clutch edge-saves feel dramatic and fair.
+  - **Graceful Degradation**: If WebGL context fails in any environment, fall back cleanly to Python `gfx3d` / Canvas2D rather than crashing.
 - **Hard Side-by-Side Reference QA Gate (`qa_sheet.jpg`)**:
   - The harness automatically places **`REFERENCE TARGET (MUST MATCH)`** in Slot 0 right beside your rendered frames in `qa_sheet.jpg`!
   - In `review.json`, you MUST score `scores.visual_craft` (`/25`) and `scores.ref_fidelity` (`/25`) plus `rules.matches_reference` (`true/false`).

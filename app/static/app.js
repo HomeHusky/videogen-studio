@@ -18,7 +18,51 @@ let state = {
   stagedFiles: [],
   regenJobId: null,
   settingsLoaded: false,
+  initialLoaded: false,
+  inFlight: new Set(),
 };
+
+// Anti-Spam Button Lock + Inline Spinner (Perceived Latency + Deduplication)
+async function withActionLock(key, btnEl, loadingLabel, fn) {
+  if (state.inFlight.has(key)) return;
+  state.inFlight.add(key);
+  let origHtml = "";
+  let origDisabled = false;
+  if (btnEl) {
+    origHtml = btnEl.innerHTML;
+    origDisabled = btnEl.disabled;
+    btnEl.disabled = true;
+    btnEl.classList.add("is-loading");
+    btnEl.innerHTML = `<span class="btn-spinner"></span><span>${esc(loadingLabel)}</span>`;
+  }
+  try {
+    return await fn();
+  } finally {
+    state.inFlight.delete(key);
+    if (btnEl && btnEl.isConnected) {
+      btnEl.classList.remove("is-loading");
+      btnEl.innerHTML = origHtml;
+      btnEl.disabled = origDisabled;
+    }
+  }
+}
+
+function renderInitialSkeletons() {
+  const skel = Array.from({ length: 4 }, () => `
+    <div class="skel-row">
+      <div class="skel-box"></div>
+      <div style="flex:1;">
+        <div class="skel-line" style="width:52%;"></div>
+        <div class="skel-line" style="width:88%;height:11px;"></div>
+        <div class="skel-line" style="width:36%;height:10px;margin-bottom:0;"></div>
+      </div>
+    </div>
+  `).join("");
+  const jl = document.getElementById("jobs-list");
+  if (jl && !state.initialLoaded) jl.innerHTML = skel;
+  const sl = document.getElementById("schedule-list");
+  if (sl && !state.initialLoaded) sl.innerHTML = skel;
+}
 
 const STATUS_VI = {
   QUEUED: ["Chờ chạy", ""],
@@ -168,6 +212,9 @@ async function refreshAll() {
       state.settingsLoaded = true;
     }
 
+    state.initialLoaded = true;
+    document.getElementById("net-banner")?.classList.remove("show");
+
     renderCounts();
     renderBatchSelect();
     renderAgents();
@@ -177,6 +224,8 @@ async function refreshAll() {
     renderScheduleList();
   } catch (err) {
     console.error(err);
+    // Graceful Degradation: keep current UI usable and surface subtle reconnect pill
+    document.getElementById("net-banner")?.classList.add("show");
   }
 }
 
@@ -245,6 +294,31 @@ function renderCounts() {
   if (wPill) {
     wPill.className = activeW.length ? "pill brand" : "pill";
     wPill.innerHTML = `<span class="dot"></span>${activeW.length} worker đang chạy`;
+  }
+
+  // Information Scent Badges on collapsed Settings accordions
+  const scRules = document.getElementById("scent-rules");
+  if (scRules) {
+    scRules.textContent = `${state.settings.min_part_seconds || 30}–${state.settings.max_part_seconds || 45}s · QA≥${state.settings.min_qa_score || 80}`;
+  }
+  const scSrc = document.getElementById("scent-sources");
+  if (scSrc) scSrc.textContent = `${state.videoSources.length} nguồn`;
+  const scAcc = document.getElementById("scent-accounts");
+  if (scAcc) {
+    scAcc.textContent = `${state.socialAccounts.length} kênh`;
+    scAcc.className = state.socialAccounts.length ? "acc-scent ok" : "acc-scent";
+  }
+  const scNoti = document.getElementById("scent-notify");
+  if (scNoti) {
+    const on = !!(state.settings.messenger_enabled || state.settings.telegram_enabled);
+    scNoti.textContent = on ? "Đang bật" : "Tắt";
+    scNoti.className = on ? "acc-scent ok" : "acc-scent";
+  }
+  const scDrive = document.getElementById("scent-drive");
+  if (scDrive) {
+    const on = !!state.settings.gdrive_enabled;
+    scDrive.textContent = on ? "Đang bật" : "Tắt";
+    scDrive.className = on ? "acc-scent ok" : "acc-scent";
   }
 }
 
@@ -353,7 +427,7 @@ function renderAgents() {
             </div>
           </div>
           <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;">
-            <button type="button" class="btn btn-primary btn-sm" ${a.live_status === "OFFLINE" ? 'disabled title="Agent đang offline"' : ""} onclick="triggerAgentNow('${esc(a.id)}')">${a.live_status === "OFFLINE" ? "Offline" : "Chạy"}</button>
+            <button type="button" class="btn btn-primary btn-sm" ${a.live_status === "OFFLINE" ? 'disabled title="Agent đang offline"' : ""} onclick="triggerAgentNow('${esc(a.id)}', this)">${a.live_status === "OFFLINE" ? "Offline" : "Chạy"}</button>
             ${a.live_status === "OFFLINE" ? `<button type="button" class="btn btn-danger-ghost btn-sm" onclick="deleteAgent('${esc(a.id)}')">Xóa</button>` : ""}
           </div>
         </div>
@@ -373,8 +447,18 @@ function renderAgents() {
 }
 
 async function saveAgentSchedule(agentId) {
-  const en = document.getElementById(`ag-en-${agentId}`)?.checked || false;
-  const tm = document.getElementById(`ag-time-${agentId}`)?.value || "06:00";
+  const enEl = document.getElementById(`ag-en-${agentId}`);
+  const tmEl = document.getElementById(`ag-time-${agentId}`);
+  const en = enEl?.checked || false;
+  const tm = tmEl?.value || "06:00";
+  const prevAg = state.agents.find(a => a.id === agentId);
+  const prevEn = prevAg ? !!prevAg.schedule_enabled : !en;
+  const prevTm = prevAg ? prevAg.schedule_time : tm;
+  // Optimistic update + rollback on error
+  if (prevAg) {
+    prevAg.schedule_enabled = en;
+    prevAg.schedule_time = tm;
+  }
   try {
     await api(`/api/agents/${agentId}/schedule`, {
       method: "POST",
@@ -383,15 +467,22 @@ async function saveAgentSchedule(agentId) {
     });
     toast(en ? `Đã hẹn giờ ${tm} hàng ngày cho Agent.` : "Đã tắt hẹn giờ của Agent.");
     await refreshAll();
-  } catch (e) { toast(e.message); }
+  } catch (e) {
+    if (prevAg) { prevAg.schedule_enabled = prevEn; prevAg.schedule_time = prevTm; }
+    if (enEl) enEl.checked = prevEn;
+    if (tmEl) tmEl.value = prevTm;
+    toast(`Lỗi lưu lịch — đã hoàn tác: ${e.message}`);
+  }
 }
 
-async function triggerAgentNow(agentId) {
-  try {
-    await api(`/api/agents/${agentId}/trigger`, { method: "POST" });
-    toast("Đã gửi lệnh Chạy ngay xuống Agent!");
-    await refreshAll();
-  } catch (e) { toast(e.message); }
+async function triggerAgentNow(agentId, btnEl) {
+  await withActionLock(`trigger:${agentId}`, btnEl, "Đang gửi...", async () => {
+    try {
+      await api(`/api/agents/${agentId}/trigger`, { method: "POST" });
+      toast("Đã gửi lệnh Chạy ngay xuống Agent!");
+      await refreshAll();
+    } catch (e) { toast(e.message); }
+  });
 }
 
 async function deleteAgent(agentId) {
@@ -510,9 +601,9 @@ function renderJobsList() {
     if (j.status === "PENDING_APPROVAL") {
       actionHtml = `<button class="btn btn-primary btn-sm" onclick="switchView('review')">Xem &amp; Duyệt →</button>`;
     } else if (j.status === "QUEUED") {
-      actionHtml = `<button class="btn btn-sm" onclick="rerunJob('${j.id}')">${runLabel}</button>`;
+      actionHtml = `<button class="btn btn-sm" onclick="rerunJob('${j.id}', this)">${runLabel}</button>`;
     } else if (j.status === "FAILED" || j.status === "QA_FAILED") {
-      actionHtml = `<button class="btn btn-sm" onclick="rerunJob('${j.id}')">${localOk ? "Chạy lại" : "Chạy Cloud"}</button>`;
+      actionHtml = `<button class="btn btn-sm" onclick="rerunJob('${j.id}', this)">${localOk ? "Chạy lại" : "Chạy Cloud"}</button>`;
     } else if (j.status === "APPROVED" && j.gdrive_folder_url) {
       actionHtml = `<a class="btn btn-sm" href="${esc(j.gdrive_folder_url)}" target="_blank">Drive ↗</a>`;
     }
@@ -604,10 +695,12 @@ function renderReviewList() {
         <div class="player-col">
           <div class="phone-wrap">
             ${part && part.video_url
-              ? `<video controls playsinline webkit-playsinline preload="metadata" src="${part.video_url}"></video>`
-              : `<div style="height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;text-align:center;color:#e4e4e7;">
-                   <div style="font-size:13px;">Bản preview đang đồng bộ</div>
-                   ${part && part.gdrive_web_link ? `<a class="btn btn-primary btn-sm" href="${esc(part.gdrive_web_link)}" target="_blank">Mở trên Google Drive ↗</a>` : ""}
+              ? `<video controls playsinline webkit-playsinline preload="metadata" src="${part.video_url}" onerror="handleVideoFallback(this, '${esc(part.gdrive_web_link || "")}', '${esc(j.qa_sheet_url || "")}')"></video>`
+              : `<div class="video-fallback">
+                   <div style="font-size:13px;font-weight:600;">Bản preview đang tự đồng bộ</div>
+                   <div style="font-size:12px;color:#a1a1aa;">Xem tạm bản 1080p gốc hoặc bảng frame QA bên dưới</div>
+                   ${part && part.gdrive_web_link ? `<a class="btn btn-primary btn-sm" href="${esc(part.gdrive_web_link)}" target="_blank">Mở Google Drive ↗</a>` : ""}
+                   ${j.qa_sheet_url ? `<button type="button" class="btn btn-sm" onclick="openSheet('${esc(j.qa_sheet_url)}')">Xem Frame QA</button>` : ""}
                  </div>`}
             <button type="button" class="sz-fab ${sz ? "on" : ""}" onclick="toggleSafeZone('${j.id}')">${sz ? "Ẩn 9:16" : "Safe-Zone"}</button>
             <div class="safezone ${sz ? "visible" : ""}">
@@ -669,10 +762,10 @@ function renderReviewList() {
           </details>
 
           <div class="review-actions">
-            <button class="btn btn-primary review-actions-primary" onclick="approveJob('${j.id}')">Duyệt &amp; Lên lịch đăng</button>
+            <button class="btn btn-primary review-actions-primary" onclick="approveJob('${j.id}', this)">Duyệt &amp; Lên lịch đăng</button>
             <div class="review-actions-secondary">
               <button class="btn" onclick="openRegen('${j.id}')">Sửa lại</button>
-              <button class="btn btn-danger-ghost" style="border-color:var(--line-strong);" onclick="rejectJob('${j.id}')">Loại bỏ</button>
+              <button class="btn btn-danger-ghost" style="border-color:var(--line-strong);" onclick="rejectJob('${j.id}', this)">Loại bỏ</button>
             </div>
           </div>
         </div>
@@ -734,7 +827,7 @@ function renderScheduleList() {
         </div>
         ${t.error_message ? `<div class="row-err">${esc(t.error_message)}</div>` : ""}
       </div>
-      ${t.status !== "PUBLISHED" ? `<div class="row-actions"><button class="btn btn-sm" onclick="publishNow('${t.id}')">Đăng ngay</button></div>` : ""}
+      ${t.status !== "PUBLISHED" ? `<div class="row-actions"><button class="btn btn-sm" onclick="publishNow('${t.id}', this)">Đăng ngay</button></div>` : ""}
     </div>
   `).join("");
 }
@@ -764,76 +857,100 @@ async function confirmCreateBatch() {
   } catch (e) { toast(e.message); }
 }
 
+function handleVideoFallback(videoEl, driveUrl, sheetUrl) {
+  // Graceful degradation: replace failed HTML5 video element with clean Drive/QA fallback
+  const wrap = videoEl?.parentElement;
+  if (!wrap || wrap.querySelector(".video-fallback")) return;
+  videoEl.remove();
+  const fb = document.createElement("div");
+  fb.className = "video-fallback";
+  fb.innerHTML = `
+    <div style="font-size:13px;font-weight:600;">Video preview tạm gián đoạn</div>
+    <div style="font-size:12px;color:#a1a1aa;">Daemon đang tự phục hồi — bạn vẫn mở được bản 1080p gốc</div>
+    ${driveUrl ? `<a class="btn btn-primary btn-sm" href="${esc(driveUrl)}" target="_blank">Mở Google Drive ↗</a>` : ""}
+    ${sheetUrl ? `<button type="button" class="btn btn-sm" onclick="openSheet('${esc(sheetUrl)}')">Xem Frame QA</button>` : ""}
+  `;
+  wrap.prepend(fb);
+}
+
 async function submitJob(ev) {
   ev.preventDefault();
-  if (!state.selectedBatchId) {
-    const b = await api("/api/batches", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: `Batch ${new Date().toLocaleDateString("vi-VN")}` }),
-    });
-    state.selectedBatchId = b.id;
-  }
-  const providerId = document.getElementById("job-source-provider").value || "src_antigravity";
-  const srcObj = state.videoSources.find(s => s.id === providerId);
-  const mode = (srcObj && srcObj.kind === "flow_dropin") ? "external_dropin" : "auto_code";
-  const plats = state.settings.default_platforms || ["youtube_shorts", "tiktok"];
-  const fd = new FormData();
-  fd.append("batch_id", state.selectedBatchId);
-  fd.append("title", document.getElementById("job-title").value);
-  fd.append("brief", document.getElementById("job-brief").value);
-  fd.append("max_part_sec", document.getElementById("job-max-part").value);
-  fd.append("source_mode", mode);
-  fd.append("source_provider", providerId);
-  fd.append("platforms_json", JSON.stringify(plats));
-  fd.append("target_account_ids_json", JSON.stringify(Array.from(state.selectedChannelIds)));
-  for (const f of state.stagedFiles) fd.append("images", f);
+  const btn = document.getElementById("btn-submit-job");
+  await withActionLock("submit-job", btn, "Đang thêm...", async () => {
+    if (!state.selectedBatchId) {
+      const b = await api("/api/batches", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: `Batch ${new Date().toLocaleDateString("vi-VN")}` }),
+      });
+      state.selectedBatchId = b.id;
+    }
+    const providerId = document.getElementById("job-source-provider").value || "src_antigravity";
+    const srcObj = state.videoSources.find(s => s.id === providerId);
+    const mode = (srcObj && srcObj.kind === "flow_dropin") ? "external_dropin" : "auto_code";
+    const plats = state.settings.default_platforms || ["youtube_shorts", "tiktok"];
+    const fd = new FormData();
+    fd.append("batch_id", state.selectedBatchId);
+    fd.append("title", document.getElementById("job-title").value);
+    fd.append("brief", document.getElementById("job-brief").value);
+    fd.append("max_part_sec", document.getElementById("job-max-part").value);
+    fd.append("source_mode", mode);
+    fd.append("source_provider", providerId);
+    fd.append("platforms_json", JSON.stringify(plats));
+    fd.append("target_account_ids_json", JSON.stringify(Array.from(state.selectedChannelIds)));
+    for (const f of state.stagedFiles) fd.append("images", f);
 
-  try {
-    await api("/api/jobs", { method: "POST", body: fd });
-    document.getElementById("job-form").reset();
-    document.getElementById("job-max-part").value = state.settings.max_part_seconds || 45;
-    state.stagedFiles = [];
-    renderThumbs();
-    toggleComposer(false);
-    toast("Đã thêm vào batch");
-    await refreshAll();
-  } catch (e) { toast(e.message); }
+    try {
+      await api("/api/jobs", { method: "POST", body: fd });
+      document.getElementById("job-form").reset();
+      document.getElementById("job-max-part").value = state.settings.max_part_seconds || 45;
+      state.stagedFiles = [];
+      renderThumbs();
+      toggleComposer(false);
+      toast("Đã thêm vào batch");
+      await refreshAll();
+    } catch (e) { toast(e.message); }
+  });
 }
 
 async function runSelectedBatch() {
   if (!state.selectedBatchId) return toast("Tạo hoặc chọn 1 batch trước.");
+  const btn = document.getElementById("btn-run-batch");
   const agentId = document.getElementById("run-agent-select")?.value || "any";
-  try {
-    const r = await api(`/api/batches/${state.selectedBatchId}/run`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ agent_id: agentId }),
-    });
-    if (r.started_jobs === 0) toast("Không có ý tưởng nào đang chờ chạy.");
-    else if (r.mode === "cloud_dispatch") toast(r.message || "Đã đặt chạy Cloud 1 lần (xong sẽ tự xóa lệnh).");
-    else if (r.mode === "agent_command") toast(`Đã gửi lệnh chạy ngay ${r.started_jobs} ý tưởng tới ${r.target_agent}.`);
-    else if (r.mode === "antigravity_native") toast(`Đang chạy ${r.started_jobs} ý tưởng bằng Antigravity (0 API key).`);
-    else toast(r.message || `Đã bắt đầu ${r.started_jobs} ý tưởng.`);
-    await refreshAll();
-  } catch (e) { toast(e.message); }
+  await withActionLock("run-batch", btn, "Đang gửi...", async () => {
+    try {
+      const r = await api(`/api/batches/${state.selectedBatchId}/run`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ agent_id: agentId }),
+      });
+      if (r.started_jobs === 0) toast("Không có ý tưởng nào đang chờ chạy.");
+      else if (r.mode === "cloud_dispatch") toast(r.message || "Đã đặt chạy Cloud 1 lần (xong sẽ tự xóa lệnh).");
+      else if (r.mode === "agent_command") toast(`Đã gửi lệnh chạy ngay ${r.started_jobs} ý tưởng tới ${r.target_agent}.`);
+      else if (r.mode === "antigravity_native") toast(`Đang chạy ${r.started_jobs} ý tưởng bằng Antigravity (0 API key).`);
+      else toast(r.message || `Đã bắt đầu ${r.started_jobs} ý tưởng.`);
+      await refreshAll();
+    } catch (e) { toast(e.message); }
+  });
 }
 
-async function rerunJob(jobId) {
+async function rerunJob(jobId, btnEl) {
   const agentId = document.getElementById("run-agent-select")?.value || "any";
-  try {
-    const r = await api(`/api/jobs/${jobId}/run`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ agent_id: agentId }),
-    });
-    toast(
-      r.mode === "cloud_dispatch"
-        ? (r.message || "Đã đặt chạy Cloud 1 lần (xong sẽ tự xóa lệnh).")
-        : (r.mode === "agent_command" ? `Đã gửi lệnh chạy ngay tới ${r.target_agent}!` : (r.message || "Đã đẩy chạy ngay."))
-    );
-    await refreshAll();
-  } catch (e) { toast(e.message); }
+  await withActionLock(`rerun:${jobId}`, btnEl, "Đang gửi...", async () => {
+    try {
+      const r = await api(`/api/jobs/${jobId}/run`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ agent_id: agentId }),
+      });
+      toast(
+        r.mode === "cloud_dispatch"
+          ? (r.message || "Đã đặt chạy Cloud 1 lần (xong sẽ tự xóa lệnh).")
+          : (r.mode === "agent_command" ? `Đã gửi lệnh chạy ngay tới ${r.target_agent}!` : (r.message || "Đã đẩy chạy ngay."))
+      );
+      await refreshAll();
+    } catch (e) { toast(e.message); }
+  });
 }
 
 async function uploadRawVideo(jobId) {
@@ -850,20 +967,53 @@ async function uploadRawVideo(jobId) {
   } catch (e) { toast(e.message); }
 }
 
-async function approveJob(jobId) {
-  try {
-    const r = await api(`/api/jobs/${jobId}/approve`, { method: "POST" });
-    toast(`Đã duyệt và lên ${r.scheduled_tasks} lịch đăng.`);
-    await refreshAll();
-  } catch (e) { toast(e.message); }
+async function approveJob(jobId, btnEl) {
+  await withActionLock(`approve:${jobId}`, btnEl, "Đang duyệt...", async () => {
+    // Optimistic UI: update status & counts immediately; rollback on failure
+    const job = state.jobs.find(j => j.id === jobId);
+    const prevStatus = job ? job.status : null;
+    if (job) {
+      job.status = "APPROVED";
+      renderCounts();
+      renderReviewList();
+    }
+    try {
+      const r = await api(`/api/jobs/${jobId}/approve`, { method: "POST" });
+      toast(`Đã duyệt và lên ${r.scheduled_tasks} lịch đăng.`);
+      await refreshAll();
+    } catch (e) {
+      if (job && prevStatus) {
+        job.status = prevStatus;
+        renderCounts();
+        renderReviewList();
+      }
+      toast(`Duyệt thất bại — đã hoàn tác: ${e.message}`);
+    }
+  });
 }
 
-async function rejectJob(jobId) {
-  try {
-    await api(`/api/jobs/${jobId}/reject`, { method: "POST" });
-    toast("Đã loại video.");
-    await refreshAll();
-  } catch (e) { toast(e.message); }
+async function rejectJob(jobId, btnEl) {
+  await withActionLock(`reject:${jobId}`, btnEl, "Đang loại...", async () => {
+    const job = state.jobs.find(j => j.id === jobId);
+    const prevStatus = job ? job.status : null;
+    if (job) {
+      job.status = "REJECTED";
+      renderCounts();
+      renderReviewList();
+    }
+    try {
+      await api(`/api/jobs/${jobId}/reject`, { method: "POST" });
+      toast("Đã loại video.");
+      await refreshAll();
+    } catch (e) {
+      if (job && prevStatus) {
+        job.status = prevStatus;
+        renderCounts();
+        renderReviewList();
+      }
+      toast(`Loại thất bại — đã hoàn tác: ${e.message}`);
+    }
+  });
 }
 
 function openRegen(jobId) {
@@ -896,13 +1046,14 @@ function openSheet(url) {
   openModal("sheet-modal");
 }
 
-async function publishNow(taskId) {
-  toast("Đang đăng...");
-  try {
-    const r = await api(`/api/publish-tasks/${taskId}/publish-now`, { method: "POST" });
-    toast(r.ok ? "Đăng thành công!" : `Lỗi: ${r.error}`);
-    await refreshAll();
-  } catch (e) { toast(e.message); }
+async function publishNow(taskId, btnEl) {
+  await withActionLock(`pub:${taskId}`, btnEl, "Đang đăng...", async () => {
+    try {
+      const r = await api(`/api/publish-tasks/${taskId}/publish-now`, { method: "POST" });
+      toast(r.ok ? "Đăng thành công!" : `Lỗi: ${r.error}`);
+      await refreshAll();
+    } catch (e) { toast(e.message); }
+  });
 }
 
 async function copyText(txt) {
@@ -1035,40 +1186,43 @@ function populateSettings() {
   document.querySelectorAll('input[name="def-plat"]').forEach(c => { c.checked = defPlats.has(c.value); });
 }
 
-async function saveSettings() {
-  const ctaLines = document.getElementById("set-cta-pool").value.split("\n").map(x => x.trim()).filter(Boolean);
-  const defPlats = Array.from(document.querySelectorAll('input[name="def-plat"]:checked')).map(c => c.value);
-  const patch = {
-    ai_auth_mode: "antigravity_native",
-    antigravity_model: document.getElementById("set-agy-model").value,
-    min_part_seconds: Number(document.getElementById("set-min-part")?.value || 30),
-    max_part_seconds: Number(document.getElementById("set-max-part").value),
-    min_qa_score: Number(document.getElementById("set-min-qa").value),
-    part_publish_interval_hours: Number(document.getElementById("set-part-interval").value),
-    cta_pool: ctaLines.length ? ctaLines : ["Part {next_part} in bio!"],
-    watch_raw_imports: document.getElementById("set-watch-raw").checked,
-    gdrive_enabled: document.getElementById("set-gdrive-enabled").checked,
-    gdrive_folder_id: document.getElementById("set-gdrive-folder").value.trim(),
-    publish_webhook_url: document.getElementById("set-webhook-url").value.trim(),
-    messenger_enabled: document.getElementById("set-msg-enabled").checked,
-    messenger_page_access_token: document.getElementById("set-msg-token").value.trim(),
-    messenger_recipient_psid: document.getElementById("set-msg-psid").value.trim(),
-    messenger_verify_token: document.getElementById("set-msg-verify").value.trim(),
-    telegram_enabled: document.getElementById("set-tg-enabled").checked,
-    telegram_bot_token: document.getElementById("set-tg-token").value.trim(),
-    telegram_chat_id: document.getElementById("set-tg-chat").value.trim(),
-    intake_api_key: (document.getElementById("set-intake-key")?.value || "").trim(),
-    default_platforms: defPlats.length ? defPlats : ["youtube_shorts"],
-  };
-  try {
-    await api("/api/settings", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patch),
-    });
-    toast("Đã lưu cài đặt.");
-    await refreshAll();
-  } catch (e) { toast(e.message); }
+async function saveSettings(btnEl) {
+  const btn = btnEl || document.getElementById("btn-save-settings");
+  await withActionLock("save-settings", btn, "Đang lưu...", async () => {
+    const ctaLines = document.getElementById("set-cta-pool").value.split("\n").map(x => x.trim()).filter(Boolean);
+    const defPlats = Array.from(document.querySelectorAll('input[name="def-plat"]:checked')).map(c => c.value);
+    const patch = {
+      ai_auth_mode: "antigravity_native",
+      antigravity_model: document.getElementById("set-agy-model").value,
+      min_part_seconds: Number(document.getElementById("set-min-part")?.value || 30),
+      max_part_seconds: Number(document.getElementById("set-max-part").value),
+      min_qa_score: Number(document.getElementById("set-min-qa").value),
+      part_publish_interval_hours: Number(document.getElementById("set-part-interval").value),
+      cta_pool: ctaLines.length ? ctaLines : ["Part {next_part} in bio!"],
+      watch_raw_imports: document.getElementById("set-watch-raw").checked,
+      gdrive_enabled: document.getElementById("set-gdrive-enabled").checked,
+      gdrive_folder_id: document.getElementById("set-gdrive-folder").value.trim(),
+      publish_webhook_url: document.getElementById("set-webhook-url").value.trim(),
+      messenger_enabled: document.getElementById("set-msg-enabled").checked,
+      messenger_page_access_token: document.getElementById("set-msg-token").value.trim(),
+      messenger_recipient_psid: document.getElementById("set-msg-psid").value.trim(),
+      messenger_verify_token: document.getElementById("set-msg-verify").value.trim(),
+      telegram_enabled: document.getElementById("set-tg-enabled").checked,
+      telegram_bot_token: document.getElementById("set-tg-token").value.trim(),
+      telegram_chat_id: document.getElementById("set-tg-chat").value.trim(),
+      intake_api_key: (document.getElementById("set-intake-key")?.value || "").trim(),
+      default_platforms: defPlats.length ? defPlats : ["youtube_shorts"],
+    };
+    try {
+      await api("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      toast("Đã lưu cài đặt.");
+      await refreshAll();
+    } catch (e) { toast(e.message); }
+  });
 }
 
 initTheme();
@@ -1076,5 +1230,6 @@ const initHash = (window.location.hash || "").replace("#", "");
 if (["ideas", "review", "schedule", "settings"].includes(initHash)) {
   switchView(initHash);
 }
+renderInitialSkeletons();
 refreshAll();
 setInterval(refreshAll, 3500);
