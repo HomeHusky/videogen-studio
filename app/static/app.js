@@ -956,14 +956,18 @@ function renderReviewList() {
     const syncPct = Number(part?.sync_pct ?? 0);
     const syncStage = part?.sync_stage || "Đang chờ PC đồng bộ preview...";
     const isIndet = !part?.video_url && syncPct <= 0;
+    const posterUrl = (j.image_urls && j.image_urls[0]) || j.qa_sheet_url || "";
+    const fbBg = posterUrl
+      ? `style="background-image:linear-gradient(rgba(8,8,12,.72),rgba(8,8,12,.86)),url('${esc(posterUrl)}');background-size:cover;background-position:center;"`
+      : "";
 
     return `
       <article class="review-item" data-review-job="${esc(j.id)}">
         <div class="player-col">
           <div class="phone-wrap" id="stage-${esc(j.id)}" data-part-id="${esc(part?.id || "")}">
             ${part && part.video_url
-              ? `<video controls playsinline webkit-playsinline preload="metadata" src="${part.video_url}" onerror="handleVideoFallback(this, '${esc(part.gdrive_web_link || "")}', '${esc(j.qa_sheet_url || "")}')"></video>`
-              : `<div class="video-fallback" data-sync-box="${esc(part?.id || "")}">
+              ? `<video controls playsinline webkit-playsinline preload="metadata" ${posterUrl ? `poster="${esc(posterUrl)}"` : ""} src="${part.video_url}" onerror="handleVideoFallback(this, '${esc(part.gdrive_web_link || "")}', '${esc(j.qa_sheet_url || "")}')"></video>`
+              : `<div class="video-fallback" data-sync-box="${esc(part?.id || "")}" ${fbBg}>
                    <span class="btn-spinner" style="width:22px;height:22px;color:var(--brand);"></span>
                    <div class="sync-pct-big" id="sync-pct-${esc(part?.id || "")}">${syncPct > 0 ? `${syncPct}%` : "..."}</div>
                    <div class="sync-track"><div class="sync-fill ${isIndet ? "indeterminate" : ""}" id="sync-bar-${esc(part?.id || "")}" style="width:${Math.max(4, syncPct)}%"></div></div>
@@ -1075,6 +1079,8 @@ function updateReviewSyncLive() {
       vid.playsInline = true;
       vid.setAttribute("webkit-playsinline", "");
       vid.preload = "metadata";
+      const posterUrl = (j.image_urls && j.image_urls[0]) || j.qa_sheet_url || "";
+      if (posterUrl) vid.poster = posterUrl;
       vid.src = part.video_url;
       vid.onerror = () => handleVideoFallback(vid, part.gdrive_web_link || "", j.qa_sheet_url || "");
       stageEl.prepend(vid);
@@ -1152,26 +1158,52 @@ function renderScheduleList() {
     return;
   }
 
+  const PLAT_LABELS = {
+    tiktok: "TikTok",
+    youtube_shorts: "YouTube Shorts",
+    instagram_reels: "IG Reels",
+    webhook: "Webhook",
+  };
+  const jobById = Object.fromEntries(state.jobs.map(j => [j.id, j]));
+
   wrap.innerHTML = rows.map(t => {
+    const job = jobById[t.job_id];
     const bName = t.batch_name || batchNameById[t.batch_id || jobBatchMap[t.job_id]] || "";
+    const thumb = t.thumb_url || (job?.image_urls && job.image_urls[0]) || job?.qa_sheet_url || "";
+    const platLabel = PLAT_LABELS[t.platform] || (t.platform || "").replace("_", " ");
+    const durStr = t.part_duration ? `${Math.round(Number(t.part_duration))}s` : "";
+    const schedStr = new Date(t.scheduled_at).toLocaleString("vi-VN", {
+      hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit",
+    });
+    const thumbAction = thumb ? `onclick="openSheet('${esc(thumb)}')"` : "";
+
     return `
     <div class="list-row">
-      <div style="min-width:0;flex:1;width:100%;">
-        <div class="row-head-line">
-          <span class="row-title-text">${esc(t.job_title)}</span>
-          ${pillHtml(t.status)}
+      <div class="list-row-main">
+        <div class="sched-thumb" ${thumbAction} title="Xem ảnh thumbnail">
+          ${thumb ? `<img src="${esc(thumb)}" alt="" />` : esc((t.job_title || "H")[0].toUpperCase())}
+          <span class="sched-thumb-badge">P${t.part_index}/${t.total_parts}${durStr ? ` · ${durStr}` : ""}</span>
         </div>
-        <p class="row-brief">${esc(t.title)}</p>
-        <div class="row-meta">
-          ${bName ? `<span class="pill" style="padding:1px 7px;font-size:11px;">${esc(bName)}</span>` : ""}
-          <span class="mono">P${t.part_index}/${t.total_parts}</span>
-          <span>· ${esc(t.platform.replace("_", " "))}${t.account_name ? ` (${esc(t.account_name)})` : ""}</span>
-          <span class="mono">· ${new Date(t.scheduled_at).toLocaleString("vi-VN", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" })}</span>
-          ${t.remote_url ? `<a class="btn-chip" href="${esc(t.remote_url)}" target="_blank">${ICO.ext}<span>Xem</span></a>` : ""}
+        <div style="min-width:0;flex:1;">
+          <div class="row-head-line">
+            <span class="row-title-text">${esc(t.job_title)}</span>
+            ${pillHtml(t.status)}
+          </div>
+          <p class="sched-caption">${esc(t.title || t.caption || "")}</p>
+          <div class="row-meta">
+            ${bName ? `<span class="pill" style="padding:1px 7px;font-size:11px;">${esc(bName)}</span>` : ""}
+            <span class="pill brand" style="padding:1px 7px;font-size:11px;">${esc(platLabel)}${t.account_name ? ` · ${esc(t.account_name)}` : ""}</span>
+            <span class="mono">${ICO.clock} ${schedStr}</span>
+            ${t.job_winner ? `<span>· Thắng: <strong>${esc(t.job_winner)}</strong></span>` : ""}
+          </div>
+          ${t.error_message ? `<div class="row-err">${esc(t.error_message)}</div>` : ""}
         </div>
-        ${t.error_message ? `<div class="row-err">${esc(t.error_message)}</div>` : ""}
       </div>
-      ${t.status !== "PUBLISHED" ? `<div class="row-actions"><button type="button" class="btn-chip primary" onclick="publishNow('${t.id}', this)">${ICO.send}<span>Đăng ngay</span></button></div>` : ""}
+      <div class="row-actions">
+        ${t.gdrive_web_link ? `<a class="btn-chip" href="${esc(t.gdrive_web_link)}" target="_blank">${ICO.ext}<span>Drive</span></a>` : ""}
+        ${t.remote_url ? `<a class="btn-chip" href="${esc(t.remote_url)}" target="_blank">${ICO.ext}<span>Đã đăng</span></a>` : ""}
+        ${t.status !== "PUBLISHED" ? `<button type="button" class="btn-chip primary" onclick="publishNow('${t.id}', this)">${ICO.send}<span>Đăng ngay</span></button>` : ""}
+      </div>
     </div>
   `;
   }).join("");

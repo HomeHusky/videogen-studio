@@ -894,7 +894,10 @@ def list_publish_tasks(status: str | None = None) -> list[dict[str, Any]]:
     with get_conn() as conn:
         q = """
             SELECT pt.*, j.title AS job_title, j.batch_id AS batch_id, b.name AS batch_name,
-                   vp.part_index, vp.total_parts, vp.file_path, vp.gdrive_file_id, vp.gdrive_web_link
+                   j.image_paths_json AS job_image_paths_json, j.qa_sheet_path AS job_qa_sheet_path,
+                   j.winner AS job_winner,
+                   vp.part_index, vp.total_parts, vp.duration AS part_duration,
+                   vp.file_path, vp.gdrive_file_id, vp.gdrive_web_link
             FROM publish_tasks pt
             JOIN jobs j ON j.id = pt.job_id
             LEFT JOIN batches b ON b.id = j.batch_id

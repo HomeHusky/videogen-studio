@@ -579,7 +579,23 @@ def api_reject_job(job_id: str):
 def api_list_publish_tasks(status: str | None = None):
     tasks = db.list_publish_tasks(status=status)
     for t in tasks:
-        t["video_url"] = _to_media_url(t.get("file_path"))
+        fp = t.get("file_path") or ""
+        t["video_url"] = f"/api/parts/{t['part_id']}/stream" if (fp and Path(fp).exists()) else None
+        raw_imgs = t.pop("job_image_paths_json", "[]") or "[]"
+        qa_path = t.pop("job_qa_sheet_path", None)
+        thumb_url = None
+        try:
+            for p in json.loads(raw_imgs):
+                u = _to_media_url(p)
+                if u:
+                    thumb_url = u
+                    break
+        except Exception:
+            pass
+        if not thumb_url:
+            thumb_url = _to_media_url(qa_path)
+        t["thumb_url"] = thumb_url
+        t["qa_sheet_url"] = _to_media_url(qa_path)
     return {"tasks": tasks}
 
 
