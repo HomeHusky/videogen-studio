@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import io
 import ipaddress
 import json
 import mimetypes
@@ -14,8 +15,9 @@ from urllib.parse import urlparse
 
 import httpx
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
+from PIL import Image
 from pydantic import BaseModel
 
 from app import auth, db, pipeline
@@ -72,9 +74,50 @@ async def auth_guard(request: Request, call_next):
     return await call_next(request)
 
 
+def _persist_image_bytes(
+    raw_bytes: bytes,
+    filename: str = "image.jpg",
+    kind: str = "ref_image",
+    job_id: str | None = None,
+    max_side: int = 1440,
+) -> str:
+    """
+    Compress image cleanly to <= 1440px JPEG and persist in DB (`media_blobs`) so
+    thumbnails, reference images, and QA sheets survive Render ephemeral disk wipes forever.
+    """
+    mime = "image/jpeg"
+    ext = ".jpg"
+    out_bytes = raw_bytes
+    try:
+        im = Image.open(io.BytesIO(raw_bytes))
+        if im.mode not in ("RGB", "L"):
+            im = im.convert("RGB")
+        elif im.mode == "L":
+            im = im.convert("RGB")
+        if max(im.size) > max_side:
+            im.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        im.save(buf, format="JPEG", quality=88, optimize=True)
+        out_bytes = buf.getvalue()
+    except Exception:
+        ext = Path(filename).suffix.lower() or ".png"
+        mime = mimetypes.guess_type(filename)[0] or "image/png"
+    b64 = base64.b64encode(out_bytes).decode("ascii")
+    bid = db.save_media_blob(
+        data_b64=b64,
+        filename=Path(filename).stem + ext,
+        mime_type=mime,
+        kind=kind,
+        job_id=job_id,
+    )
+    return f"db://{bid}{ext}"
+
+
 def _to_media_url(abs_path: str | None) -> str | None:
     if not abs_path:
         return None
+    if abs_path.startswith("db://"):
+        return "/api/media/" + abs_path[5:]
     p = Path(abs_path)
     if not p.exists():
         return None
@@ -83,6 +126,23 @@ def _to_media_url(abs_path: str | None) -> str | None:
         return "/media/" + rel.as_posix()
     except Exception:
         return None
+
+
+@app.get("/api/media/{blob_key}")
+def api_get_media_blob(blob_key: str):
+    blob_id = blob_key.split(".", 1)[0]
+    row = db.get_media_blob(blob_id)
+    if not row:
+        raise HTTPException(404, "Media not found")
+    try:
+        raw = base64.b64decode(row["data_b64"])
+    except Exception:
+        raise HTTPException(500, "Corrupt media blob")
+    return Response(
+        content=raw,
+        media_type=row.get("mime_type") or "image/jpeg",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
 
 
 def _decorate_job(j: dict[str, Any]) -> dict[str, Any]:
@@ -231,16 +291,13 @@ async def api_create_job(
         target_account_ids = []
 
     saved_paths: list[str] = []
-    job_inbox = INBOX_DIR / batch_id / db.new_id("assets")
-    job_inbox.mkdir(parents=True, exist_ok=True)
     for idx, up in enumerate(images):
         if not up.filename:
             continue
-        ext = Path(up.filename).suffix or ".png"
-        dest = job_inbox / f"ref_{idx + 1}{ext}"
-        with dest.open("wb") as f:
-            shutil.copyfileobj(up.file, f)
-        saved_paths.append(str(dest))
+        raw = await up.read()
+        if not raw:
+            continue
+        saved_paths.append(_persist_image_bytes(raw, filename=up.filename or f"ref_{idx + 1}.jpg", kind="ref_image"))
 
     src = db.get_video_source(source_provider)
     if src and src.get("kind") == "flow_dropin":
@@ -460,13 +517,27 @@ async def api_worker_upload_qa_sheet(job_id: str, file: UploadFile = File(...)):
     j = db.get_job(job_id)
     if not j:
         raise HTTPException(404, "Job not found")
-    job_dir = STAGING_DIR / j["batch_id"] / job_id
-    job_dir.mkdir(parents=True, exist_ok=True)
-    dest = job_dir / "qa_sheet.jpg"
-    with dest.open("wb") as f:
-        shutil.copyfileobj(file.file, f)
-    db.update_job(job_id, qa_sheet_path=str(dest))
-    return {"ok": True, "qa_sheet_url": _to_media_url(str(dest))}
+    raw = await file.read()
+    db_ref = _persist_image_bytes(raw, filename="qa_sheet.jpg", kind="qa_sheet", job_id=job_id, max_side=1600)
+    db.update_job(job_id, qa_sheet_path=db_ref)
+    return {"ok": True, "qa_sheet_url": _to_media_url(db_ref)}
+
+
+@app.post("/api/worker/jobs/{job_id}/ref-images")
+async def api_worker_upload_ref_images(job_id: str, files: list[UploadFile] = File(...)):
+    """Backfill / attach persistent reference images to an existing job in PostgreSQL."""
+    j = db.get_job(job_id)
+    if not j:
+        raise HTTPException(404, "Job not found")
+    refs: list[str] = []
+    for idx, up in enumerate(files[:8]):
+        raw = await up.read()
+        if not raw:
+            continue
+        refs.append(_persist_image_bytes(raw, filename=up.filename or f"ref_{idx + 1}.jpg", kind="ref_image", job_id=job_id))
+    if refs:
+        db.update_job(job_id, image_paths_json=json.dumps(refs))
+    return {"ok": True, "job_id": job_id, "image_urls": [_to_media_url(r) for r in refs]}
 
 
 class WorkerCompleteReq(BaseModel):
@@ -974,8 +1045,6 @@ def _save_intake_images(batch_id: str, raw_images: list[Any]) -> list[str]:
     if not raw_images:
         return []
     saved: list[str] = []
-    job_inbox = INBOX_DIR / batch_id / db.new_id("assets")
-    job_inbox.mkdir(parents=True, exist_ok=True)
     max_bytes = 15 * 1024 * 1024  # 15 MB per image
 
     with httpx.Client(timeout=15.0, follow_redirects=True) as client:
@@ -995,28 +1064,14 @@ def _save_intake_images(batch_id: str, raw_images: list[Any]) -> list[str]:
                 fname = str(item.get("filename") or "").strip()
 
             if b64_raw:
-                ext = Path(fname).suffix.lower() if fname else ""
-                if b64_raw.startswith("data:") and "," in b64_raw:
-                    hdr, b64_data = b64_raw.split(",", 1)
-                    if not ext:
-                        if "jpeg" in hdr or "jpg" in hdr:
-                            ext = ".jpg"
-                        elif "webp" in hdr:
-                            ext = ".webp"
-                        else:
-                            ext = ".png"
-                else:
-                    b64_data = b64_raw
-                ext = ext if ext in (".png", ".jpg", ".jpeg", ".webp", ".gif") else ".png"
+                b64_data = b64_raw.split(",", 1)[1] if (b64_raw.startswith("data:") and "," in b64_raw) else b64_raw
                 try:
                     raw = base64.b64decode(b64_data, validate=False)
                 except Exception:
                     continue
                 if not raw or len(raw) > max_bytes:
                     continue
-                dest = job_inbox / f"ref_{idx + 1}{ext}"
-                dest.write_bytes(raw)
-                saved.append(str(dest))
+                saved.append(_persist_image_bytes(raw, filename=fname or f"ref_{idx + 1}.jpg", kind="ref_image"))
             elif url and _is_safe_public_url(url):
                 try:
                     resp = client.get(url)
@@ -1025,15 +1080,7 @@ def _save_intake_images(batch_id: str, raw_images: list[Any]) -> list[str]:
                     content = resp.content
                     if not content or len(content) > max_bytes:
                         continue
-                    ctype = (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
-                    ext = Path(fname).suffix.lower() if fname else Path(urlparse(url).path).suffix.lower()
-                    if ext not in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
-                        ext = mimetypes.guess_extension(ctype) or ".png"
-                        if ext == ".jpe":
-                            ext = ".jpg"
-                    dest = job_inbox / f"ref_{idx + 1}{ext}"
-                    dest.write_bytes(content)
-                    saved.append(str(dest))
+                    saved.append(_persist_image_bytes(content, filename=fname or f"ref_{idx + 1}.jpg", kind="ref_image"))
                 except Exception:
                     continue
     return saved
@@ -1192,16 +1239,13 @@ async def api_intake_upload(
     batch = _resolve_intake_batch(batch_id or None, batch_name or None)
     saved_paths: list[str] = []
     if images:
-        job_inbox = INBOX_DIR / batch["id"] / db.new_id("assets")
-        job_inbox.mkdir(parents=True, exist_ok=True)
         for idx, up in enumerate(images[:8]):
             if not up.filename:
                 continue
-            ext = Path(up.filename).suffix.lower() or ".png"
-            dest = job_inbox / f"ref_{idx + 1}{ext}"
-            with dest.open("wb") as f:
-                shutil.copyfileobj(up.file, f)
-            saved_paths.append(str(dest))
+            raw = await up.read()
+            if not raw:
+                continue
+            saved_paths.append(_persist_image_bytes(raw, filename=up.filename or f"ref_{idx + 1}.jpg", kind="ref_image"))
 
     settings = db.get_settings()
     plats = settings.get("default_platforms") or ["youtube_shorts", "tiktok"]

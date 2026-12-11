@@ -252,6 +252,17 @@ def init_db() -> None:
             finished_at TEXT
         )
         """,
+        """
+        CREATE TABLE IF NOT EXISTS media_blobs (
+            id TEXT PRIMARY KEY,
+            job_id TEXT,
+            kind TEXT NOT NULL DEFAULT 'ref_image',
+            filename TEXT NOT NULL,
+            mime_type TEXT NOT NULL DEFAULT 'image/jpeg',
+            data_b64 TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """,
     ]
 
     with get_conn() as conn:
@@ -1071,3 +1082,30 @@ def cancel_pending_cloud_commands() -> int:
             (now,),
         )
     return len(pending)
+
+
+# --- Persistent Media Blobs (survive Render Free ephemeral disk wipes!) ---
+
+def save_media_blob(
+    data_b64: str,
+    filename: str = "image.jpg",
+    mime_type: str = "image/jpeg",
+    kind: str = "ref_image",
+    job_id: str | None = None,
+) -> str:
+    bid = new_id("blob")
+    now = utc_now()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO media_blobs(id, job_id, kind, filename, mime_type, data_b64, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (bid, job_id, kind, filename, mime_type, data_b64, now),
+        )
+    return bid
+
+
+def get_media_blob(blob_id: str) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        return conn.fetchone("SELECT * FROM media_blobs WHERE id = ?", (blob_id,))
