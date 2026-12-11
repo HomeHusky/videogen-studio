@@ -21,6 +21,7 @@ load_dotenv(BASE_DIR / ".env")
 
 AGENT_LOGS_DIR = DATA_DIR / "agent_logs"
 AGENT_LOGS_DIR.mkdir(parents=True, exist_ok=True)
+REMOTE_WORK_DIR = DATA_DIR / "remote_work"
 
 
 def _slugify(text: str) -> str:
@@ -271,6 +272,76 @@ def _collect_cli_result(active: dict[str, Any]) -> tuple[str, str, str]:
     return "FAILED", conv_id, tail
 
 
+def _sync_missing_previews(client: httpx.Client) -> None:
+    """
+    Self-heal Render Free ephemeral disk wipes: if any PENDING_APPROVAL job on Render
+    is missing its streamed preview MP4 (HTTP 404), re-upload from local data/remote_work/.
+    """
+    if not REMOTE_WORK_DIR.exists():
+        return
+    try:
+        r = client.get("/api/jobs")
+        if r.status_code != 200:
+            return
+        pending = [j for j in (r.json().get("jobs") or []) if j.get("status") == "PENDING_APPROVAL"]
+        if not pending:
+            return
+
+        # Build local lookup by exact job_id AND by normalized title
+        local_by_id: dict[str, Path] = {}
+        local_by_title: dict[str, Path] = {}
+        for d in REMOTE_WORK_DIR.iterdir():
+            if not d.is_dir():
+                continue
+            local_by_id[d.name] = d
+            meta_p = d / "job_meta.json"
+            if meta_p.exists():
+                try:
+                    t = (json.loads(meta_p.read_text(encoding="utf-8")).get("title") or "").strip().lower()
+                    if t:
+                        local_by_title[t] = d
+                except Exception:
+                    pass
+
+        for j in pending:
+            jid = j["id"]
+            work_dir = local_by_id.get(jid) or local_by_title.get((j.get("title") or "").strip().lower())
+            if not work_dir:
+                continue
+            for part in j.get("parts") or []:
+                vurl = part.get("video_url") or ""
+                pidx = int(part.get("part_index") or 1)
+                needs_upload = not vurl
+                if vurl.startswith("/api/parts/"):
+                    try:
+                        chk = client.head(vurl)
+                        needs_upload = chk.status_code != 200
+                    except Exception:
+                        needs_upload = False
+                if not needs_upload:
+                    continue
+                cand = work_dir / f"preview_part_{pidx}.mp4"
+                if not cand.exists():
+                    cand = work_dir / f"part_{pidx}.mp4"
+                if cand.exists():
+                    with open(cand, "rb") as fp:
+                        up = client.post(
+                            f"/api/worker/jobs/{jid}/parts/{pidx}/video",
+                            files={"file": (cand.name, fp, "video/mp4")},
+                        )
+                    if up.status_code == 200:
+                        print(f"[AgentDaemon] Auto-restored preview for {jid} part {pidx}", flush=True)
+            qa_jpg = work_dir / "qa_sheet.jpg"
+            if qa_jpg.exists() and not j.get("qa_sheet_url"):
+                with open(qa_jpg, "rb") as fp:
+                    client.post(
+                        f"/api/worker/jobs/{jid}/qa-sheet",
+                        files={"file": ("qa_sheet.jpg", fp, "image/jpeg")},
+                    )
+    except Exception:
+        pass
+
+
 def run_daemon(
     remote_url: str,
     token: str,
@@ -296,6 +367,7 @@ def run_daemon(
     active_cli: dict[str, Any] | None = None
     active_cmd_id: str | None = None
     active_job_id: str | None = None
+    last_preview_sync = 0.0
 
     print(
         f"[AgentDaemon] Connected '{name}' (id={agent_id}, backend={backend}"
@@ -307,6 +379,10 @@ def run_daemon(
     with httpx.Client(base_url=base_url, headers=headers, timeout=25.0, trust_env=not is_local) as client:
         while True:
             try:
+                now_ts = time.time()
+                if not (active_desktop_conv or active_cli) and (now_ts - last_preview_sync > 300.0):
+                    _sync_missing_previews(client)
+                    last_preview_sync = now_ts
                 # 1. Check whether active Desktop worker finished
                 if active_desktop_conv and not _is_antigravity_conversation_running(active_desktop_conv):
                     if active_cmd_id:
