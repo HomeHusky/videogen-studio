@@ -190,9 +190,14 @@
           <summary><span>Kết nối thêm máy / Agent mới (0 API key)</span><span class="chev">▾</span></summary>
           <div class="mini-acc-body">
             <div>
-              <label class="field-label">Chạy daemon trên PC có Antigravity</label>
+              <label class="field-label">Chạy daemon trong Antigravity Desktop (PC chính)</label>
               <div class="code-snippet">uv run python -m app.agent_daemon --name "PC-Chinh-Antigravity"</div>
-              <button type="button" class="text-link" onclick="copyText('uv run python -m app.agent_daemon --name &quot;PC-Chinh-Antigravity&quot;')">Copy lệnh daemon</button>
+              <button type="button" class="text-link" onclick="copyText('uv run python -m app.agent_daemon --name &quot;PC-Chinh-Antigravity&quot;')">Copy lệnh Desktop</button>
+            </div>
+            <div>
+              <label class="field-label">Chạy nhiều account trên 1 PC bằng Antigravity CLI headless (user Windows phụ)</label>
+              <div class="code-snippet">.\scripts\start_cli_worker.ps1 -Name "Acc-2-CLI" -Backend cli</div>
+              <button type="button" class="text-link" onclick="copyText('.\\scripts\\start_cli_worker.ps1 -Name &quot;Acc-2-CLI&quot; -Backend cli')">Copy lệnh CLI headless</button>
             </div>
             <div>
               <label class="field-label">Worker kéo job song song (atomic lease)</label>

@@ -1,18 +1,26 @@
 from __future__ import annotations
 
 import argparse
+import getpass
+import json
 import os
 import re
+import shutil
 import socket
+import subprocess
 import time
+from pathlib import Path
 from typing import Any
 
 import httpx
 from dotenv import load_dotenv
 
-from app.config import BASE_DIR
+from app.config import BASE_DIR, DATA_DIR
 
 load_dotenv(BASE_DIR / ".env")
+
+AGENT_LOGS_DIR = DATA_DIR / "agent_logs"
+AGENT_LOGS_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def _slugify(text: str) -> str:
@@ -20,26 +28,47 @@ def _slugify(text: str) -> str:
     return s or "agent"
 
 
-def _spawn_antigravity_worker(
+def _find_agy_binary(explicit: str | None = None) -> str | None:
+    if explicit and Path(explicit).exists():
+        return str(Path(explicit))
+    found = shutil.which("agy")
+    if found:
+        return found
+    local_app = os.getenv("LOCALAPPDATA") or ""
+    if local_app:
+        cand = Path(local_app) / "agy" / "bin" / "agy.exe"
+        if cand.exists():
+            return str(cand)
+    home_cand = Path.home() / ".local" / "bin" / "agy"
+    if home_cand.exists():
+        return str(home_cand)
+    return None
+
+
+def _resolve_backend(requested: str, agy_bin: str | None) -> tuple[str, str | None]:
+    has_desktop = bool(
+        (os.getenv("ANTIGRAVITY_LS_ADDRESS") or "").strip()
+        and (os.getenv("ANTIGRAVITY_CSRF_TOKEN") or "").strip()
+    )
+    resolved_agy = _find_agy_binary(agy_bin)
+
+    if requested == "desktop":
+        return "desktop", None
+    if requested == "cli":
+        return "cli", resolved_agy
+    # auto
+    if has_desktop:
+        return "desktop", None
+    if resolved_agy:
+        return "cli", resolved_agy
+    return "desktop", None
+
+
+def _build_worker_prompt(
     agent_id: str,
     remote_url: str,
     cmd: dict[str, Any],
-    model: str = "pro",
-) -> dict[str, Any]:
-    """
-    Spawn a native Antigravity conversation (0 API key!) via local ConversationService
-    to process the dispatched command (manual "Run Now" button OR Web App schedule).
-    """
-    ls_addr = (os.getenv("ANTIGRAVITY_LS_ADDRESS") or "").strip()
-    csrf = (os.getenv("ANTIGRAVITY_CSRF_TOKEN") or "").strip()
-    proj = (os.getenv("ANTIGRAVITY_PROJECT_ID") or "").strip()
-
-    if not ls_addr or not csrf:
-        return {
-            "ok": False,
-            "error": "ANTIGRAVITY_LS_ADDRESS / CSRF token missing. Run agent_daemon inside Antigravity.",
-        }
-
+) -> tuple[str, str]:
     job_id = cmd.get("job_id")
     batch_id = cmd.get("batch_id")
     note = cmd.get("note")
@@ -53,9 +82,10 @@ def _spawn_antigravity_worker(
         pull_cmd = f"uv run python -m app.remote_worker claim --worker-id {agent_id}{b_arg}"
         title = f"VideoGen [{trigger}]: {agent_id}"
 
+    skill_path = BASE_DIR / ".agents" / "skills" / "run-video-batch" / "SKILL.md"
     prompt = (
         f"You were triggered by VideoGen Studio Web App ({remote_url}) via '{trigger}' on agent '{agent_id}'.\n"
-        f"Strictly follow workspace skill d:\\video_gen\\.agents\\skills\\run-video-batch\\SKILL.md in Remote Render Cloud mode.\n"
+        f"Strictly follow workspace skill {skill_path} in Remote Render Cloud mode.\n"
         f"1. Fetch target job(s): `{pull_cmd}` (for run_batch, loop `claim` until `claimed: false` so you process all queued jobs cleanly without touching PENDING_APPROVAL jobs).\n"
         f"2. For each job: inspect reference images via read_file, write bespoke high-craft sim.py (0% Vietnamese, decisive winner, 9:16 safe-zone, pentatonic audio), "
         f"run `uv run python -m app.remote_worker render <job_id> --fps 30`, audit qa_sheet.jpg visually via read_file (self-repair if < 80 or defects), "
@@ -65,7 +95,30 @@ def _spawn_antigravity_worker(
     )
     if note:
         prompt += f"User revision note: {note}\n"
+    return title, prompt
 
+
+def _spawn_desktop_worker(
+    agent_id: str,
+    remote_url: str,
+    cmd: dict[str, Any],
+    model: str = "pro",
+) -> dict[str, Any]:
+    """Spawn a native Antigravity Desktop conversation via local ConversationService."""
+    ls_addr = (os.getenv("ANTIGRAVITY_LS_ADDRESS") or "").strip()
+    csrf = (os.getenv("ANTIGRAVITY_CSRF_TOKEN") or "").strip()
+    proj = (os.getenv("ANTIGRAVITY_PROJECT_ID") or "").strip()
+
+    if not ls_addr or not csrf:
+        return {
+            "ok": False,
+            "error": (
+                "ANTIGRAVITY_LS_ADDRESS / CSRF token missing. "
+                "Run inside Antigravity Desktop OR install `agy` CLI and pass `--backend cli`."
+            ),
+        }
+
+    title, prompt = _build_worker_prompt(agent_id, remote_url, cmd)
     body: dict[str, Any] = {
         "title": title,
         "model": model,
@@ -81,10 +134,80 @@ def _spawn_antigravity_worker(
         "x-antigravity-csrf-token": csrf,
     }
     with httpx.Client(timeout=20.0, trust_env=False) as c:
-        r = c.post(f"http://{ls_addr}/product.v1.ConversationService/CreateConversation", headers=headers, json=body)
+        r = c.post(
+            f"http://{ls_addr}/product.v1.ConversationService/CreateConversation",
+            headers=headers,
+            json=body,
+        )
         r.raise_for_status()
-        conv = (r.json().get("conversation") or {})
-        return {"ok": True, "conversation_id": conv.get("id", "")}
+        conv = r.json().get("conversation") or {}
+        return {"ok": True, "backend": "desktop", "conversation_id": conv.get("id", "")}
+
+
+def _spawn_cli_worker(
+    agent_id: str,
+    remote_url: str,
+    cmd: dict[str, Any],
+    agy_bin: str | None,
+    cli_model: str = "",
+    cli_timeout: str = "30m",
+) -> dict[str, Any]:
+    """
+    Spawn a headless Antigravity CLI (`agy -p ...`) subprocess using this OS user's
+    cached Antigravity Google account (0 API key, zero Electron RAM overhead).
+    """
+    exe = _find_agy_binary(agy_bin)
+    if not exe:
+        return {
+            "ok": False,
+            "error": (
+                "Không tìm thấy `agy` CLI. Cài đặt trong PowerShell: "
+                "`irm https://antigravity.google/cli/install.ps1 | iex` rồi chạy `agy` 1 lần để đăng nhập."
+            ),
+        }
+
+    _, prompt = _build_worker_prompt(agent_id, remote_url, cmd)
+    cmd_id = str(cmd.get("id") or int(time.time()))
+    out_path = AGENT_LOGS_DIR / f"{agent_id}_{cmd_id}.stdout.json"
+    err_path = AGENT_LOGS_DIR / f"{agent_id}_{cmd_id}.stderr.log"
+
+    argv = [
+        exe,
+        "-p",
+        prompt,
+        "--output-format",
+        "json",
+        "--dangerously-skip-permissions",
+        "--print-timeout",
+        cli_timeout,
+    ]
+    if cli_model:
+        argv.extend(["--model", cli_model])
+
+    out_fh = open(out_path, "wb")
+    err_fh = open(err_path, "wb")
+    try:
+        proc = subprocess.Popen(
+            argv,
+            cwd=str(BASE_DIR),
+            stdout=out_fh,
+            stderr=err_fh,
+            stdin=subprocess.DEVNULL,
+        )
+    except Exception as exc:
+        out_fh.close()
+        err_fh.close()
+        return {"ok": False, "error": f"Failed to launch agy CLI: {exc}"}
+
+    return {
+        "ok": True,
+        "backend": "cli",
+        "proc": proc,
+        "out_fh": out_fh,
+        "err_fh": err_fh,
+        "out_path": out_path,
+        "err_path": err_path,
+    }
 
 
 def _is_antigravity_conversation_running(conv_id: str) -> bool:
@@ -112,6 +235,42 @@ def _is_antigravity_conversation_running(conv_id: str) -> bool:
         return False
 
 
+def _collect_cli_result(active: dict[str, Any]) -> tuple[str, str, str]:
+    """Parse completed `agy -p --output-format json` run into (status, conversation_id, message)."""
+    for key in ("out_fh", "err_fh"):
+        fh = active.get(key)
+        if fh:
+            try:
+                fh.close()
+            except Exception:
+                pass
+
+    rc = active["proc"].returncode
+    out_path: Path = active["out_path"]
+    err_path: Path = active["err_path"]
+    conv_id = ""
+    raw_out = out_path.read_text(encoding="utf-8", errors="ignore").strip() if out_path.exists() else ""
+    raw_err = err_path.read_text(encoding="utf-8", errors="ignore").strip() if err_path.exists() else ""
+
+    if raw_out:
+        try:
+            payload = json.loads(raw_out)
+            conv_id = str(payload.get("conversation_id") or "")
+            st = str(payload.get("status") or "").upper()
+            if st == "SUCCESS" and rc == 0:
+                dur = payload.get("duration_seconds")
+                return "DONE", conv_id, f"agy CLI completed in {dur}s." if dur else "agy CLI completed."
+            err_msg = payload.get("error") or raw_err[-400:] or f"agy status={st or rc}"
+            return "FAILED", conv_id, str(err_msg)[:500]
+        except Exception:
+            pass
+
+    if rc == 0:
+        return "DONE", conv_id, "agy CLI completed."
+    tail = (raw_err or raw_out)[-400:] or f"agy exited with code {rc}"
+    return "FAILED", conv_id, tail
+
+
 def run_daemon(
     remote_url: str,
     token: str,
@@ -119,49 +278,84 @@ def run_daemon(
     name: str,
     model: str,
     poll_interval: float,
+    backend_pref: str = "auto",
+    agy_bin: str | None = None,
+    cli_model: str = "",
+    cli_timeout: str = "30m",
 ) -> None:
-    hostname = socket.gethostname()
+    os_user = getpass.getuser()
+    hostname = f"{socket.gethostname()} ({os_user})"
     base_url = remote_url.rstrip("/")
     is_local = "127.0.0.1" in base_url or "localhost" in base_url
     headers = {"Authorization": f"Bearer {token}"} if token else {}
 
-    active_conv_id: str | None = None
+    backend, resolved_agy = _resolve_backend(backend_pref, agy_bin)
+    kind = "antigravity_cli" if backend == "cli" else "antigravity_native"
+
+    active_desktop_conv: str | None = None
+    active_cli: dict[str, Any] | None = None
     active_cmd_id: str | None = None
     active_job_id: str | None = None
 
-    print(f"[AgentDaemon] Connected '{name}' (id={agent_id}) -> {base_url} (poll={poll_interval}s)", flush=True)
+    print(
+        f"[AgentDaemon] Connected '{name}' (id={agent_id}, backend={backend}"
+        + (f", bin={resolved_agy}" if backend == "cli" else "")
+        + f") -> {base_url} (poll={poll_interval}s)",
+        flush=True,
+    )
 
     with httpx.Client(base_url=base_url, headers=headers, timeout=25.0, trust_env=not is_local) as client:
         while True:
             try:
-                # Check whether previously spawned Antigravity worker finished
-                if active_conv_id and not _is_antigravity_conversation_running(active_conv_id):
+                # 1. Check whether active Desktop worker finished
+                if active_desktop_conv and not _is_antigravity_conversation_running(active_desktop_conv):
                     if active_cmd_id:
                         try:
                             client.post(
                                 f"/api/agents/commands/{active_cmd_id}/complete",
                                 json={
                                     "status": "DONE",
-                                    "conversation_id": active_conv_id,
-                                    "result_msg": "Antigravity worker finished.",
+                                    "conversation_id": active_desktop_conv,
+                                    "result_msg": "Antigravity Desktop worker finished.",
                                 },
                             )
                         except Exception:
                             pass
-                    print(f"[AgentDaemon] Worker {active_conv_id} completed -> AVAILABLE", flush=True)
-                    active_conv_id = None
+                    print(f"[AgentDaemon] Desktop worker {active_desktop_conv} completed -> AVAILABLE", flush=True)
+                    active_desktop_conv = None
                     active_cmd_id = None
                     active_job_id = None
 
-                cur_state = "BUSY" if active_conv_id else "AVAILABLE"
+                # 2. Check whether active CLI headless worker finished
+                if active_cli and active_cli["proc"].poll() is not None:
+                    status, conv_id, msg = _collect_cli_result(active_cli)
+                    if active_cmd_id:
+                        try:
+                            client.post(
+                                f"/api/agents/commands/{active_cmd_id}/complete",
+                                json={
+                                    "status": status,
+                                    "conversation_id": conv_id,
+                                    "result_msg": msg,
+                                },
+                            )
+                        except Exception:
+                            pass
+                    print(f"[AgentDaemon] CLI worker finished ({status}): {msg}", flush=True)
+                    active_cli = None
+                    active_cmd_id = None
+                    active_job_id = None
+
+                is_busy = bool(active_desktop_conv or active_cli)
+                cur_state = "BUSY" if is_busy else "AVAILABLE"
                 r = client.post(
                     "/api/agents/poll",
                     json={
                         "agent_id": agent_id,
                         "name": name,
-                        "kind": "antigravity_native",
+                        "kind": kind,
                         "hostname": hostname,
-                        "capabilities": ["antigravity_code", "ffmpeg_9x16", "gdrive"],
+                        "capabilities": ["antigravity_code", "ffmpeg_9x16", "gdrive", f"backend:{backend}"],
                         "state": cur_state,
                         "current_job_id": active_job_id,
                     },
@@ -170,17 +364,39 @@ def run_daemon(
                 data = r.json()
                 cmd = data.get("command")
 
-                if cmd and not active_conv_id:
+                if cmd and not is_busy:
                     print(
                         f"[AgentDaemon] Received command {cmd['id']} ({cmd['command']} via {cmd['trigger_source']})",
                         flush=True,
                     )
-                    spawn = _spawn_antigravity_worker(agent_id, base_url, cmd, model=model)
+                    if backend == "cli":
+                        spawn = _spawn_cli_worker(
+                            agent_id,
+                            base_url,
+                            cmd,
+                            agy_bin=resolved_agy,
+                            cli_model=cli_model,
+                            cli_timeout=cli_timeout,
+                        )
+                    else:
+                        spawn = _spawn_desktop_worker(agent_id, base_url, cmd, model=model)
+
                     if spawn.get("ok"):
-                        active_conv_id = spawn.get("conversation_id")
                         active_cmd_id = cmd["id"]
                         active_job_id = cmd.get("job_id")
-                        print(f"[AgentDaemon] Spawned Antigravity worker conversation={active_conv_id}", flush=True)
+                        if spawn.get("backend") == "cli":
+                            active_cli = spawn
+                            print(
+                                f"[AgentDaemon] Spawned agy CLI worker pid={spawn['proc'].pid} "
+                                f"(log={spawn['err_path'].name})",
+                                flush=True,
+                            )
+                        else:
+                            active_desktop_conv = spawn.get("conversation_id")
+                            print(
+                                f"[AgentDaemon] Spawned Desktop worker conversation={active_desktop_conv}",
+                                flush=True,
+                            )
                     else:
                         err = spawn.get("error", "Spawn failed")
                         print(f"[AgentDaemon] Spawn error: {err}", flush=True)
@@ -198,9 +414,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="VideoGen Studio Local Antigravity Agent Daemon")
     parser.add_argument("--url", default=os.getenv("REMOTE_APP_URL", "https://videogen-studio.onrender.com"))
     parser.add_argument("--token", default=os.getenv("WORKER_API_TOKEN", ""))
-    parser.add_argument("--name", default=f"Antigravity-{socket.gethostname()}")
+    parser.add_argument("--name", default=f"Antigravity-{getpass.getuser()}")
     parser.add_argument("--id", dest="agent_id", default=None)
-    parser.add_argument("--model", default=os.getenv("ANTIGRAVITY_MODEL", "pro"))
+    parser.add_argument("--backend", choices=["auto", "desktop", "cli"], default=os.getenv("AGENT_BACKEND", "auto"))
+    parser.add_argument("--agy-bin", default=os.getenv("AGY_BIN", ""), help="Explicit path to agy executable")
+    parser.add_argument("--model", default=os.getenv("ANTIGRAVITY_MODEL", "pro"), help="Desktop model preset")
+    parser.add_argument("--cli-model", default=os.getenv("AGY_CLI_MODEL", ""), help="Optional explicit `agy --model` ID")
+    parser.add_argument("--cli-timeout", default=os.getenv("AGY_CLI_TIMEOUT", "30m"))
     parser.add_argument("--interval", type=float, default=8.0)
     args = parser.parse_args()
 
@@ -212,6 +432,10 @@ def main() -> None:
         name=args.name,
         model=args.model,
         poll_interval=max(3.0, args.interval),
+        backend_pref=args.backend,
+        agy_bin=args.agy_bin or None,
+        cli_model=args.cli_model,
+        cli_timeout=args.cli_timeout,
     )
 
 
