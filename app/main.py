@@ -14,8 +14,9 @@ from pydantic import BaseModel
 from app import auth, db, pipeline
 from app.agents.antigravity_bridge import get_antigravity_bridge_status
 from app.agents.coder import build_external_video_prompt
-from app.config import APP_AUTH_ENABLED, CREDENTIALS_DIR, DATA_DIR, INBOX_DIR, RAW_IMPORTS_DIR, STAGING_DIR
+from app.config import APP_AUTH_ENABLED, CREDENTIALS_DIR, DATA_DIR, INBOX_DIR, PUBLIC_APP_URL, RAW_IMPORTS_DIR, STAGING_DIR
 from app.integrations.gdrive import authorize_gdrive_oauth, test_gdrive_connection
+from app.integrations.notifier import notify_job_ready, send_messenger_message, send_test_notification
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 STATIC_DIR.mkdir(parents=True, exist_ok=True)
@@ -36,7 +37,7 @@ app.mount("/media", StaticFiles(directory=str(DATA_DIR)), name="media")
 @app.middleware("http")
 async def auth_guard(request: Request, call_next):
     path = request.url.path
-    public_paths = ("/login", "/api/auth/login", "/api/auth/logout", "/api/health")
+    public_paths = ("/login", "/api/auth/login", "/api/auth/logout", "/api/health", "/api/webhooks/messenger")
     if path.startswith("/static/") or path in public_paths:
         return await call_next(request)
 
@@ -84,7 +85,7 @@ def api_stream_part(part_id: str):
 
 @app.get("/api/health")
 def api_health():
-    return {"ok": True, "auth_enabled": APP_AUTH_ENABLED}
+    return {"ok": True, "auth_enabled": APP_AUTH_ENABLED, "db": db.get_db_info()}
 
 
 @app.get("/login", response_class=HTMLResponse)
@@ -186,7 +187,9 @@ async def api_create_job(
     brief: str = Form(...),
     max_part_sec: int = Form(45),
     source_mode: str = Form("auto_code"),
+    source_provider: str = Form("src_antigravity"),
     platforms_json: str = Form('["youtube_shorts","tiktok"]'),
+    target_account_ids_json: str = Form("[]"),
     images: list[UploadFile] = File(default=[]),
 ):
     if not db.get_batch(batch_id):
@@ -195,6 +198,10 @@ async def api_create_job(
         platforms = json.loads(platforms_json)
     except Exception:
         platforms = ["youtube_shorts", "tiktok"]
+    try:
+        target_account_ids = json.loads(target_account_ids_json)
+    except Exception:
+        target_account_ids = []
 
     saved_paths: list[str] = []
     job_inbox = INBOX_DIR / batch_id / db.new_id("assets")
@@ -208,7 +215,14 @@ async def api_create_job(
             shutil.copyfileobj(up.file, f)
         saved_paths.append(str(dest))
 
-    mode = "external_dropin" if source_mode == "external_dropin" else "auto_code"
+    src = db.get_video_source(source_provider)
+    if src and src.get("kind") == "flow_dropin":
+        mode = "external_dropin"
+    elif source_mode == "external_dropin":
+        mode = "external_dropin"
+    else:
+        mode = "auto_code"
+
     ext_prompt = build_external_video_prompt(title.strip(), brief.strip(), int(max_part_sec))
 
     job = db.create_job(
@@ -219,6 +233,8 @@ async def api_create_job(
         platforms=platforms,
         max_part_sec=max(15, min(90, int(max_part_sec))),
         source_mode=mode,
+        source_provider=source_provider,
+        target_account_ids=target_account_ids,
         external_prompt=ext_prompt,
     )
     return _decorate_job(job)
@@ -258,12 +274,17 @@ def api_run_job(job_id: str, req: RegenReq | None = None):
 
 class ApproveReq(BaseModel):
     platforms: list[str] | None = None
+    account_ids: list[str] | None = None
 
 
 @app.post("/api/jobs/{job_id}/approve")
 def api_approve_job(job_id: str, req: ApproveReq | None = None):
     try:
-        tasks = pipeline.approve_job_and_schedule(job_id, platforms=req.platforms if req else None)
+        tasks = pipeline.approve_job_and_schedule(
+            job_id,
+            platforms=req.platforms if req else None,
+            account_ids=req.account_ids if req else None,
+        )
         return {"ok": True, "scheduled_tasks": len(tasks), "tasks": tasks}
     except ValueError as exc:
         raise HTTPException(404, str(exc))
@@ -299,6 +320,10 @@ def api_get_settings():
     s = db.get_settings()
     s["has_gemini_key"] = bool((s.get("gemini_api_key") or "").strip())
     s["antigravity_bridge"] = get_antigravity_bridge_status()
+    s["db_info"] = db.get_db_info()
+    s["active_workers"] = db.list_active_workers()
+    s["public_app_url"] = PUBLIC_APP_URL
+    s["messenger_webhook_url"] = f"{PUBLIC_APP_URL}/api/webhooks/messenger"
     s["raw_imports_dir"] = str(RAW_IMPORTS_DIR)
     s["schedule_prompt"] = (
         "Đọc và chạy skill d:\\video_gen\\.agents\\skills\\run-video-batch\\SKILL.md "
@@ -461,6 +486,8 @@ def api_worker_complete(job_id: str, req: WorkerCompleteReq):
     db.update_job(
         job_id,
         status=new_status,
+        claimed_by=None,
+        lease_until=None,
         attempt=int(j.get("attempt") or 0) + 1,
         seed=req.seed,
         winner=req.winner,
@@ -478,7 +505,218 @@ def api_worker_complete(job_id: str, req: WorkerCompleteReq):
         f"Remote worker synced: {len(normalized_parts)} part(s), Winner={req.winner}, QA={req.qa_score}/100, Drive={req.gdrive_folder_url or 'local'}",
     )
     pipeline._refresh_batch_status(j["batch_id"])
-    return {"ok": True, "job_id": job_id, "status": new_status}
+    notify_res: dict[str, Any] = {}
+    if req.qa_passed:
+        fresh = db.get_job(job_id)
+        if fresh:
+            notify_res = notify_job_ready(fresh, db.get_settings())
+    return {"ok": True, "job_id": job_id, "status": new_status, "notified": notify_res}
+
+
+# --- Multi-Worker Atomic Lease Endpoints ---
+
+class WorkerClaimReq(BaseModel):
+    worker_id: str
+    providers: list[str] | None = None
+    batch_id: str | None = None
+    lease_seconds: int = 600
+
+
+@app.post("/api/worker/claim")
+def api_worker_claim(req: WorkerClaimReq):
+    job = db.claim_next_job(
+        worker_id=req.worker_id.strip() or "worker",
+        providers=req.providers,
+        batch_id=req.batch_id,
+        lease_seconds=max(60, min(3600, int(req.lease_seconds))),
+    )
+    if not job:
+        return {"claimed": False, "job": None}
+    dj = _decorate_job(job)
+    batch = db.get_batch(job["batch_id"])
+    settings = db.get_settings()
+    db.append_job_log(job["id"], "LEASE", f"Claimed exclusively by worker '{req.worker_id}'")
+    return {
+        "claimed": True,
+        "settings": {
+            "min_qa_score": settings.get("min_qa_score", 80),
+            "max_repair_rounds": settings.get("max_repair_rounds", 2),
+            "cta_pool": settings.get("cta_pool"),
+            "gdrive_enabled": settings.get("gdrive_enabled", True),
+            "gdrive_folder_id": settings.get("gdrive_folder_id", ""),
+        },
+        "job": {
+            "job_id": job["id"],
+            "batch_id": job["batch_id"],
+            "batch_name": batch["name"] if batch else job["batch_id"],
+            "title": job["title"],
+            "brief": job["brief"],
+            "image_urls": dj["image_urls"],
+            "max_part_sec": job["max_part_sec"],
+            "source_provider": job.get("source_provider", "src_antigravity"),
+            "claimed_by": job.get("claimed_by"),
+            "lease_until": job.get("lease_until"),
+            "user_note": job.get("user_note"),
+        },
+    }
+
+
+class WorkerLeaseReq(BaseModel):
+    worker_id: str
+    lease_seconds: int = 600
+    reason: str = ""
+
+
+@app.post("/api/worker/jobs/{job_id}/heartbeat")
+def api_worker_heartbeat(job_id: str, req: WorkerLeaseReq):
+    ok = db.heartbeat_job_lease(job_id, req.worker_id, max(60, min(3600, int(req.lease_seconds))))
+    if not ok:
+        raise HTTPException(409, "Lease not held by this worker")
+    return {"ok": True}
+
+
+@app.post("/api/worker/jobs/{job_id}/release")
+def api_worker_release(job_id: str, req: WorkerLeaseReq):
+    db.release_job_lease(job_id, req.worker_id, req.reason)
+    return {"ok": True}
+
+
+@app.get("/api/worker/active")
+def api_worker_active():
+    db.release_expired_leases()
+    return {"workers": db.list_active_workers(), "db": db.get_db_info()}
+
+
+# --- Pluggable Video Sources (Muse AI / Google Flow / Custom API) ---
+
+class VideoSourceCreateReq(BaseModel):
+    name: str
+    kind: str = "muse_api"  # antigravity_code | muse_api | flow_dropin | custom_webhook
+    endpoint_url: str = ""
+    auth_token: str = ""
+    model_name: str = ""
+
+
+@app.get("/api/video-sources")
+def api_list_video_sources():
+    return {"sources": db.list_video_sources()}
+
+
+@app.post("/api/video-sources")
+def api_create_video_source(req: VideoSourceCreateReq):
+    if not req.name.strip():
+        raise HTTPException(400, "Tên nguồn render không được để trống")
+    return db.create_video_source(
+        name=req.name,
+        kind=req.kind,
+        endpoint_url=req.endpoint_url,
+        auth_token=req.auth_token,
+        model_name=req.model_name,
+    )
+
+
+@app.delete("/api/video-sources/{source_id}")
+def api_delete_video_source(source_id: str):
+    db.delete_video_source(source_id)
+    return {"ok": True}
+
+
+# --- Multi-Account Social Channels ---
+
+class SocialAccountCreateReq(BaseModel):
+    name: str
+    platform: str  # youtube_shorts | tiktok | instagram_reels | webhook
+    handle: str = ""
+    credentials: dict[str, Any] = {}
+    gdrive_folder_id: str = ""
+
+
+@app.get("/api/social-accounts")
+def api_list_social_accounts():
+    # Mask sensitive token strings on read while keeping handle/profile visible
+    accounts = db.list_social_accounts()
+    for a in accounts:
+        creds = a.get("credentials") or {}
+        a["profile_id"] = creds.get("profile_id", "")
+        a["webhook_url"] = creds.get("webhook_url", "")
+        a["credentials"] = {k: ("***" if "token" in k.lower() and v else v) for k, v in creds.items()}
+    return {"accounts": accounts}
+
+
+@app.post("/api/social-accounts")
+def api_create_social_account(req: SocialAccountCreateReq):
+    if not req.name.strip():
+        raise HTTPException(400, "Tên kênh không được để trống")
+    return db.create_social_account(
+        name=req.name,
+        platform=req.platform,
+        handle=req.handle,
+        credentials=req.credentials,
+        gdrive_folder_id=req.gdrive_folder_id,
+    )
+
+
+@app.delete("/api/social-accounts/{account_id}")
+def api_delete_social_account(account_id: str):
+    db.delete_social_account(account_id)
+    return {"ok": True}
+
+
+# --- Facebook Messenger Notification & Webhook ---
+
+class TestNotifyReq(BaseModel):
+    channel: str = "messenger"  # messenger | telegram
+
+
+@app.post("/api/notifications/test")
+def api_test_notification(req: TestNotifyReq):
+    res = send_test_notification(req.channel, db.get_settings())
+    if not res.get("ok"):
+        raise HTTPException(400, res.get("error") or "Gửi thông báo thất bại")
+    return res
+
+
+@app.get("/api/webhooks/messenger")
+def api_messenger_verify(request: Request):
+    params = request.query_params
+    mode = params.get("hub.mode")
+    token = params.get("hub.verify_token")
+    challenge = params.get("hub.challenge")
+    expected = (db.get_settings().get("messenger_verify_token") or "").strip()
+    if mode == "subscribe" and expected and token == expected:
+        return HTMLResponse(content=str(challenge or ""), status_code=200)
+    raise HTTPException(403, "Invalid Messenger verify token")
+
+
+@app.post("/api/webhooks/messenger")
+async def api_messenger_webhook(request: Request):
+    """
+    Receives incoming Messenger messages from your Facebook Page.
+    Automatically captures your PSID (so you never have to look it up manually)
+    and refreshes Meta's 24-hour messaging window!
+    """
+    body = await request.json()
+    settings = db.get_settings()
+    token = (settings.get("messenger_page_access_token") or "").strip()
+
+    for entry in body.get("entry") or []:
+        for ev in entry.get("messaging") or []:
+            sender_id = (ev.get("sender") or {}).get("id")
+            if not sender_id:
+                continue
+            # Auto-bind PSID if not set yet or user sends "connect"
+            msg_text = ((ev.get("message") or {}).get("text") or "").strip().lower()
+            if not settings.get("messenger_recipient_psid") or msg_text in ("connect", "ketnoi", "ok", "hi", "start"):
+                db.update_settings({"messenger_recipient_psid": str(sender_id), "messenger_enabled": True})
+                if token:
+                    pending = len(db.list_jobs(status="PENDING_APPROVAL"))
+                    send_messenger_message(
+                        token,
+                        str(sender_id),
+                        f"VideoGen Studio đã kết nối Messenger (PSID: {sender_id}). Hiện có {pending} video đang chờ duyệt.",
+                        buttons=[{"type": "web_url", "url": f"{PUBLIC_APP_URL}/", "title": "Mở VideoGen Studio"}],
+                    )
+    return {"ok": True}
 
 
 @app.post("/api/settings")

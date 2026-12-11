@@ -383,6 +383,9 @@ select:focus, input:focus, textarea:focus {
   gap: 12px;
   margin-bottom: 12px;
 }
+.form-grid-3 {
+  grid-template-columns: 1fr 210px 120px;
+}
 
 .field-label {
   display: block;
@@ -1028,7 +1031,7 @@ select:focus, input:focus, textarea:focus {
   .section-title { font-size: 19px; }
   .section-sub { font-size: 12.5px; }
   .composer-band { margin: 0 -14px; padding: 14px; }
-  .form-grid, .field-row-2, .field-row-3 { grid-template-columns: 1fr; }
+  .form-grid, .form-grid-3, .field-row-2, .field-row-3 { grid-template-columns: 1fr; }
   .batch-select { width: 100%; max-width: 100%; }
   .list-row { flex-direction: column; gap: 10px; padding: 14px 0; }
   .row-actions { width: 100%; justify-content: flex-end; }

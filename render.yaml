@@ -20,3 +20,9 @@ services:
         value: "true"
       - key: GDRIVE_FOLDER_ID
         value: "1NMmFcbU8JOt78QzDp-GBV3uqt6Z6e8TO"
+      - key: DATABASE_URL
+        sync: false
+      - key: MESSENGER_PAGE_ACCESS_TOKEN
+        sync: false
+      - key: MESSENGER_RECIPIENT_PSID
+        sync: false

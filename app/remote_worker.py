@@ -100,6 +100,64 @@ def cmd_pull(args: argparse.Namespace) -> None:
         }, indent=2, ensure_ascii=False))
 
 
+def cmd_claim(args: argparse.Namespace) -> None:
+    """
+    Atomically claim 1 job from the Render control plane so multiple render agents/PCs
+    can work in parallel without ever picking the same job.
+    """
+    base_url = _get_base_url(args.url)
+    with _build_client(base_url, args.token, args.username, args.password) as client:
+        body: dict[str, Any] = {
+            "worker_id": args.worker_id,
+            "lease_seconds": int(args.lease_seconds),
+        }
+        if args.batch_id:
+            body["batch_id"] = args.batch_id
+        if args.providers:
+            body["providers"] = [p.strip() for p in args.providers.split(",") if p.strip()]
+        r = client.post("/api/worker/claim", json=body)
+        r.raise_for_status()
+        data = r.json()
+        if not data.get("claimed") or not data.get("job"):
+            print(json.dumps({"claimed": False, "job": None}, indent=2))
+            return
+
+        j = data["job"]
+        jid = j["job_id"]
+        work_dir = REMOTE_WORK_DIR / jid
+        work_dir.mkdir(parents=True, exist_ok=True)
+
+        local_imgs: list[str] = []
+        for idx, img_url in enumerate(j.get("image_urls") or [], start=1):
+            ir = client.get(img_url)
+            if ir.status_code == 200:
+                ext = Path(img_url.split("?")[0]).suffix or ".png"
+                dest = work_dir / f"ref_{idx}{ext}"
+                dest.write_bytes(ir.content)
+                local_imgs.append(str(dest))
+
+        meta = {
+            **j,
+            "image_paths": local_imgs,
+            "work_dir": str(work_dir),
+            "sim_code_path": str(work_dir / "sim.py"),
+            "settings": data.get("settings") or {},
+        }
+        (work_dir / "job_meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+        print(json.dumps({"claimed": True, "remote_url": base_url, "job": meta}, indent=2, ensure_ascii=False))
+
+
+def cmd_heartbeat(args: argparse.Namespace) -> None:
+    base_url = _get_base_url(args.url)
+    with _build_client(base_url, args.token, args.username, args.password) as client:
+        r = client.post(
+            f"/api/worker/jobs/{args.job_id}/heartbeat",
+            json={"worker_id": args.worker_id, "lease_seconds": int(args.lease_seconds)},
+        )
+        r.raise_for_status()
+        print(json.dumps(r.json()))
+
+
 def cmd_status(args: argparse.Namespace) -> None:
     base_url = _get_base_url(args.url)
     with _build_client(base_url, args.token, args.username, args.password) as client:
@@ -258,6 +316,19 @@ def main() -> None:
     p_pull.add_argument("--batch-id", default=None)
     p_pull.add_argument("--job-id", default=None)
     p_pull.set_defaults(func=cmd_pull)
+
+    p_claim = sub.add_parser("claim")
+    p_claim.add_argument("--worker-id", required=True)
+    p_claim.add_argument("--providers", default=None)
+    p_claim.add_argument("--batch-id", default=None)
+    p_claim.add_argument("--lease-seconds", type=int, default=600)
+    p_claim.set_defaults(func=cmd_claim)
+
+    p_hb = sub.add_parser("heartbeat")
+    p_hb.add_argument("job_id")
+    p_hb.add_argument("--worker-id", required=True)
+    p_hb.add_argument("--lease-seconds", type=int, default=600)
+    p_hb.set_defaults(func=cmd_heartbeat)
 
     p_st = sub.add_parser("status")
     p_st.add_argument("job_id")

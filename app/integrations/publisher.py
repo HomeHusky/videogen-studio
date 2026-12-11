@@ -10,6 +10,7 @@ from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 
+from app import db
 from app.video_sdk.rules import VIETNAMESE_CHAR_RE
 
 YOUTUBE_UPLOAD_SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
@@ -53,13 +54,11 @@ def build_english_metadata(
     return title[:95], caption
 
 
-def _publish_youtube_shorts(
-    mp4_path: Path, title: str, caption: str, settings: dict[str, Any]
-) -> str:
-    token_path = Path(settings.get("youtube_token_path") or "")
+def _publish_youtube_shorts(mp4_path: Path, title: str, caption: str, token_path_str: str) -> str:
+    token_path = Path(token_path_str or "")
     if not token_path.exists():
         raise RuntimeError(
-            f"YouTube OAuth token missing ({token_path}). Configure YouTube OAuth or Webhook in Settings."
+            f"YouTube OAuth token missing ({token_path}). Configure YouTube OAuth or Webhook/Postiz in Settings."
         )
     creds = Credentials.from_authorized_user_file(str(token_path), YOUTUBE_UPLOAD_SCOPES)
     if creds.expired and creds.refresh_token:
@@ -72,7 +71,7 @@ def _publish_youtube_shorts(
             "title": title,
             "description": caption,
             "tags": ["shorts", "satisfying", "simulation", "physics"],
-            "categoryId": "20",  # Gaming
+            "categoryId": "20",
         },
         "status": {
             "privacyStatus": "public",
@@ -80,20 +79,14 @@ def _publish_youtube_shorts(
         },
     }
     media = MediaFileUpload(str(mp4_path), mimetype="video/mp4", chunksize=-1, resumable=True)
-    req = yt.videos().insert(part="snippet,status", body=body, media_body=media)
-    resp = req.execute()
-    vid = resp.get("id", "")
-    return f"https://youtube.com/shorts/{vid}"
+    resp = yt.videos().insert(part="snippet,status", body=body, media_body=media).execute()
+    return f"https://youtube.com/shorts/{resp.get('id', '')}"
 
 
-def _publish_tiktok_inbox(
-    mp4_path: Path, title: str, caption: str, settings: dict[str, Any]
-) -> str:
-    token = (settings.get("tiktok_access_token") or "").strip()
+def _publish_tiktok_inbox(mp4_path: Path, access_token: str) -> str:
+    token = (access_token or "").strip()
     if not token:
-        raise RuntimeError(
-            "TikTok access token chưa được cấu hình. Nhập TIKTOK_ACCESS_TOKEN hoặc dùng Publish Webhook (Postiz/n8n) trong Settings."
-        )
+        raise RuntimeError("TikTok access token chưa được cấu hình cho kênh này.")
     file_size = mp4_path.stat().st_size
     headers = {
         "Authorization": f"Bearer {token}",
@@ -120,10 +113,9 @@ def _publish_tiktok_inbox(
         if not upload_url:
             raise RuntimeError(f"TikTok init did not return upload_url: {r1.text[:300]}")
 
-        video_bytes = mp4_path.read_bytes()
         r2 = client.put(
             upload_url,
-            content=video_bytes,
+            content=mp4_path.read_bytes(),
             headers={
                 "Content-Type": "video/mp4",
                 "Content-Range": f"bytes 0-{file_size - 1}/{file_size}",
@@ -133,29 +125,18 @@ def _publish_tiktok_inbox(
     return f"tiktok://inbox/{publish_id}"
 
 
-def _publish_instagram_reels(
-    gdrive_file_id: str | None, caption: str, settings: dict[str, Any]
-) -> str:
-    token = (settings.get("meta_access_token") or "").strip()
-    ig_user = (settings.get("meta_ig_user_id") or "").strip()
+def _publish_instagram_reels(gdrive_file_id: str | None, caption: str, access_token: str, ig_user_id: str) -> str:
+    token = (access_token or "").strip()
+    ig_user = (ig_user_id or "").strip()
     if not token or not ig_user:
-        raise RuntimeError(
-            "Meta/Instagram credentials chưa đủ (META_ACCESS_TOKEN + META_IG_USER_ID)."
-        )
+        raise RuntimeError("Meta/Instagram credentials chưa đủ (access_token + ig_user_id).")
     if not gdrive_file_id:
-        raise RuntimeError(
-            "Instagram Graph API cần public video_url (hãy bật Google Drive upload hoặc dùng Publish Webhook)."
-        )
+        raise RuntimeError("Instagram Graph API cần video URL công khai hoặc dùng Publish Webhook.")
     video_url = f"https://drive.google.com/uc?export=download&id={gdrive_file_id}"
     with httpx.Client(timeout=60.0) as client:
         r1 = client.post(
             f"https://graph.facebook.com/v21.0/{ig_user}/media",
-            params={
-                "media_type": "REELS",
-                "video_url": video_url,
-                "caption": caption,
-                "access_token": token,
-            },
+            params={"media_type": "REELS", "video_url": video_url, "caption": caption, "access_token": token},
         )
         r1.raise_for_status()
         creation_id = r1.json().get("id")
@@ -170,20 +151,24 @@ def _publish_instagram_reels(
 
 def _publish_via_webhook(
     platform: str,
-    mp4_path: Path,
+    account_name: str | None,
+    profile_id: str | None,
+    mp4_path: Path | None,
     title: str,
     caption: str,
     gdrive_web_link: str | None,
-    settings: dict[str, Any],
+    webhook_url: str,
 ) -> str:
-    url = (settings.get("publish_webhook_url") or "").strip()
+    url = (webhook_url or "").strip()
     if not url:
         raise RuntimeError("PUBLISH_WEBHOOK_URL chưa được cấu hình.")
     payload = {
         "platform": platform,
+        "account_name": account_name or "",
+        "profile_id": profile_id or "",
         "title": title,
         "caption": caption,
-        "local_file_path": str(mp4_path),
+        "local_file_path": str(mp4_path) if mp4_path else "",
         "gdrive_web_link": gdrive_web_link,
     }
     with httpx.Client(timeout=45.0) as client:
@@ -197,39 +182,57 @@ def _publish_via_webhook(
 
 
 def publish_task_now(task: dict[str, Any], settings: dict[str, Any]) -> str:
+    """
+    Publish a scheduled part using per-channel `social_accounts` credentials when present,
+    falling back to global settings. Supports unlimited TikTok, YouTube Shorts, IG Reels, and Webhook/Postiz accounts.
+    """
     platform = task["platform"]
-    mp4_path = Path(task["file_path"])
-    if not mp4_path.exists():
-        raise FileNotFoundError(f"Video file missing: {mp4_path}")
+    mp4_path = Path(task["file_path"]) if task.get("file_path") else None
+    has_local = bool(mp4_path and mp4_path.exists())
 
-    # Prefer unified webhook if explicitly configured and platform-specific token is absent
-    webhook_url = (settings.get("publish_webhook_url") or "").strip()
+    acc = db.get_social_account(task["account_id"]) if task.get("account_id") else None
+    creds = (acc.get("credentials") or {}) if acc else {}
+    acc_name = (acc.get("name") if acc else None) or task.get("account_name") or ""
+
+    webhook_url = (creds.get("webhook_url") or settings.get("publish_webhook_url") or "").strip()
+    profile_id = (creds.get("profile_id") or "").strip()
+
+    if platform == "webhook" or (webhook_url and profile_id):
+        return _publish_via_webhook(
+            platform, acc_name, profile_id, mp4_path if has_local else None,
+            task["title"], task["caption"], task.get("gdrive_web_link"), webhook_url,
+        )
 
     if platform == "youtube_shorts":
-        token_path = Path(settings.get("youtube_token_path") or "")
-        if not token_path.exists() and webhook_url:
+        yt_tok = creds.get("youtube_token_path") or settings.get("youtube_token_path") or ""
+        if (not yt_tok or not Path(yt_tok).exists()) and webhook_url:
             return _publish_via_webhook(
-                platform, mp4_path, task["title"], task["caption"], task.get("gdrive_web_link"), settings
+                platform, acc_name, profile_id, mp4_path if has_local else None,
+                task["title"], task["caption"], task.get("gdrive_web_link"), webhook_url,
             )
-        return _publish_youtube_shorts(mp4_path, task["title"], task["caption"], settings)
+        if not has_local or mp4_path is None:
+            raise FileNotFoundError("Cần file .mp4 cục bộ hoặc cấu hình Publish Webhook để đăng YouTube từ Render.")
+        return _publish_youtube_shorts(mp4_path, task["title"], task["caption"], yt_tok)
 
     if platform == "tiktok":
-        if not (settings.get("tiktok_access_token") or "").strip() and webhook_url:
+        tt_tok = (creds.get("access_token") or settings.get("tiktok_access_token") or "").strip()
+        if not tt_tok and webhook_url:
             return _publish_via_webhook(
-                platform, mp4_path, task["title"], task["caption"], task.get("gdrive_web_link"), settings
+                platform, acc_name, profile_id, mp4_path if has_local else None,
+                task["title"], task["caption"], task.get("gdrive_web_link"), webhook_url,
             )
-        return _publish_tiktok_inbox(mp4_path, task["title"], task["caption"], settings)
+        if not has_local or mp4_path is None:
+            raise FileNotFoundError("Cần file .mp4 cục bộ hoặc cấu hình Publish Webhook để đăng TikTok từ Render.")
+        return _publish_tiktok_inbox(mp4_path, tt_tok)
 
     if platform == "instagram_reels":
-        if not (settings.get("meta_access_token") or "").strip() and webhook_url:
+        meta_tok = (creds.get("access_token") or settings.get("meta_access_token") or "").strip()
+        ig_uid = (creds.get("ig_user_id") or settings.get("meta_ig_user_id") or "").strip()
+        if (not meta_tok or not ig_uid) and webhook_url:
             return _publish_via_webhook(
-                platform, mp4_path, task["title"], task["caption"], task.get("gdrive_web_link"), settings
+                platform, acc_name, profile_id, mp4_path if has_local else None,
+                task["title"], task["caption"], task.get("gdrive_web_link"), webhook_url,
             )
-        return _publish_instagram_reels(task.get("gdrive_file_id"), task["caption"], settings)
-
-    if platform == "webhook":
-        return _publish_via_webhook(
-            platform, mp4_path, task["title"], task["caption"], task.get("gdrive_web_link"), settings
-        )
+        return _publish_instagram_reels(task.get("gdrive_file_id"), task["caption"], meta_tok, ig_uid)
 
     raise RuntimeError(f"Unsupported platform: {platform}")

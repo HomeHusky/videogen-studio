@@ -15,7 +15,9 @@ from app.agents.coder import build_external_video_prompt, generate_and_render_ga
 from app.agents.reviewer import review_job_outputs
 from app.config import RAW_IMPORTS_DIR, STAGING_DIR
 from app.integrations.gdrive import upload_job_to_gdrive
+from app.integrations.notifier import notify_job_ready
 from app.integrations.publisher import build_english_metadata, publish_task_now
+from app.integrations.video_sources import fetch_video_from_external_source
 from app.video_sdk.harness import run_simulation_harness
 from app.video_sdk.video_post import process_raw_video_dropin
 
@@ -168,9 +170,12 @@ def process_single_job(job_id: str, user_override_feedback: str | None = None) -
             except Exception as exc:
                 _log(job_id, "GDRIVE_WARN", f"Google Drive upload failed (kept locally): {exc}")
 
-        db.update_job(job_id, status="PENDING_APPROVAL")
+        db.update_job(job_id, status="PENDING_APPROVAL", claimed_by=None, lease_until=None)
         _log(job_id, "READY", "Ready for human review & final approval!")
         _refresh_batch_status(job["batch_id"])
+        updated_job = db.get_job(job_id)
+        if updated_job:
+            notify_job_ready(updated_job, settings)
 
     finally:
         with _lock:
@@ -202,8 +207,24 @@ def run_batch_async(batch_id: str) -> dict[str, Any]:
     mode = (settings.get("ai_auth_mode") or "antigravity_native").lower()
     db.update_batch_status(batch_id, "RUNNING", started_at=db.utc_now())
 
+    # Route Muse AI / external webhook video sources directly to async executor
+    external_api_jobs = []
+    code_jobs = []
+    for j in target_jobs:
+        src = db.get_video_source(j.get("source_provider") or "")
+        if src and src.get("kind") in ("muse_api", "custom_webhook"):
+            external_api_jobs.append(j)
+        else:
+            code_jobs.append(j)
+
+    for j in external_api_jobs:
+        _executor.submit(process_external_api_source_job, j["id"])
+
+    if not code_jobs:
+        return {"started_jobs": len(external_api_jobs), "mode": "external_api"}
+
     if mode != "api_key":
-        for j in target_jobs:
+        for j in code_jobs:
             db.update_job(j["id"], status="QUEUED", error_message=None)
             _log(j["id"], "DISPATCH", "Dispatching job to Antigravity Native Worker (0 API key)...")
         disp = dispatch_to_antigravity(
@@ -212,15 +233,14 @@ def run_batch_async(batch_id: str) -> dict[str, Any]:
         )
         if disp.get("ok"):
             cid = disp.get("conversation_id", "")
-            for j in target_jobs:
+            for j in code_jobs:
                 _log(j["id"], "ANTIGRAVITY", f"Worker spawned (conversation {cid}).")
             return {
                 "started_jobs": len(target_jobs),
                 "mode": "antigravity_native",
                 "conversation_id": cid,
             }
-        # Bridge unavailable (launched outside Antigravity) — leave QUEUED with instruction
-        for j in target_jobs:
+        for j in code_jobs:
             _log(j["id"], "QUEUE", disp.get("error", "Waiting for Antigravity worker"))
         return {
             "started_jobs": len(target_jobs),
@@ -228,7 +248,7 @@ def run_batch_async(batch_id: str) -> dict[str, Any]:
             "message": disp.get("error"),
         }
 
-    for j in target_jobs:
+    for j in code_jobs:
         _executor.submit(process_single_job, j["id"])
     return {"started_jobs": len(target_jobs), "mode": "api_key"}
 
@@ -357,10 +377,13 @@ def process_raw_dropin_job(
             except Exception as exc:
                 _log(job_id, "GDRIVE_WARN", f"GDrive sync skipped: {exc}")
 
-        db.update_job(job_id, status="PENDING_APPROVAL")
+        db.update_job(job_id, status="PENDING_APPROVAL", claimed_by=None, lease_until=None)
         _log(job_id, "READY", "Drop-in video processed & ready for human approval!")
         _refresh_batch_status(job["batch_id"])
-        return db.get_job(job_id) or {}
+        updated_job = db.get_job(job_id)
+        if updated_job:
+            notify_job_ready(updated_job, settings)
+        return updated_job or {}
     finally:
         with _lock:
             _active_jobs.discard(job_id)
@@ -402,13 +425,53 @@ def _scan_raw_imports_folder() -> None:
         run_raw_dropin_async(job["id"], str(dest), winner_name=None)
 
 
-def approve_job_and_schedule(job_id: str, platforms: list[str] | None = None) -> list[dict[str, Any]]:
+def process_external_api_source_job(job_id: str) -> None:
+    """Execute a pluggable external video source (e.g., Muse AI API / custom webhook) -> Harness -> QA -> Notify."""
+    job = db.get_job(job_id)
+    if not job:
+        return
+    src = db.get_video_source(job.get("source_provider") or "")
+    if not src or src.get("kind") not in ("muse_api", "custom_webhook"):
+        return
+    raw_dest = RAW_IMPORTS_DIR / "_external" / f"{job_id}_raw.mp4"
+    db.update_job(job_id, status="RENDERING", error_message=None)
+    try:
+        prompt_en = job.get("external_prompt") or build_external_video_prompt(
+            job["title"], job["brief"], int(job["max_part_sec"])
+        )
+        fetch_video_from_external_source(
+            source=src,
+            title=job["title"],
+            prompt_en=prompt_en,
+            image_paths=job.get("image_paths") or [],
+            output_mp4=raw_dest,
+            log_cb=lambda m: _log(job_id, "SOURCE_API", m),
+        )
+        process_raw_dropin_job(job_id, str(raw_dest), winner_name=None)
+    except Exception as exc:
+        db.update_job(job_id, status="FAILED", error_message=str(exc))
+        _log(job_id, "ERROR", str(exc))
+        _refresh_batch_status(job["batch_id"])
+
+
+def approve_job_and_schedule(
+    job_id: str,
+    platforms: list[str] | None = None,
+    account_ids: list[str] | None = None,
+) -> list[dict[str, Any]]:
     job = db.get_job(job_id)
     if not job:
         raise ValueError("Job not found")
     settings = db.get_settings()
-    chosen_platforms = platforms or job.get("platforms") or settings.get("default_platforms") or ["youtube_shorts"]
     interval_hours = max(1, int(settings.get("part_publish_interval_hours", 4)))
+
+    # Prefer explicit multi-channel social accounts when configured on job or request
+    chosen_acc_ids = account_ids if account_ids is not None else (job.get("target_account_ids") or [])
+    resolved_accounts = [a for aid in chosen_acc_ids if (a := db.get_social_account(aid))]
+    if not resolved_accounts:
+        active_accounts = db.list_social_accounts(active_only=True)
+        if active_accounts and not platforms:
+            resolved_accounts = active_accounts
 
     created_tasks: list[dict[str, Any]] = []
     base_time = datetime.now(timezone.utc) + timedelta(minutes=2)
@@ -424,16 +487,31 @@ def approve_job_and_schedule(job_id: str, platforms: list[str] | None = None) ->
             total_parts=total,
             cta_text=part.get("cta_text"),
         )
-        for plat in chosen_platforms:
-            t = db.create_publish_task(
-                job_id=job_id,
-                part_id=part["id"],
-                platform=plat,
-                title=title,
-                caption=caption,
-                scheduled_at=sched,
-            )
-            created_tasks.append(t)
+        if resolved_accounts:
+            for acc in resolved_accounts:
+                t = db.create_publish_task(
+                    job_id=job_id,
+                    part_id=part["id"],
+                    platform=acc["platform"],
+                    account_id=acc["id"],
+                    account_name=acc["name"],
+                    title=title,
+                    caption=caption,
+                    scheduled_at=sched,
+                )
+                created_tasks.append(t)
+        else:
+            chosen_platforms = platforms or job.get("platforms") or settings.get("default_platforms") or ["youtube_shorts"]
+            for plat in chosen_platforms:
+                t = db.create_publish_task(
+                    job_id=job_id,
+                    part_id=part["id"],
+                    platform=plat,
+                    title=title,
+                    caption=caption,
+                    scheduled_at=sched,
+                )
+                created_tasks.append(t)
 
     db.update_job(job_id, status="APPROVED")
     _log(job_id, "APPROVED", f"Approved by user. Scheduled {len(created_tasks)} publish task(s).")

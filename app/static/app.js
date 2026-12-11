@@ -3,6 +3,9 @@ let state = {
   batches: [],
   jobs: [],
   publishTasks: [],
+  videoSources: [],
+  socialAccounts: [],
+  selectedChannelIds: new Set(),
   settings: {},
   selectedBatchId: null,
   activePartByJob: {},
@@ -16,6 +19,7 @@ let state = {
 
 const STATUS_VI = {
   QUEUED: ["Chờ chạy", ""],
+  CLAIMED: ["Worker đã nhận", "brand"],
   AWAITING_VIDEO: ["Chờ file .mp4", "warn"],
   CODING: ["Đang viết game...", "brand"],
   RENDERING: ["Đang render...", "brand"],
@@ -123,16 +127,20 @@ dropzone.addEventListener("drop", e => addFiles(e.dataTransfer.files));
 // Data Sync
 async function refreshAll() {
   try {
-    const [bRes, jRes, pRes, sRes] = await Promise.all([
+    const [bRes, jRes, pRes, sRes, vsRes, saRes] = await Promise.all([
       api("/api/batches"),
       api("/api/jobs"),
       api("/api/publish-tasks"),
       api("/api/settings"),
+      api("/api/video-sources"),
+      api("/api/social-accounts"),
     ]);
     state.batches = bRes.batches || [];
     state.jobs = jRes.jobs || [];
     state.publishTasks = pRes.tasks || [];
     state.settings = sRes || {};
+    state.videoSources = vsRes.sources || [];
+    state.socialAccounts = saRes.accounts || [];
 
     if (!state.selectedBatchId && state.batches.length) {
       state.selectedBatchId = state.batches[0].id;
@@ -144,6 +152,7 @@ async function refreshAll() {
 
     renderCounts();
     renderBatchSelect();
+    renderSourcesAndChannels();
     renderJobsList();
     renderReviewList();
     renderScheduleList();
@@ -181,6 +190,81 @@ function renderCounts() {
   if (spBox && state.settings.schedule_prompt) spBox.textContent = state.settings.schedule_prompt;
   const rp = document.getElementById("raw-imports-path");
   if (rp && state.settings.raw_imports_dir) rp.textContent = state.settings.raw_imports_dir;
+  const whBox = document.getElementById("msg-webhook-box");
+  if (whBox && state.settings.messenger_webhook_url) whBox.textContent = state.settings.messenger_webhook_url;
+
+  const dbInfo = state.settings.db_info || {};
+  const dbPill = document.getElementById("set-db-pill");
+  if (dbPill) {
+    dbPill.className = dbInfo.persistent ? "pill ok" : "pill warn";
+    dbPill.innerHTML = `<span class="dot"></span>${dbInfo.persistent ? "PostgreSQL (Bền vững)" : "SQLite (Local / Ephemeral)"}`;
+  }
+  const wPill = document.getElementById("set-workers-pill");
+  const activeW = state.settings.active_workers || [];
+  if (wPill) {
+    wPill.className = activeW.length ? "pill brand" : "pill";
+    wPill.innerHTML = `<span class="dot"></span>${activeW.length} worker đang chạy`;
+  }
+}
+
+function renderSourcesAndChannels() {
+  const sel = document.getElementById("job-source-provider");
+  if (sel) {
+    const cur = sel.value || "src_antigravity";
+    sel.innerHTML = state.videoSources.map(s =>
+      `<option value="${esc(s.id)}" ${s.id === cur ? "selected" : ""}>${esc(s.name)}</option>`
+    ).join("");
+  }
+
+  const cwWrap = document.getElementById("composer-channels-wrap");
+  const cw = document.getElementById("composer-channels");
+  if (cwWrap && cw) {
+    if (!state.socialAccounts.length) {
+      cwWrap.style.display = "none";
+    } else {
+      cwWrap.style.display = "block";
+      cw.innerHTML = state.socialAccounts.map(a => {
+        const on = state.selectedChannelIds.has(a.id);
+        return `<button type="button" class="chip-btn" style="${on ? "border-color:var(--brand);background:var(--brand-soft);color:var(--brand);font-weight:600;" : ""}" onclick="toggleChannel('${a.id}')">${on ? "✓ " : ""}${esc(a.name)} (${esc(a.platform.replace("_", " "))})</button>`;
+      }).join("");
+    }
+  }
+
+  const vsList = document.getElementById("video-sources-list");
+  if (vsList) {
+    vsList.innerHTML = state.videoSources.map(s => `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line);">
+        <div>
+          <div style="font-weight:600;font-size:13.5px;">${esc(s.name)} <span class="pill">${esc(s.kind)}</span></div>
+          ${s.endpoint_url ? `<div class="mono" style="font-size:11.5px;color:var(--quiet);">${esc(s.endpoint_url)}</div>` : ""}
+        </div>
+        ${!["src_antigravity", "src_flow_dropin"].includes(s.id) ? `<button type="button" class="btn btn-danger-ghost btn-sm" onclick="deleteSource('${s.id}')">Xóa</button>` : `<span class="pill ok">Mặc định</span>`}
+      </div>
+    `).join("");
+  }
+
+  const saList = document.getElementById("social-accounts-list");
+  if (saList) {
+    if (!state.socialAccounts.length) {
+      saList.innerHTML = `<div style="font-size:13px;color:var(--quiet);padding:8px 0;">Chưa thêm kênh nào. Bấm "+ Thêm kênh" để gắn nhiều tài khoản TikTok / YouTube / Reels.</div>`;
+    } else {
+      saList.innerHTML = state.socialAccounts.map(a => `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line);">
+          <div>
+            <div style="font-weight:600;font-size:13.5px;">${esc(a.name)} <span class="pill">${esc(a.platform.replace("_", " "))}</span></div>
+            <div class="mono" style="font-size:11.5px;color:var(--quiet);">${esc(a.handle || a.profile_id || "Đã lưu cấu hình")}</div>
+          </div>
+          <button type="button" class="btn btn-danger-ghost btn-sm" onclick="deleteAccount('${a.id}')">Xóa</button>
+        </div>
+      `).join("");
+    }
+  }
+}
+
+function toggleChannel(accId) {
+  if (state.selectedChannelIds.has(accId)) state.selectedChannelIds.delete(accId);
+  else state.selectedChannelIds.add(accId);
+  renderSourcesAndChannels();
 }
 
 function renderBatchSelect() {
@@ -437,7 +521,7 @@ function renderScheduleList() {
         <div class="row-title">
           <span>${esc(t.job_title)}</span>
           <span class="pill">Part ${t.part_index}/${t.total_parts}</span>
-          <span class="pill">${esc(t.platform.replace("_", " "))}</span>
+          <span class="pill">${esc(t.platform.replace("_", " "))}${t.account_name ? ` · ${esc(t.account_name)}` : ""}</span>
           ${pillHtml(t.status)}
         </div>
         <p class="row-brief">${esc(t.title)}</p>
@@ -489,7 +573,9 @@ async function submitJob(ev) {
     });
     state.selectedBatchId = b.id;
   }
-  const mode = document.getElementById("job-source-mode").value || "auto_code";
+  const providerId = document.getElementById("job-source-provider").value || "src_antigravity";
+  const srcObj = state.videoSources.find(s => s.id === providerId);
+  const mode = (srcObj && srcObj.kind === "flow_dropin") ? "external_dropin" : "auto_code";
   const plats = state.settings.default_platforms || ["youtube_shorts", "tiktok"];
   const fd = new FormData();
   fd.append("batch_id", state.selectedBatchId);
@@ -497,7 +583,9 @@ async function submitJob(ev) {
   fd.append("brief", document.getElementById("job-brief").value);
   fd.append("max_part_sec", document.getElementById("job-max-part").value);
   fd.append("source_mode", mode);
+  fd.append("source_provider", providerId);
   fd.append("platforms_json", JSON.stringify(plats));
+  fd.append("target_account_ids_json", JSON.stringify(Array.from(state.selectedChannelIds)));
   for (const f of state.stagedFiles) fd.append("images", f);
 
   try {
@@ -607,6 +695,82 @@ function copySchedulePrompt() {
   if (state.settings.schedule_prompt) copyText(state.settings.schedule_prompt);
 }
 
+async function confirmAddSource() {
+  const name = document.getElementById("src-name").value.trim();
+  if (!name) return toast("Nhập tên nguồn render.");
+  try {
+    await api("/api/video-sources", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name,
+        kind: document.getElementById("src-kind").value,
+        endpoint_url: document.getElementById("src-url").value.trim(),
+        auth_token: document.getElementById("src-token").value.trim(),
+      }),
+    });
+    closeModal("source-modal");
+    document.getElementById("src-name").value = "";
+    document.getElementById("src-url").value = "";
+    document.getElementById("src-token").value = "";
+    toast("Đã thêm nguồn render.");
+    await refreshAll();
+  } catch (e) { toast(e.message); }
+}
+
+async function deleteSource(id) {
+  try { await api(`/api/video-sources/${id}`, { method: "DELETE" }); toast("Đã xóa nguồn."); await refreshAll(); }
+  catch (e) { toast(e.message); }
+}
+
+async function confirmAddAccount() {
+  const name = document.getElementById("acc-name").value.trim();
+  if (!name) return toast("Nhập tên kênh.");
+  const platform = document.getElementById("acc-platform").value;
+  const tok = document.getElementById("acc-token").value.trim();
+  const wh = document.getElementById("acc-webhook").value.trim();
+  const creds = {};
+  if (platform === "webhook") creds.profile_id = tok;
+  else if (tok) creds.access_token = tok;
+  if (wh) creds.webhook_url = wh;
+  try {
+    await api("/api/social-accounts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name,
+        platform,
+        handle: document.getElementById("acc-handle").value.trim(),
+        credentials: creds,
+      }),
+    });
+    closeModal("account-modal");
+    document.getElementById("acc-name").value = "";
+    document.getElementById("acc-handle").value = "";
+    document.getElementById("acc-token").value = "";
+    document.getElementById("acc-webhook").value = "";
+    toast("Đã thêm kênh mạng xã hội.");
+    await refreshAll();
+  } catch (e) { toast(e.message); }
+}
+
+async function deleteAccount(id) {
+  try { await api(`/api/social-accounts/${id}`, { method: "DELETE" }); toast("Đã xóa kênh."); await refreshAll(); }
+  catch (e) { toast(e.message); }
+}
+
+async function testNotify(channel) {
+  toast(`Đang gửi tin test qua ${channel}...`);
+  try {
+    await api("/api/notifications/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ channel }),
+    });
+    toast(`Đã gửi tin test ${channel} thành công!`);
+  } catch (e) { toast(e.message); }
+}
+
 // Settings
 function populateSettings() {
   const s = state.settings;
@@ -619,6 +783,13 @@ function populateSettings() {
   document.getElementById("set-gdrive-enabled").checked = !!s.gdrive_enabled;
   document.getElementById("set-gdrive-folder").value = s.gdrive_folder_id || "";
   document.getElementById("set-webhook-url").value = s.publish_webhook_url || "";
+  document.getElementById("set-msg-enabled").checked = !!s.messenger_enabled;
+  document.getElementById("set-msg-token").value = s.messenger_page_access_token || "";
+  document.getElementById("set-msg-psid").value = s.messenger_recipient_psid || "";
+  document.getElementById("set-msg-verify").value = s.messenger_verify_token || "videogen_messenger_verify";
+  document.getElementById("set-tg-enabled").checked = !!s.telegram_enabled;
+  document.getElementById("set-tg-token").value = s.telegram_bot_token || "";
+  document.getElementById("set-tg-chat").value = s.telegram_chat_id || "";
   const defPlats = new Set(s.default_platforms || ["youtube_shorts", "tiktok"]);
   document.querySelectorAll('input[name="def-plat"]').forEach(c => { c.checked = defPlats.has(c.value); });
 }
@@ -637,6 +808,13 @@ async function saveSettings() {
     gdrive_enabled: document.getElementById("set-gdrive-enabled").checked,
     gdrive_folder_id: document.getElementById("set-gdrive-folder").value.trim(),
     publish_webhook_url: document.getElementById("set-webhook-url").value.trim(),
+    messenger_enabled: document.getElementById("set-msg-enabled").checked,
+    messenger_page_access_token: document.getElementById("set-msg-token").value.trim(),
+    messenger_recipient_psid: document.getElementById("set-msg-psid").value.trim(),
+    messenger_verify_token: document.getElementById("set-msg-verify").value.trim(),
+    telegram_enabled: document.getElementById("set-tg-enabled").checked,
+    telegram_bot_token: document.getElementById("set-tg-token").value.trim(),
+    telegram_chat_id: document.getElementById("set-tg-chat").value.trim(),
     default_platforms: defPlats.length ? defPlats : ["youtube_shorts"],
   };
   try {

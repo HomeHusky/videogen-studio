@@ -60,27 +60,30 @@
       <!-- Flat Composer Band -->
       <div class="composer-band">
         <div class="composer-inner">
-          <div class="segmented" id="mode-seg">
-            <button type="button" class="active" data-mode="auto_code" onclick="setMode('auto_code')">Tự tạo từ ảnh &amp; kịch bản</button>
-            <button type="button" data-mode="external_dropin" onclick="setMode('external_dropin')">Có sẵn .mp4 (Flow / Muse)</button>
-          </div>
-          <input type="hidden" id="job-source-mode" value="auto_code" />
-
           <form id="job-form" onsubmit="submitJob(event)">
-            <div class="form-grid">
+            <div class="form-grid form-grid-3">
               <div>
                 <label class="field-label" for="job-title">Tên ý tưởng game</label>
-                <input id="job-title" type="text" required placeholder="VD: Đấu trường chiếm lãnh thổ / Vòng cung công thành" />
+                <input id="job-title" type="text" required placeholder="VD: Đấu trường lưỡi cưa / Boss 1 vs 128" />
               </div>
               <div>
-                <label class="field-label" for="job-max-part">Tối đa / Part (giây)</label>
+                <label class="field-label" for="job-source-provider">Nguồn render</label>
+                <select id="job-source-provider"></select>
+              </div>
+              <div>
+                <label class="field-label" for="job-max-part">Max / Part (s)</label>
                 <input id="job-max-part" type="number" min="15" max="90" value="45" />
               </div>
             </div>
 
             <div>
-              <label class="field-label" for="job-brief">Mô tả kịch bản (viết tiếng Việt — video xuất 100% tiếng Anh, bắt buộc có bên thắng)</label>
+              <label class="field-label" for="job-brief">Mô tả kịch bản (tiếng Việt — video xuất 100% tiếng Anh, bắt buộc có bên thắng)</label>
               <textarea id="job-brief" required placeholder="Mô tả luật chơi, đối kháng giữa các phe, cách thắng và điểm cao trào..."></textarea>
+            </div>
+
+            <div id="composer-channels-wrap" style="margin-top:10px;display:none;">
+              <label class="field-label">Kênh đăng sau khi duyệt</label>
+              <div id="composer-channels" class="chip-row" style="margin:0;"></div>
             </div>
 
             <div class="drop-row">
@@ -211,6 +214,114 @@
 
       <div class="settings-section">
         <div class="settings-info">
+          <h3>Multi-Worker &amp; Database</h3>
+          <p>Hỗ trợ nhiều Agent/PC cùng kéo việc song song bằng atomic lease và PostgreSQL bền vững.</p>
+        </div>
+        <div class="settings-fields">
+          <div class="field-row-2">
+            <div>
+              <label class="field-label">Database Engine</label>
+              <div id="set-db-pill" class="pill"><span class="dot"></span>SQLite</div>
+            </div>
+            <div>
+              <label class="field-label">Worker đang giữ lease</label>
+              <div id="set-workers-pill" class="pill"><span class="dot"></span>0 worker</div>
+            </div>
+          </div>
+
+          <div>
+            <label class="field-label">Lệnh chạy thêm Agent/PC render song song (không bao giờ trùng job)</label>
+            <div class="code-snippet">uv run python -m app.remote_worker claim --worker-id agent-2</div>
+            <button type="button" class="text-link" onclick="copyText('uv run python -m app.remote_worker claim --worker-id agent-2')">Copy lệnh claim worker</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="settings-section">
+        <div class="settings-info">
+          <h3>Nguồn render video</h3>
+          <p>Kết nối nhiều nguồn tạo video (Antigravity Code, Muse AI API, Google Flow, Webhook tùy chỉnh).</p>
+          <button type="button" class="btn btn-sm" style="margin-top:10px;" onclick="openModal('source-modal')">+ Thêm nguồn</button>
+        </div>
+        <div class="settings-fields">
+          <div id="video-sources-list"></div>
+        </div>
+      </div>
+
+      <div class="settings-section">
+        <div class="settings-info">
+          <h3>Tài khoản mạng xã hội</h3>
+          <p>Kết nối nhiều kênh TikTok, YouTube Shorts, Instagram Reels hoặc Postiz profile.</p>
+          <button type="button" class="btn btn-sm" style="margin-top:10px;" onclick="openModal('account-modal')">+ Thêm kênh</button>
+        </div>
+        <div class="settings-fields">
+          <div id="social-accounts-list"></div>
+        </div>
+      </div>
+
+      <div class="settings-section">
+        <div class="settings-info">
+          <h3>Thông báo Messenger</h3>
+          <p>Bắn tin kèm nút duyệt 1 chạm về Facebook Messenger (có thể bật thêm Telegram dự phòng ngoài 24h).</p>
+        </div>
+        <div class="settings-fields">
+          <div class="toggle-line">
+            <div>
+              <div style="font-weight:600;font-size:13.5px;">Bật thông báo Facebook Messenger</div>
+              <div style="font-size:12.5px;color:var(--quiet);">Gửi thẻ báo cáo QA ngay khi video chờ duyệt</div>
+            </div>
+            <label class="switch"><input id="set-msg-enabled" type="checkbox" /><span class="slider"></span></label>
+          </div>
+
+          <div>
+            <label class="field-label" for="set-msg-token">Facebook Page Access Token</label>
+            <input id="set-msg-token" type="password" placeholder="EAA..." />
+          </div>
+
+          <div class="field-row-2">
+            <div>
+              <label class="field-label" for="set-msg-psid">Recipient PSID (tự điền khi nhắn Page)</label>
+              <input id="set-msg-psid" type="text" placeholder="Tự lấy qua webhook hoặc nhập tay" />
+            </div>
+            <div>
+              <label class="field-label" for="set-msg-verify">Webhook Verify Token</label>
+              <input id="set-msg-verify" type="text" value="videogen_messenger_verify" />
+            </div>
+          </div>
+
+          <div>
+            <label class="field-label">Callback URL gắn vào Meta App → Messenger Webhook</label>
+            <div id="msg-webhook-box" class="code-snippet"></div>
+          </div>
+
+          <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+            <button type="button" class="btn btn-sm" onclick="testNotify('messenger')">Gửi tin test Messenger</button>
+            <button type="button" class="text-link" onclick="copyText(document.getElementById('msg-webhook-box').textContent)">Copy Callback URL</button>
+          </div>
+
+          <details class="qa-details" style="margin:6px 0 0;">
+            <summary><span>Dự phòng Telegram Bot (không giới hạn 24h)</span><span class="mono" style="font-size:11px;">Mở ▾</span></summary>
+            <div class="toggle-line">
+              <div style="font-size:13px;font-weight:600;">Bật Telegram dự phòng</div>
+              <label class="switch"><input id="set-tg-enabled" type="checkbox" /><span class="slider"></span></label>
+            </div>
+            <div class="field-row-2">
+              <div>
+                <label class="field-label" for="set-tg-token">Telegram Bot Token</label>
+                <input id="set-tg-token" type="password" placeholder="123456:ABC..." />
+              </div>
+              <div>
+                <label class="field-label" for="set-tg-chat">Telegram Chat ID</label>
+                <input id="set-tg-chat" type="text" placeholder="123456789" />
+              </div>
+            </div>
+            <button type="button" class="btn btn-sm" style="margin-top:10px;" onclick="testNotify('telegram')">Gửi tin test Telegram</button>
+          </details>
+        </div>
+      </div>
+
+      <div class="settings-section">
+        <div class="settings-info">
           <h3>Google Drive &amp; Đăng bài</h3>
           <p>Đồng bộ video đã duyệt lên Drive và tự đẩy lên YouTube Shorts, TikTok, Reels.</p>
         </div>
@@ -292,6 +403,80 @@
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
         <button class="btn btn-ghost" onclick="closeModal('regen-modal')">Hủy</button>
         <button class="btn btn-primary" onclick="confirmRegen()">Chạy lại</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: ADD VIDEO SOURCE -->
+  <div id="source-modal" class="modal-bg" onclick="if(event.target===this) closeModal('source-modal')">
+    <div class="modal">
+      <h3>Thêm nguồn render video</h3>
+      <div style="display:flex;flex-direction:column;gap:10px;margin-top:10px;">
+        <div>
+          <label class="field-label">Tên nguồn</label>
+          <input id="src-name" type="text" placeholder="VD: Muse AI Studio / Kling Webhook" />
+        </div>
+        <div>
+          <label class="field-label">Loại kết nối</label>
+          <select id="src-kind">
+            <option value="muse_api">Muse AI / REST Video API</option>
+            <option value="flow_dropin">Web Drop-in (Google Flow / Muse Web)</option>
+            <option value="custom_webhook">Custom Webhook (n8n / GPU Server)</option>
+            <option value="antigravity_code">Antigravity Code Worker</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label">Endpoint URL (nếu gọi API/Webhook)</label>
+          <input id="src-url" type="text" placeholder="https://api.muse.ai/..." />
+        </div>
+        <div>
+          <label class="field-label">Bearer Token / Key (tùy chọn)</label>
+          <input id="src-token" type="password" placeholder="Tùy chọn" />
+        </div>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">
+        <button class="btn btn-ghost" onclick="closeModal('source-modal')">Hủy</button>
+        <button class="btn btn-primary" onclick="confirmAddSource()">Lưu nguồn</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: ADD SOCIAL ACCOUNT -->
+  <div id="account-modal" class="modal-bg" onclick="if(event.target===this) closeModal('account-modal')">
+    <div class="modal">
+      <h3>Thêm kênh mạng xã hội</h3>
+      <div style="display:flex;flex-direction:column;gap:10px;margin-top:10px;">
+        <div>
+          <label class="field-label">Tên kênh hiển thị</label>
+          <input id="acc-name" type="text" placeholder="VD: TikTok Marble Arcade" />
+        </div>
+        <div class="field-row-2">
+          <div>
+            <label class="field-label">Nền tảng</label>
+            <select id="acc-platform">
+              <option value="tiktok">TikTok</option>
+              <option value="youtube_shorts">YouTube Shorts</option>
+              <option value="instagram_reels">Instagram Reels</option>
+              <option value="webhook">Postiz / Webhook</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">Handle / @username</label>
+            <input id="acc-handle" type="text" placeholder="@marble_arena" />
+          </div>
+        </div>
+        <div>
+          <label class="field-label">Access Token hoặc Postiz Profile ID</label>
+          <input id="acc-token" type="password" placeholder="Token nền tảng hoặc profile_id" />
+        </div>
+        <div>
+          <label class="field-label">Webhook URL riêng cho kênh (tùy chọn)</label>
+          <input id="acc-webhook" type="text" placeholder="https://..." />
+        </div>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">
+        <button class="btn btn-ghost" onclick="closeModal('account-modal')">Hủy</button>
+        <button class="btn btn-primary" onclick="confirmAddAccount()">Lưu kênh</button>
       </div>
     </div>
   </div>

@@ -19,6 +19,7 @@ REJECTED_DIR = DATA_DIR / "rejected"
 PUBLISHED_DIR = DATA_DIR / "published"
 CREDENTIALS_DIR = Path(os.getenv("CREDENTIALS_DIR", str(BASE_DIR / "credentials")))
 DB_PATH = Path(os.getenv("DB_PATH", str(BASE_DIR / "pipeline.db")))
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 
 # Auth config (on Render set APP_AUTH_ENABLED=true, APP_USERNAME, APP_PASSWORD, WORKER_API_TOKEN)
 APP_AUTH_ENABLED = os.getenv("APP_AUTH_ENABLED", "false").lower() == "true"
@@ -26,6 +27,7 @@ APP_USERNAME = os.getenv("APP_USERNAME", "admin")
 APP_PASSWORD = os.getenv("APP_PASSWORD", "videogen123")
 APP_SECRET_KEY = os.getenv("APP_SECRET_KEY", "videogen-local-dev-secret-change-on-render")
 WORKER_API_TOKEN = os.getenv("WORKER_API_TOKEN", "")
+PUBLIC_APP_URL = os.getenv("PUBLIC_APP_URL", os.getenv("REMOTE_APP_URL", "https://videogen-studio.onrender.com")).strip().rstrip("/")
 
 for _d in (DATA_DIR, INBOX_DIR, RAW_IMPORTS_DIR, STAGING_DIR, REJECTED_DIR, PUBLISHED_DIR, CREDENTIALS_DIR):
     _d.mkdir(parents=True, exist_ok=True)
@@ -76,6 +78,14 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "publish_webhook_url": os.getenv("PUBLISH_WEBHOOK_URL", ""),
     "part_publish_interval_hours": int(os.getenv("PART_PUBLISH_INTERVAL_HOURS", "4")),
     "default_platforms": ["youtube_shorts", "tiktok", "instagram_reels"],
+    # Notifications: Facebook Messenger (Meta Graph Send API) + optional Telegram fallback
+    "messenger_enabled": os.getenv("MESSENGER_ENABLED", "false").lower() == "true",
+    "messenger_page_access_token": os.getenv("MESSENGER_PAGE_ACCESS_TOKEN", ""),
+    "messenger_recipient_psid": os.getenv("MESSENGER_RECIPIENT_PSID", ""),
+    "messenger_verify_token": os.getenv("MESSENGER_VERIFY_TOKEN", "videogen_messenger_verify"),
+    "telegram_enabled": os.getenv("TELEGRAM_ENABLED", "false").lower() == "true",
+    "telegram_bot_token": os.getenv("TELEGRAM_BOT_TOKEN", ""),
+    "telegram_chat_id": os.getenv("TELEGRAM_CHAT_ID", ""),
 }
 
 
