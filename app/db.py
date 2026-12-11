@@ -179,6 +179,7 @@ def init_db() -> None:
             logs_json TEXT NOT NULL DEFAULT '[]',
             error_message TEXT,
             user_note TEXT,
+            feedback_history_json TEXT NOT NULL DEFAULT '[]',
             gdrive_folder_url TEXT,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
@@ -264,6 +265,32 @@ def init_db() -> None:
             created_at TEXT NOT NULL
         )
         """,
+        """
+        CREATE TABLE IF NOT EXISTS feedback_entries (
+            id TEXT PRIMARY KEY,
+            job_id TEXT,
+            job_title TEXT NOT NULL DEFAULT '',
+            attempt INTEGER NOT NULL DEFAULT 1,
+            feedback_text TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'NEW',
+            created_at TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS memory_rules (
+            id TEXT PRIMARY KEY,
+            polarity TEXT NOT NULL DEFAULT 'DO',
+            topic TEXT NOT NULL DEFAULT 'GENERAL',
+            rule_text TEXT NOT NULL,
+            rationale TEXT NOT NULL DEFAULT '',
+            evidence_count INTEGER NOT NULL DEFAULT 1,
+            source_feedback_ids_json TEXT NOT NULL DEFAULT '[]',
+            conflict_flag INTEGER NOT NULL DEFAULT 0,
+            active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """,
     ]
 
     with get_conn() as conn:
@@ -280,6 +307,7 @@ def init_db() -> None:
             ("claimed_by", "TEXT"),
             ("lease_until", "TEXT"),
             ("target_account_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("feedback_history_json", "TEXT NOT NULL DEFAULT '[]'"),
         ]:
             if col_name not in job_cols:
                 conn.execute(f"ALTER TABLE jobs ADD COLUMN {col_name} {col_def}")
@@ -508,6 +536,10 @@ def _hydrate_job(conn: _DBSession, row: dict[str, Any]) -> dict[str, Any]:
     d["platforms"] = json.loads(d.pop("platforms_json", "[]") or "[]")
     d["target_account_ids"] = json.loads(d.pop("target_account_ids_json", "[]") or "[]")
     d["logs"] = json.loads(d.pop("logs_json", "[]") or "[]")
+    try:
+        d["feedback_history"] = json.loads(d.pop("feedback_history_json", "[]") or "[]")
+    except Exception:
+        d["feedback_history"] = []
     qa_raw = d.pop("qa_report_json", None)
     d["qa_report"] = json.loads(qa_raw) if qa_raw else None
     d["parts"] = conn.fetchall(
@@ -1084,12 +1116,39 @@ def list_pending_cloud_commands() -> list[dict[str, Any]]:
         )
 
 
-def claim_cloud_dispatch(worker_id: str = "cloud-agy") -> dict[str, Any] | None:
+def claim_cloud_dispatch(worker_id: str = "cloud-agy", auto_pick_queued: bool = True) -> dict[str, Any] | None:
     """
-    Atomically claim 1 PENDING one-shot cloud trigger (or orphaned 'any' trigger when no local PC is online).
+    Atomically claim 1 PENDING one-shot cloud trigger OR (when auto_pick_queued=True)
+    auto-claim an hourly run if there are more eligible QUEUED jobs than active cloud runs.
+    Uses pg_advisory_xact_lock on PostgreSQL so N concurrent Cloud accounts at the exact
+    same top-of-the-hour never double-claim a single queued video.
     """
     now = utc_now()
+    stale_cutoff = (datetime.now(timezone.utc) - timedelta(minutes=25)).isoformat()
+    cmd_cutoff = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()
     with get_conn(immediate=True) as conn:
+        if conn.is_pg:
+            conn.execute("SELECT pg_advisory_xact_lock(77202601)")
+
+        # Reclaim expired leases / stale RUNNING cloud commands first (Liveness)
+        conn.execute(
+            """
+            UPDATE jobs SET status = 'QUEUED', claimed_by = NULL, lease_until = NULL, updated_at = ?
+            WHERE status IN ('CLAIMED', 'CODING', 'RENDERING', 'QA_REVIEW', 'UPLOADING_GDRIVE')
+              AND ((lease_until IS NOT NULL AND lease_until < ?) OR (updated_at IS NOT NULL AND updated_at < ?))
+            """,
+            (now, now, stale_cutoff),
+        )
+        conn.execute(
+            """
+            UPDATE agent_commands
+            SET status = 'TIMEOUT', finished_at = ?, result_msg = 'Auto-recovered before cloud claim'
+            WHERE target_agent_id = 'cloud' AND status = 'RUNNING' AND started_at IS NOT NULL AND started_at < ?
+            """,
+            (now, cmd_cutoff),
+        )
+
+        # 1. Prefer explicit PENDING cloud/any trigger
         lock_sql = " FOR UPDATE SKIP LOCKED" if conn.is_pg else ""
         row = conn.fetchone(
             f"""
@@ -1099,14 +1158,48 @@ def claim_cloud_dispatch(worker_id: str = "cloud-agy") -> dict[str, Any] | None:
             LIMIT 1{lock_sql}
             """
         )
-        if not row:
+        if row:
+            conn.execute(
+                "UPDATE agent_commands SET status = 'RUNNING', claimed_agent_id = ?, started_at = ? WHERE id = ?",
+                (worker_id, now, row["id"]),
+            )
+            return conn.fetchone("SELECT * FROM agent_commands WHERE id = ?", (row["id"],))
+
+        # 2. Autonomous hourly queue mode: only wake as many Cloud workers as queued jobs!
+        if not auto_pick_queued:
             return None
-        conn.execute(
-            "UPDATE agent_commands SET status = 'RUNNING', claimed_agent_id = ?, started_at = ? WHERE id = ?",
-            (worker_id, now, row["id"]),
+        q_row = conn.fetchone(
+            """
+            SELECT COUNT(*) AS c FROM jobs
+            WHERE source_mode = 'auto_code'
+              AND status IN ('QUEUED', 'FAILED', 'QA_FAILED', 'REPAIRING')
+            """
         )
-        updated = conn.fetchone("SELECT * FROM agent_commands WHERE id = ?", (row["id"],))
-    return updated
+        eligible_jobs = int(q_row["c"]) if q_row else 0
+        if eligible_jobs <= 0:
+            return None
+
+        r_row = conn.fetchone(
+            """
+            SELECT COUNT(*) AS c FROM agent_commands
+            WHERE target_agent_id = 'cloud' AND status = 'RUNNING'
+            """
+        )
+        running_cloud = int(r_row["c"]) if r_row else 0
+        if running_cloud >= eligible_jobs:
+            return None
+
+        cid = new_id("cmd")
+        conn.execute(
+            """
+            INSERT INTO agent_commands(
+                id, target_agent_id, claimed_agent_id, command,
+                trigger_source, status, created_at, started_at
+            ) VALUES (?, 'cloud', ?, 'run_batch', 'hourly_auto_queue', 'RUNNING', ?, ?)
+            """,
+            (cid, worker_id, now, now),
+        )
+        return conn.fetchone("SELECT * FROM agent_commands WHERE id = ?", (cid,))
 
 
 def cancel_pending_cloud_commands() -> int:
@@ -1150,3 +1243,232 @@ def save_media_blob(
 def get_media_blob(blob_id: str) -> dict[str, Any] | None:
     with get_conn() as conn:
         return conn.fetchone("SELECT * FROM media_blobs WHERE id = ?", (blob_id,))
+
+
+# --- Persistent Cross-Version Feedback & claude-mem Style Memory ---
+
+def append_job_feedback(
+    job_id: str,
+    feedback_text: str,
+    requeue: bool = True,
+) -> dict[str, Any] | None:
+    """
+    Append user feedback for the current rendered version (NEVER overwrites prior version feedback),
+    record it in the global `feedback_entries` inbox for Memory consolidation, and optionally
+    return the job back to QUEUED for the next render cycle.
+    """
+    txt = (feedback_text or "").strip()
+    now = utc_now()
+    with get_conn(immediate=True) as conn:
+        row = conn.fetchone("SELECT * FROM jobs WHERE id = ?", (job_id,))
+        if not row:
+            return None
+        try:
+            history = json.loads(row.get("feedback_history_json") or "[]")
+        except Exception:
+            history = []
+        # Migrate legacy single user_note into v1 history once if history is empty
+        legacy_note = (row.get("user_note") or "").strip()
+        if not history and legacy_note and not legacy_note.startswith("[v"):
+            history.append({
+                "id": new_id("fb"),
+                "attempt": max(1, int(row.get("attempt") or 1)),
+                "text": legacy_note,
+                "created_at": row.get("updated_at") or now,
+            })
+
+        cur_ver = max(1, int(row.get("attempt") or 1))
+        fb_id = new_id("fb")
+        if txt:
+            entry = {
+                "id": fb_id,
+                "attempt": cur_ver,
+                "text": txt,
+                "created_at": now,
+            }
+            history.append(entry)
+            conn.execute(
+                """
+                INSERT INTO feedback_entries(id, job_id, job_title, attempt, feedback_text, status, created_at)
+                VALUES (?, ?, ?, ?, ?, 'NEW', ?)
+                """,
+                (fb_id, job_id, row.get("title") or "", cur_ver, txt, now),
+            )
+
+        digest_lines = [f"[v{e.get('attempt', 1)}] {e.get('text', '')}" for e in history if e.get("text")]
+        combined_note = "\n".join(digest_lines)
+
+        try:
+            logs = json.loads(row.get("logs_json") or "[]")
+        except Exception:
+            logs = []
+        logs.append({
+            "ts": now,
+            "stage": "FEEDBACK",
+            "msg": f"Chưa đồng ý (v{cur_ver}) -> trả về hàng chờ: {txt or '(yêu cầu sửa lại)'}",
+        })
+
+        if requeue:
+            conn.execute(
+                """
+                UPDATE jobs
+                SET status = 'QUEUED', claimed_by = NULL, lease_until = NULL,
+                    error_message = NULL, qa_passed = NULL,
+                    user_note = ?, feedback_history_json = ?, logs_json = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (combined_note, json.dumps(history, ensure_ascii=False), json.dumps(logs[-120:], ensure_ascii=False), now, job_id),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE jobs
+                SET user_note = ?, feedback_history_json = ?, logs_json = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (combined_note, json.dumps(history, ensure_ascii=False), json.dumps(logs[-120:], ensure_ascii=False), now, job_id),
+            )
+        updated = conn.fetchone("SELECT * FROM jobs WHERE id = ?", (job_id,))
+        return _hydrate_job(conn, updated) if updated else None
+
+
+def list_feedback_entries(status: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        if status:
+            return conn.fetchall(
+                "SELECT * FROM feedback_entries WHERE status = ? ORDER BY created_at DESC LIMIT ?",
+                (status, limit),
+            )
+        return conn.fetchall(
+            "SELECT * FROM feedback_entries ORDER BY created_at DESC LIMIT ?",
+            (limit,),
+        )
+
+
+def mark_feedbacks_status(fb_ids: list[str], status: str = "CONSOLIDATED") -> None:
+    if not fb_ids:
+        return
+    with get_conn() as conn:
+        ph = ",".join("?" for _ in fb_ids)
+        conn.execute(f"UPDATE feedback_entries SET status = ? WHERE id IN ({ph})", [status, *fb_ids])
+
+
+def delete_feedback_entry(fb_id: str) -> None:
+    with get_conn() as conn:
+        conn.execute("DELETE FROM feedback_entries WHERE id = ?", (fb_id,))
+
+
+def _hydrate_memory_rule(row: dict[str, Any]) -> dict[str, Any]:
+    d = dict(row)
+    try:
+        d["source_feedback_ids"] = json.loads(d.pop("source_feedback_ids_json", "[]") or "[]")
+    except Exception:
+        d["source_feedback_ids"] = []
+    d["active"] = bool(d.get("active", 1))
+    d["conflict_flag"] = bool(d.get("conflict_flag", 0))
+    return d
+
+
+def list_memory_rules(active_only: bool = False) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        q = "SELECT * FROM memory_rules"
+        if active_only:
+            q += " WHERE active = 1"
+        q += " ORDER BY conflict_flag DESC, active DESC, evidence_count DESC, updated_at DESC"
+        rows = conn.fetchall(q)
+    return [_hydrate_memory_rule(r) for r in rows]
+
+
+def create_memory_rule(
+    polarity: str,
+    topic: str,
+    rule_text: str,
+    rationale: str = "",
+    evidence_count: int = 1,
+    source_feedback_ids: list[str] | None = None,
+    conflict_flag: bool = False,
+    active: bool = True,
+) -> dict[str, Any]:
+    rid = new_id("mem")
+    now = utc_now()
+    pol = (polarity or "DO").upper()
+    if pol not in ("DO", "DONT", "TUNE"):
+        pol = "DO"
+    top = (topic or "GENERAL").upper()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO memory_rules(
+                id, polarity, topic, rule_text, rationale, evidence_count,
+                source_feedback_ids_json, conflict_flag, active, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                rid,
+                pol,
+                top,
+                rule_text.strip(),
+                rationale.strip(),
+                max(1, int(evidence_count)),
+                json.dumps(source_feedback_ids or [], ensure_ascii=False),
+                1 if conflict_flag else 0,
+                1 if active else 0,
+                now,
+                now,
+            ),
+        )
+        row = conn.fetchone("SELECT * FROM memory_rules WHERE id = ?", (rid,))
+    return _hydrate_memory_rule(row) if row else {}
+
+
+def update_memory_rule(rule_id: str, **fields: Any) -> dict[str, Any] | None:
+    if not fields:
+        return None
+    sets: list[str] = []
+    vals: list[Any] = []
+    for k, v in fields.items():
+        if k == "source_feedback_ids":
+            sets.append("source_feedback_ids_json = ?")
+            vals.append(json.dumps(v or [], ensure_ascii=False))
+        elif k in ("active", "conflict_flag"):
+            sets.append(f"{k} = ?")
+            vals.append(1 if v else 0)
+        elif k in ("polarity", "topic"):
+            sets.append(f"{k} = ?")
+            vals.append(str(v).upper())
+        elif k in ("rule_text", "rationale", "evidence_count"):
+            sets.append(f"{k} = ?")
+            vals.append(v)
+    if not sets:
+        return None
+    sets.append("updated_at = ?")
+    vals.append(utc_now())
+    vals.append(rule_id)
+    with get_conn() as conn:
+        conn.execute(f"UPDATE memory_rules SET {', '.join(sets)} WHERE id = ?", vals)
+        row = conn.fetchone("SELECT * FROM memory_rules WHERE id = ?", (rule_id,))
+    return _hydrate_memory_rule(row) if row else None
+
+
+def delete_memory_rule(rule_id: str) -> None:
+    with get_conn() as conn:
+        conn.execute("DELETE FROM memory_rules WHERE id = ?", (rule_id,))
+
+
+def get_active_memory_digest() -> dict[str, Any]:
+    rules = list_memory_rules(active_only=True)
+    return {
+        "do": [r["rule_text"] for r in rules if r["polarity"] == "DO"],
+        "dont": [r["rule_text"] for r in rules if r["polarity"] == "DONT"],
+        "tune": [r["rule_text"] for r in rules if r["polarity"] == "TUNE"],
+        "rules": [
+            {
+                "id": r["id"],
+                "polarity": r["polarity"],
+                "topic": r["topic"],
+                "rule_text": r["rule_text"],
+                "evidence_count": r["evidence_count"],
+            }
+            for r in rules
+        ],
+    }

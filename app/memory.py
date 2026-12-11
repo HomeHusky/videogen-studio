@@ -1,0 +1,268 @@
+from __future__ import annotations
+
+import re
+import unicodedata
+from typing import Any
+
+from app import db
+
+_STOPWORDS = {
+    "va", "la", "cua", "cho", "trong", "nay", "kia", "cac", "nhung", "mot", "cai",
+    "thi", "ma", "de", "khi", "voi", "den", "tu", "o", "ra", "vao", "len", "xuong",
+    "hon", "qua", "rat", "lam", "hay", "bi", "duoc", "nhieu", "it", "video", "game",
+    "the", "and", "for", "with", "that", "this", "from", "into", "more", "very", "too",
+    "clip", "phan", "doan", "can", "nen", "phai",
+}
+
+_DONT_CUES = (
+    "khong ", "ko ", "k ", "dung ", "tranh ", "bo ", "cam ", "xau", "sida", "loi ",
+    "sai ", "mat ", "thieu ", "roi ", "cham qua", "nhanh qua", "qua dai", "qua ngan",
+    "qua nhanh", "qua cham", "qua nho", "qua to", "bi cat", "bi che", "bi lech",
+    "bi mat", "khong giong", "khac hinh", "don't", "dont", "avoid", "never", "ugly",
+    "wrong", "broken", "bad ", "remove", "stop ",
+)
+
+_TUNE_CUES = (
+    "tang ", "giam ", "them ", "chinh ", "doi ", "sua ", "to hon", "nho hon",
+    "ro hon", "ro net", "nhanh hon", "cham hon", "kich tinh", "manh hon", "muot hon",
+    "sang hon", "toi hon", "gan hon", "xa hon", "canh giua", "dieu chinh",
+    "faster", "slower", "louder", "brighter", "bigger", "smaller", "tune", "adjust",
+)
+
+_DO_CUES = (
+    "dep", "tot", "chuan", "dung ", "giu ", "giu nguyen", "giong hinh", "giong anh",
+    "phai ", "nen ", "luon ", "hop ly", "ok ", "on ", "xuat sac", "clear", "3d",
+    "keep", "must", "always", "good", "great", "match reference",
+)
+
+_TOPIC_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
+    ("VISUAL", (
+        "3d", "2d", "do hoa", "anh goc", "hinh", "mau", "anh sang", "bloom", "bong",
+        "chat lieu", "ban co", "go ", "da ", "neon", "camera", "goc nhin", "net",
+        "shader", "webgl", "three", "visual", "graphic", "render", "texture", "lighting",
+    )),
+    ("PHYSICS", (
+        "toc do", "vat ly", "va cham", "nay", "hitstop", "impact", "lat keo", "kich tinh",
+        "combo", "hp", "mau ", "luoi cua", "ban ", "laser", "nhanh", "cham", "chuyen dong",
+        "speed", "physics", "pacing", "bounce", "clash", "hook", "2 giay", "2s",
+    )),
+    ("AUDIO", (
+        "am thanh", "nhac", "tieng", "sfx", "marimba", "kalimba", "bass", "loa", "to",
+        "sound", "audio", "music", "pentatonic", "volume",
+    )),
+    ("ENDING", (
+        "ket thuc", "cuoi", "cta", "bio", "thang", "winner", "clear", "part", "chia",
+        "30s", "30 giay", "thoi luong", "het gio", "timer", "ending", "outro",
+    )),
+    ("TEXT", (
+        "chu", "font", "tieng anh", "tieng viet", "safe-zone", "safe zone", "caption",
+        "tieu de", "text", "label", "overlay", "de doc", "chet chu",
+    )),
+]
+
+_OPPOSITE_PAIRS = [
+    ("nhanh", "cham"),
+    ("tang", "giam"),
+    ("to hon", "nho hon"),
+    ("sang hon", "toi hon"),
+    ("dai hon", "ngan hon"),
+    ("giu", "bo"),
+    ("them", "bo"),
+    ("bat", "tat"),
+    ("faster", "slower"),
+    ("bigger", "smaller"),
+    ("more", "less"),
+]
+
+
+def _fold(text: str) -> str:
+    s = unicodedata.normalize("NFD", (text or "").lower())
+    s = "".join(ch for ch in s if unicodedata.category(ch) != "Mn")
+    s = s.replace("đ", "d")
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def _tokens(text: str) -> set[str]:
+    folded = _fold(text)
+    raw = re.findall(r"[a-z0-9]+", folded)
+    return {t for t in raw if len(t) >= 2 and t not in _STOPWORDS}
+
+
+def _similarity(a: str, b: str) -> float:
+    ta, tb = _tokens(a), _tokens(b)
+    if not ta or not tb:
+        return 0.0
+    inter = len(ta & tb)
+    union = len(ta | tb)
+    jacc = inter / union
+    containment = inter / min(len(ta), len(tb))
+    return max(jacc, containment * 0.85)
+
+
+def _split_clauses(text: str) -> list[str]:
+    # Split on newlines, semicolons, sentence periods, or Vietnamese discourse connectors
+    raw_parts = re.split(r"(?:\r?\n|[;•]+|\.(?:\s+|$)|,\s*(?:nhưng|với cả|ngoài ra|còn lại|tuy nhiên)\b)", text.strip(), flags=re.IGNORECASE)
+    out: list[str] = []
+    for p in raw_parts:
+        c = re.sub(r"^[\-\*\d\)\.\s]+", "", p).strip(" ,;.")
+        if len(c) >= 6:
+            out.append(c)
+    if not out and text.strip():
+        out.append(text.strip())
+    return out
+
+
+def _classify_polarity(clause: str) -> str:
+    f = f" {_fold(clause)} "
+    dont_hits = sum(1 for kw in _DONT_CUES if kw in f)
+    tune_hits = sum(1 for kw in _TUNE_CUES if kw in f)
+    do_hits = sum(1 for kw in _DO_CUES if kw in f)
+
+    if dont_hits > 0 and dont_hits >= do_hits:
+        return "DONT"
+    if tune_hits > 0 and tune_hits >= do_hits:
+        return "TUNE"
+    if do_hits > 0:
+        return "DO"
+    return "TUNE"
+
+
+def _classify_topic(clause: str) -> str:
+    f = f" {_fold(clause)} "
+    best_topic = "GENERAL"
+    best_score = 0
+    for topic, kws in _TOPIC_KEYWORDS:
+        score = sum(1 for kw in kws if kw in f)
+        if score > best_score:
+            best_score = score
+            best_topic = topic
+    return best_topic
+
+
+def _has_semantic_conflict(clause_a: str, pol_a: str, topic_a: str, clause_b: str, pol_b: str, topic_b: str) -> bool:
+    if topic_a != topic_b:
+        return False
+    fa, fb = _fold(clause_a), _fold(clause_b)
+    # Opposite directional words on the same topic
+    for w1, w2 in _OPPOSITE_PAIRS:
+        if (w1 in fa and w2 in fb) or (w2 in fa and w1 in fb):
+            if _similarity(clause_a, clause_b) >= 0.25 or topic_a in ("PHYSICS", "VISUAL", "ENDING"):
+                return True
+    # High overlap with opposite DO vs DONT polarity
+    if {pol_a, pol_b} == {"DO", "DONT"} and _similarity(clause_a, clause_b) >= 0.42:
+        return True
+    return False
+
+
+def consolidate_feedbacks(reprocess_all: bool = False) -> dict[str, Any]:
+    """
+    Distills raw user feedbacks into clean, deduplicated claude-mem style memory rules:
+    - Groups into DO (Đúng / Nên giữ), DONT (Sai / Cần tránh), TUNE (Tinh chỉnh)
+    - Tags by domain (VISUAL, PHYSICS, AUDIO, ENDING, TEXT, GENERAL)
+    - Merges duplicate observations and increments evidence_count
+    - Flags contradicting rules so the user can review and keep the right preference
+    """
+    entries = db.list_feedback_entries(status=None if reprocess_all else "NEW", limit=300)
+    if not entries:
+        rules = db.list_memory_rules(active_only=False)
+        return {
+            "processed_feedbacks": 0,
+            "created_rules": 0,
+            "merged_rules": 0,
+            "conflicts_found": sum(1 for r in rules if r["conflict_flag"]),
+            "total_active_rules": sum(1 for r in rules if r["active"]),
+        }
+
+    existing_rules = db.list_memory_rules(active_only=False)
+    created = 0
+    merged = 0
+    conflicts = 0
+    processed_ids: list[str] = []
+
+    for fb in reversed(entries):  # chronological order
+        fb_id = fb["id"]
+        processed_ids.append(fb_id)
+        clauses = _split_clauses(fb.get("feedback_text") or "")
+
+        for clause in clauses:
+            pol = _classify_polarity(clause)
+            topic = _classify_topic(clause)
+
+            # 1. Check duplicate/similar rule of same polarity (NEVER merge semantic opposites!)
+            best_match: dict[str, Any] | None = None
+            best_sim = 0.0
+            for r in existing_rules:
+                if r["polarity"] != pol:
+                    continue
+                if _has_semantic_conflict(clause, pol, topic, r["rule_text"], r["polarity"], r["topic"]):
+                    continue
+                sim = _similarity(clause, r["rule_text"])
+                if sim > best_sim:
+                    best_sim = sim
+                    best_match = r
+
+            if best_match and best_sim >= 0.52:
+                src_ids = list(best_match.get("source_feedback_ids") or [])
+                if fb_id not in src_ids:
+                    src_ids.append(fb_id)
+                new_ev = max(len(src_ids), int(best_match.get("evidence_count") or 1) + (0 if fb_id in (best_match.get("source_feedback_ids") or []) else 1))
+                # Prefer slightly richer/clearer text if the new observation is more specific
+                better_text = best_match["rule_text"]
+                if len(clause) > len(better_text) + 12 and len(clause) <= 180:
+                    better_text = clause
+                updated = db.update_memory_rule(
+                    best_match["id"],
+                    rule_text=better_text,
+                    evidence_count=new_ev,
+                    source_feedback_ids=src_ids,
+                )
+                if updated:
+                    best_match.update(updated)
+                merged += 1
+                continue
+
+            # 2. Check contradiction against active existing rules in same topic
+            conflict_with: dict[str, Any] | None = None
+            for r in existing_rules:
+                if not r.get("active"):
+                    continue
+                if _has_semantic_conflict(clause, pol, topic, r["rule_text"], r["polarity"], r["topic"]):
+                    conflict_with = r
+                    break
+
+            rationale = f"Rút ra từ: {fb.get('job_title') or 'Review'} (v{fb.get('attempt', 1)})"
+            conflict_flag = False
+            if conflict_with:
+                conflict_flag = True
+                conflicts += 1
+                rationale = f"Mâu thuẫn với rule \"{conflict_with['rule_text'][:60]}\" — kiểm tra để giữ 1 bản hợp lý."
+                db.update_memory_rule(
+                    conflict_with["id"],
+                    conflict_flag=True,
+                    rationale=f"Mâu thuẫn với rule mới \"{clause[:60]}\" — hãy chọn giữ hoặc tắt 1 bản.",
+                )
+                conflict_with["conflict_flag"] = True
+
+            new_rule = db.create_memory_rule(
+                polarity=pol,
+                topic=topic,
+                rule_text=clause,
+                rationale=rationale,
+                evidence_count=1,
+                source_feedback_ids=[fb_id],
+                conflict_flag=conflict_flag,
+                active=True,
+            )
+            existing_rules.append(new_rule)
+            created += 1
+
+    db.mark_feedbacks_status(processed_ids, "CONSOLIDATED")
+    all_rules = db.list_memory_rules(active_only=False)
+    return {
+        "processed_feedbacks": len(processed_ids),
+        "created_rules": created,
+        "merged_rules": merged,
+        "conflicts_found": sum(1 for r in all_rules if r["conflict_flag"]),
+        "total_active_rules": sum(1 for r in all_rules if r["active"]),
+    }

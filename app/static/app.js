@@ -15,6 +15,11 @@ let state = {
   safeZoneByJob: {},
   openLogByJob: {},
   pubFilter: "ALL",
+  memFilter: "ALL",
+  memoryRules: [],
+  memoryFeedbacks: [],
+  memoryStats: {},
+  editingMemoryRuleId: null,
   stagedFiles: [],
   regenJobId: null,
   settingsLoaded: false,
@@ -185,7 +190,7 @@ dropzone.addEventListener("drop", e => addFiles(e.dataTransfer.files));
 // Data Sync
 async function refreshAll() {
   try {
-    const [bRes, jRes, pRes, sRes, vsRes, saRes, agRes] = await Promise.all([
+    const [bRes, jRes, pRes, sRes, vsRes, saRes, agRes, memRes] = await Promise.all([
       api("/api/batches"),
       api("/api/jobs"),
       api("/api/publish-tasks"),
@@ -193,6 +198,7 @@ async function refreshAll() {
       api("/api/video-sources"),
       api("/api/social-accounts"),
       api("/api/agents"),
+      api("/api/memory"),
     ]);
     state.batches = bRes.batches || [];
     state.jobs = jRes.jobs || [];
@@ -203,6 +209,9 @@ async function refreshAll() {
     state.agents = agRes.agents || [];
     state.cloudPending = agRes.cloud_pending || [];
     state.cloudRunning = agRes.cloud_running || [];
+    state.memoryRules = memRes.rules || [];
+    state.memoryFeedbacks = memRes.feedbacks || [];
+    state.memoryStats = memRes.stats || {};
 
     if (!state.selectedBatchId && state.batches.length) {
       state.selectedBatchId = state.batches[0].id;
@@ -222,6 +231,7 @@ async function refreshAll() {
     renderJobsList();
     renderReviewList();
     updateReviewSyncLive();
+    renderMemoryView();
     renderScheduleList();
     adjustPollCadence();
   } catch (err) {
@@ -255,6 +265,16 @@ function renderCounts() {
   document.getElementById("tab-cnt-ideas").textContent = batchJobs;
   document.getElementById("tab-cnt-review").textContent = pending;
   document.getElementById("tab-cnt-schedule").textContent = state.publishTasks.length;
+
+  const newFb = Number(state.memoryStats?.new_feedbacks || 0);
+  const activeRules = Number(state.memoryStats?.active_rules || 0);
+  const tabMem = document.getElementById("tab-cnt-memory");
+  if (tabMem) tabMem.textContent = newFb > 0 ? `${newFb}!` : activeRules;
+  const mMem = document.getElementById("m-cnt-memory");
+  if (mMem) {
+    mMem.textContent = newFb;
+    mMem.style.display = newFb > 0 ? "inline-block" : "none";
+  }
 
   const mb = document.getElementById("m-cnt-review");
   mb.textContent = pending;
@@ -479,17 +499,6 @@ function renderAgents() {
           </div>
         </div>
         ${quotaHtml}
-        ${isCloud ? "" : `
-        <div class="agent-sched">
-          <span style="font-size:12.5px;font-weight:600;color:var(--muted);">Hẹn giờ VN</span>
-          <div style="display:flex;align-items:center;gap:10px;">
-            <input id="ag-time-${esc(a.id)}" type="time" value="${esc(a.schedule_time || "06:00")}" style="width:128px;min-height:34px;padding:4px 8px;font-size:12.5px;" onchange="saveAgentSchedule('${esc(a.id)}')" />
-            <label class="switch">
-              <input id="ag-en-${esc(a.id)}" type="checkbox" ${a.schedule_enabled ? "checked" : ""} onchange="saveAgentSchedule('${esc(a.id)}')" />
-              <span class="slider"></span>
-            </label>
-          </div>
-        </div>`}
       </div>
     `;
   }).join("");
@@ -675,6 +684,11 @@ function renderJobsList() {
             </div>
 
             ${isRunning && lastLog ? `<div class="mini-progress">${esc(lastLog.msg)}</div>` : ""}
+            ${j.feedback_history && j.feedback_history.length ? `
+              <div class="fb-inline-box">
+                <div class="fb-history-title">Feedback tích lũy (${j.feedback_history.length})</div>
+                ${j.feedback_history.slice(-3).map(f => `<div class="fb-item"><span class="fb-ver">v${esc(f.attempt || 1)}</span><span>${esc(f.text)}</span></div>`).join("")}
+              </div>` : ""}
             ${j.error_message ? `<div class="row-err">${esc(j.error_message)}</div>` : ""}
 
             ${j.logs && j.logs.length ? `
@@ -728,7 +742,8 @@ function renderReviewList() {
 
   const sig = pending.map(j => {
     const idx = state.activePartByJob[j.id] || 0;
-    return `${j.id}:${idx}:${state.safeZoneByJob[j.id] ? 1 : 0}:${j.qa_score}`;
+    const fbc = (j.feedback_history || []).length;
+    return `${j.id}:${idx}:${state.safeZoneByJob[j.id] ? 1 : 0}:${j.qa_score}:${j.attempt || 1}:${fbc}`;
   }).join("|");
   if (wrap.dataset.sig === sig) return;
   wrap.dataset.sig = sig;
@@ -784,7 +799,7 @@ function renderReviewList() {
             <div style="min-width:0;">
               <h2 class="review-title">${esc(j.title)}</h2>
               <div class="row-meta" style="margin-top:3px;">
-                <span class="mono">${parts.length} part · ${j.total_duration}s</span>
+                <span class="mono">v${Math.max(1, Number(j.attempt || 1))} · ${parts.length} part · ${j.total_duration}s</span>
                 <span>· Thắng: <strong>${esc(j.winner || "—")}</strong></span>
               </div>
             </div>
@@ -821,10 +836,16 @@ function renderReviewList() {
             </div>
           </details>
 
+          ${j.feedback_history && j.feedback_history.length ? `
+            <div class="fb-inline-box" style="margin:0 0 10px;">
+              <div class="fb-history-title">Feedback đã giữ qua các version (${j.feedback_history.length})</div>
+              ${j.feedback_history.map(f => `<div class="fb-item"><span class="fb-ver">v${esc(f.attempt || 1)}</span><span>${esc(f.text)}</span></div>`).join("")}
+            </div>` : ""}
+
           <div class="review-actions">
             <button class="btn btn-primary review-actions-primary" onclick="approveJob('${j.id}', this)">Duyệt &amp; Lên lịch đăng</button>
             <div class="review-actions-secondary">
-              <button class="btn" onclick="openRegen('${j.id}')">Sửa lại</button>
+              <button class="btn" onclick="openRegen('${j.id}')">Chưa đồng ý</button>
               <button class="btn btn-danger-ghost" style="border-color:var(--line-strong);" onclick="rejectJob('${j.id}', this)">Loại bỏ</button>
             </div>
           </div>
@@ -1134,27 +1155,281 @@ async function rejectJob(jobId, btnEl) {
 
 function openRegen(jobId) {
   state.regenJobId = jobId;
+  const job = state.jobs.find(j => j.id === jobId);
   document.getElementById("regen-note").value = "";
+  const vp = document.getElementById("regen-ver-pill");
+  if (vp) vp.textContent = `v${Math.max(1, Number(job?.attempt || 1))}`;
+  const histBox = document.getElementById("regen-history");
+  const hist = job?.feedback_history || [];
+  if (histBox) {
+    if (hist.length) {
+      histBox.style.display = "flex";
+      histBox.innerHTML = `<div class="fb-history-title">Feedback các version trước (tự giữ lại)</div>` +
+        hist.map(f => `<div class="fb-item"><span class="fb-ver">v${esc(f.attempt || 1)}</span><span>${esc(f.text)}</span></div>`).join("");
+    } else {
+      histBox.style.display = "none";
+      histBox.innerHTML = "";
+    }
+  }
   openModal("regen-modal");
 }
 function addRegenChip(txt) {
   const ta = document.getElementById("regen-note");
   ta.value = (ta.value.trim() ? ta.value.trim() + " " : "") + txt;
 }
-async function confirmRegen() {
-  const note = document.getElementById("regen-note").value.trim();
-  if (!state.regenJobId) return;
-  closeModal("regen-modal");
+async function confirmRevision(runNow, btnEl) {
+  const fb = document.getElementById("regen-note").value.trim();
+  const jobId = state.regenJobId;
+  if (!jobId) return;
+  if (!fb) {
+    toast("Nhập ít nhất 1 dòng feedback để version sau sửa đúng ý.");
+    return;
+  }
+  await withActionLock(`rev:${jobId}`, btnEl, runNow ? "Đang gửi..." : "Đang trả hàng chờ...", async () => {
+    try {
+      const selAgent = document.getElementById("run-agent-select")?.value || "any";
+      await api(`/api/jobs/${jobId}/request-revision`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ feedback: fb, run_now: !!runNow, agent_id: selAgent }),
+      });
+      closeModal("regen-modal");
+      toast(runNow ? "Đã lưu feedback vào Memory & gửi chạy lại ngay." : "Đã lưu feedback vào Memory & trả video về hàng chờ render lượt tới.");
+      await refreshAll();
+    } catch (e) { toast(e.message); }
+  });
+}
+
+// --- Feedback Memory (claude-mem style) ---
+const TOPIC_LABELS = {
+  VISUAL: "🎨 Đồ họa",
+  PHYSICS: "⚡ Vật lý",
+  AUDIO: "🔊 Âm thanh",
+  ENDING: "🎬 Kết thúc",
+  TEXT: "Aa Chữ",
+  GENERAL: "✦ Chung",
+};
+
+function setMemFilter(f, btn) {
+  state.memFilter = f;
+  document.querySelectorAll("#mem-filters .filter-pill").forEach(b => b.classList.remove("active"));
+  if (btn) btn.classList.add("active");
+  renderMemoryView();
+}
+
+function renderMemoryView() {
+  const rulesWrap = document.getElementById("memory-rules-list");
+  const fbWrap = document.getElementById("memory-feedbacks-list");
+  if (!rulesWrap) return;
+
+  const st = state.memoryStats || {};
+  const pNew = document.getElementById("mem-pill-new");
+  if (pNew) {
+    pNew.textContent = `${st.new_feedbacks || 0} feedback mới`;
+    pNew.className = (st.new_feedbacks || 0) > 0 ? "pill brand" : "pill";
+  }
+  const pAct = document.getElementById("mem-pill-active");
+  if (pAct) pAct.textContent = `${st.active_rules || 0} quy tắc đang bật`;
+  const pConf = document.getElementById("mem-pill-conflict");
+  if (pConf) {
+    const cc = Number(st.conflict_count || 0);
+    pConf.style.display = cc > 0 ? "inline-flex" : "none";
+    pConf.textContent = `${cc} mâu thuẫn cần chọn`;
+  }
+  const rawCnt = document.getElementById("mem-raw-count");
+  if (rawCnt) rawCnt.textContent = `${(state.memoryFeedbacks || []).length}`;
+
+  let list = state.memoryRules || [];
+  if (state.memFilter === "CONFLICT") list = list.filter(r => r.conflict_flag);
+  else if (state.memFilter !== "ALL") list = list.filter(r => r.polarity === state.memFilter);
+
+  if (!list.length) {
+    rulesWrap.innerHTML = `
+      <div class="empty">
+        <h3>Chưa có quy tắc Memory nào</h3>
+        <p>Mỗi khi bạn bấm <strong>Chưa đồng ý</strong> và ghi feedback ở tab Duyệt, bấm <strong>✦ Tổng hợp Feedback</strong> tại đây để gom thành bộ quy tắc Đúng / Sai cho mọi Agent.</p>
+      </div>`;
+  } else {
+    rulesWrap.innerHTML = list.map(r => {
+      const polBadge = r.polarity === "DO"
+        ? `<span class="pill ok">✓ Đúng / Nên giữ</span>`
+        : (r.polarity === "DONT" ? `<span class="pill danger">✕ Sai / Cần tránh</span>` : `<span class="pill warn">⚙ Tinh chỉnh</span>`);
+      const topicLbl = TOPIC_LABELS[r.topic] || TOPIC_LABELS.GENERAL;
+      return `
+        <div class="mem-card ${r.active ? "" : "is-muted"}">
+          <div class="mem-card-top">
+            <div class="mem-badges">
+              ${polBadge}
+              <span class="pill">${topicLbl}</span>
+              <span class="pill mono">×${r.evidence_count || 1}</span>
+            </div>
+            <div class="mem-actions">
+              <button type="button" class="text-link" onclick="openMemoryRuleModal('${esc(r.id)}')">Sửa</button>
+              <button type="button" class="text-link" style="color:var(--danger);" onclick="deleteMemoryRule('${esc(r.id)}')">Xóa</button>
+              <label class="switch" title="Bật / Tắt quy tắc này cho Agent">
+                <input type="checkbox" ${r.active ? "checked" : ""} onchange="toggleMemoryRule('${esc(r.id)}', this.checked)" />
+                <span class="slider"></span>
+              </label>
+            </div>
+          </div>
+          <div class="mem-rule-text">${esc(r.rule_text)}</div>
+          ${r.rationale ? `<div class="mem-rationale">${esc(r.rationale)}</div>` : ""}
+          ${r.conflict_flag ? `
+            <div class="mem-conflict">
+              <span>⚠ Phát hiện mâu thuẫn với quy tắc khác — hãy kiểm tra, sửa hoặc tắt 1 bản.</span>
+              <button type="button" class="btn btn-sm" onclick="resolveMemoryConflict('${esc(r.id)}')">Đã ổn / Bỏ cảnh báo</button>
+            </div>` : ""}
+        </div>`;
+    }).join("");
+  }
+
+  if (fbWrap) {
+    const fbs = state.memoryFeedbacks || [];
+    if (!fbs.length) {
+      fbWrap.innerHTML = `<div class="muted-sm" style="padding:6px 0;">Chưa có feedback gốc nào.</div>`;
+    } else {
+      fbWrap.innerHTML = fbs.map(f => `
+        <div class="mem-raw-row">
+          <div style="min-width:0;flex:1;">
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:3px;">
+              <strong style="font-size:13px;">${esc(f.job_title || f.job_id || "Video")}</strong>
+              <span class="fb-ver">v${esc(f.attempt || 1)}</span>
+              <span class="pill ${f.status === "NEW" ? "brand" : "ok"}">${f.status === "NEW" ? "Mới" : "Đã tổng hợp"}</span>
+            </div>
+            <div style="font-size:13px;color:var(--ink);line-height:1.4;">${esc(f.feedback_text)}</div>
+          </div>
+          <button type="button" class="text-link" style="color:var(--danger);flex-shrink:0;" onclick="deleteFeedbackEntry('${esc(f.id)}')">Xóa</button>
+        </div>`).join("");
+    }
+  }
+}
+
+async function consolidateMemory(btnEl, reprocessAll = false) {
+  const btn = btnEl || document.getElementById("btn-consolidate-memory");
+  await withActionLock("consolidate-memory", btn, "Đang tổng hợp...", async () => {
+    try {
+      const r = await api("/api/memory/consolidate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reprocess_all: !!reprocessAll }),
+      });
+      state.memoryRules = r.rules || [];
+      state.memoryFeedbacks = r.feedbacks || [];
+      state.memoryStats = r.stats || {};
+      const sm = r.summary || {};
+      if ((sm.processed_feedbacks || 0) === 0) {
+        toast("Không có feedback mới cần tổng hợp.");
+      } else {
+        toast(`Đã tổng hợp ${sm.processed_feedbacks} feedback → +${sm.created_rules} quy tắc mới, gộp ${sm.merged_rules}${sm.conflicts_found ? `, ${sm.conflicts_found} mâu thuẫn` : ""}.`);
+      }
+      renderCounts();
+      renderMemoryView();
+    } catch (e) { toast(e.message); }
+  });
+}
+
+function openMemoryRuleModal(ruleId = null) {
+  state.editingMemoryRuleId = ruleId;
+  const rule = ruleId ? (state.memoryRules || []).find(r => r.id === ruleId) : null;
+  document.getElementById("mem-modal-title").textContent = rule ? "Sửa quy tắc Memory" : "Thêm quy tắc Memory";
+  document.getElementById("mem-polarity").value = rule ? rule.polarity : "DO";
+  document.getElementById("mem-topic").value = rule ? rule.topic : "VISUAL";
+  document.getElementById("mem-rule-text").value = rule ? rule.rule_text : "";
+  document.getElementById("mem-rationale").value = rule ? (rule.rationale || "") : "";
+  openModal("memory-rule-modal");
+}
+
+async function saveMemoryRule(btnEl) {
+  const rule_text = document.getElementById("mem-rule-text").value.trim();
+  if (!rule_text) return toast("Nhập nội dung quy tắc.");
+  const payload = {
+    polarity: document.getElementById("mem-polarity").value,
+    topic: document.getElementById("mem-topic").value,
+    rule_text,
+    rationale: document.getElementById("mem-rationale").value.trim(),
+  };
+  await withActionLock("save-mem-rule", btnEl, "Đang lưu...", async () => {
+    try {
+      const rid = state.editingMemoryRuleId;
+      const r = rid
+        ? await api(`/api/memory/rules/${rid}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...payload, conflict_flag: false }) })
+        : await api("/api/memory/rules", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+      state.memoryRules = r.rules || [];
+      state.memoryFeedbacks = r.feedbacks || [];
+      state.memoryStats = r.stats || {};
+      closeModal("memory-rule-modal");
+      toast(rid ? "Đã cập nhật quy tắc Memory." : "Đã thêm quy tắc Memory.");
+      renderCounts();
+      renderMemoryView();
+    } catch (e) { toast(e.message); }
+  });
+}
+
+async function toggleMemoryRule(ruleId, active) {
   try {
-    await api(`/api/jobs/${state.regenJobId}/run`, {
+    const r = await api(`/api/memory/rules/${ruleId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ active: !!active }),
+    });
+    state.memoryRules = r.rules || [];
+    state.memoryStats = r.stats || {};
+    renderCounts();
+    renderMemoryView();
+  } catch (e) { toast(e.message); await refreshAll(); }
+}
+
+async function resolveMemoryConflict(ruleId) {
+  try {
+    const r = await api(`/api/memory/rules/${ruleId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ conflict_flag: false }),
+    });
+    state.memoryRules = r.rules || [];
+    state.memoryStats = r.stats || {};
+    toast("Đã đánh dấu xử lý xong mâu thuẫn.");
+    renderCounts();
+    renderMemoryView();
+  } catch (e) { toast(e.message); }
+}
+
+async function deleteMemoryRule(ruleId) {
+  try {
+    const r = await api(`/api/memory/rules/${ruleId}`, { method: "DELETE" });
+    state.memoryRules = r.rules || [];
+    state.memoryStats = r.stats || {};
+    toast("Đã xóa quy tắc.");
+    renderCounts();
+    renderMemoryView();
+  } catch (e) { toast(e.message); }
+}
+
+async function deleteFeedbackEntry(fbId) {
+  try {
+    const r = await api(`/api/memory/feedbacks/${fbId}`, { method: "DELETE" });
+    state.memoryFeedbacks = r.feedbacks || [];
+    state.memoryStats = r.stats || {};
+    toast("Đã xóa feedback gốc.");
+    renderCounts();
+    renderMemoryView();
+  } catch (e) { toast(e.message); }
+}
+
+async function quickToggleCloudAuto(el) {
+  const on = !!el?.checked;
+  try {
+    await api("/api/settings", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ note }),
+      body: JSON.stringify({ cloud_auto_pick_queued: on }),
     });
-    toast("Đang chạy lại theo ghi chú của bạn.");
-    switchView("ideas");
-    await refreshAll();
-  } catch (e) { toast(e.message); }
+    state.settings.cloud_auto_pick_queued = on;
+    toast(on ? "Đã bật: Cloud tự render video đang chờ mỗi giờ." : "Đã tắt: Cloud chỉ chạy khi bấm nút Cloud.");
+  } catch (e) {
+    if (el) el.checked = !on;
+    toast(e.message);
+  }
 }
 
 function openSheet(url) {
@@ -1302,6 +1577,8 @@ async function testNotify(channel) {
 function populateSettings() {
   const s = state.settings;
   document.getElementById("set-agy-model").value = s.antigravity_model || "pro";
+  const cap = document.getElementById("set-cloud-auto-pick");
+  if (cap) cap.checked = s.cloud_auto_pick_queued !== false;
   const minP = document.getElementById("set-min-part");
   if (minP) minP.value = s.min_part_seconds || 30;
   document.getElementById("set-max-part").value = s.max_part_seconds || 45;
@@ -1333,6 +1610,7 @@ async function saveSettings(btnEl) {
     const patch = {
       ai_auth_mode: "antigravity_native",
       antigravity_model: document.getElementById("set-agy-model").value,
+      cloud_auto_pick_queued: document.getElementById("set-cloud-auto-pick")?.checked !== false,
       min_part_seconds: Number(document.getElementById("set-min-part")?.value || 30),
       max_part_seconds: Number(document.getElementById("set-max-part").value),
       min_qa_score: Number(document.getElementById("set-min-qa").value),
@@ -1366,7 +1644,7 @@ async function saveSettings(btnEl) {
 
 initTheme();
 const initHash = (window.location.hash || "").replace("#", "");
-if (["ideas", "review", "schedule", "settings"].includes(initHash)) {
+if (["ideas", "review", "memory", "schedule", "settings"].includes(initHash)) {
   switchView(initHash);
 }
 renderInitialSkeletons();

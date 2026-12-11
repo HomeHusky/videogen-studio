@@ -36,6 +36,7 @@ from app.config import (
 )
 from app.integrations.gdrive import authorize_gdrive_oauth, test_gdrive_connection
 from app.integrations.notifier import notify_job_ready, send_messenger_message, send_test_notification
+from app.memory import consolidate_feedbacks
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 STATIC_DIR.mkdir(parents=True, exist_ok=True)
@@ -407,6 +408,39 @@ def api_approve_job(job_id: str, req: ApproveReq | None = None):
         raise HTTPException(404, str(exc))
 
 
+class RevisionReq(BaseModel):
+    feedback: str = ""
+    run_now: bool = False
+    agent_id: str = "any"
+
+
+@app.post("/api/jobs/{job_id}/request-revision")
+def api_request_revision(job_id: str, req: RevisionReq):
+    """
+    Mark a PENDING_APPROVAL video as 'Chưa đồng ý':
+    - Appends versioned feedback to jobs.feedback_history (NEVER overwrites prior versions)
+    - Records raw feedback into global Feedback Memory inbox
+    - Returns job to QUEUED for the next hourly Cloud/PC render cycle (or runs immediately if run_now=True)
+    """
+    job = db.get_job(job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    fb_text = (req.feedback or "").strip()
+    updated = db.append_job_feedback(job_id, fb_text, requeue=True)
+    if not updated:
+        raise HTTPException(404, "Job not found")
+    pipeline._refresh_batch_status(updated["batch_id"])
+    dispatch_res: dict[str, Any] | None = None
+    if req.run_now:
+        dispatch_res = pipeline.run_job_async(job_id, note=None, agent_id=req.agent_id or "any")
+    return {
+        "ok": True,
+        "job": _decorate_job(updated),
+        "requeued": True,
+        "dispatch": dispatch_res,
+    }
+
+
 @app.post("/api/jobs/{job_id}/reject")
 def api_reject_job(job_id: str):
     if not db.get_job(job_id):
@@ -503,6 +537,7 @@ def api_worker_queued(batch_id: str | None = None, job_id: str | None = None):
             "status": j["status"],
             "attempt": j["attempt"],
             "user_note": j.get("user_note"),
+            "feedback_history": j.get("feedback_history") or [],
         })
 
     return {
@@ -515,6 +550,7 @@ def api_worker_queued(batch_id: str | None = None, job_id: str | None = None):
             "gdrive_enabled": settings.get("gdrive_enabled", True),
             "gdrive_folder_id": settings.get("gdrive_folder_id", ""),
         },
+        "memory": db.get_active_memory_digest(),
         "jobs": out,
     }
 
@@ -739,8 +775,11 @@ def api_worker_claim(req: WorkerClaimReq):
             "source_provider": job.get("source_provider", "src_antigravity"),
             "claimed_by": job.get("claimed_by"),
             "lease_until": job.get("lease_until"),
+            "attempt": job.get("attempt", 0),
             "user_note": job.get("user_note"),
+            "feedback_history": job.get("feedback_history") or [],
         },
+        "memory": db.get_active_memory_digest(),
     }
 
 
@@ -818,12 +857,14 @@ def api_cloud_dispatch_claim(req: CloudClaimReq | None = None):
     """
     wid = (req.worker_id if req else "cloud-agy").strip() or "cloud-agy"
     wname = (req.name if req and req.name else wid).strip()
-    cmd = db.claim_cloud_dispatch(worker_id=wid)
+    settings = db.get_settings()
+    auto_pick = bool(settings.get("cloud_auto_pick_queued", True))
+    cmd = db.claim_cloud_dispatch(worker_id=wid, auto_pick_queued=auto_pick)
     agent = db.upsert_agent_heartbeat(
         agent_id=wid,
         name=wname,
         kind="antigravity_cloud",
-        hostname="Antigravity Cloud (15p poll)",
+        hostname="Antigravity Cloud (Every hour)",
         capabilities=["antigravity_code", "webgl_3d", "ffmpeg_9x16", "gdrive", "cloud"],
         state="BUSY" if cmd else "AVAILABLE",
         current_job_id=cmd.get("job_id") if cmd else None,
@@ -855,7 +896,7 @@ def api_cloud_dispatch_complete(cmd_id: str, req: CloudCompleteReq | None = None
                 agent_id=ag["id"],
                 name=ag["name"],
                 kind=ag.get("kind") or "antigravity_cloud",
-                hostname=ag.get("hostname") or "Antigravity Cloud (15p poll)",
+                hostname=ag.get("hostname") or "Antigravity Cloud (Every hour)",
                 capabilities=ag.get("capabilities") or ["antigravity_code", "cloud"],
                 state="AVAILABLE",
                 current_job_id=None,
@@ -1078,6 +1119,92 @@ def api_update_settings(patch: dict[str, Any]):
     updated = db.update_settings(patch)
     pipeline.sync_schedule_from_settings()
     return updated
+
+
+# --- claude-mem Style Feedback Memory Endpoints ---
+
+def _build_memory_payload() -> dict[str, Any]:
+    rules = db.list_memory_rules(active_only=False)
+    feedbacks = db.list_feedback_entries(limit=200)
+    return {
+        "rules": rules,
+        "feedbacks": feedbacks,
+        "stats": {
+            "new_feedbacks": sum(1 for f in feedbacks if f.get("status") == "NEW"),
+            "total_feedbacks": len(feedbacks),
+            "active_rules": sum(1 for r in rules if r.get("active")),
+            "total_rules": len(rules),
+            "do_count": sum(1 for r in rules if r.get("active") and r.get("polarity") == "DO"),
+            "dont_count": sum(1 for r in rules if r.get("active") and r.get("polarity") == "DONT"),
+            "tune_count": sum(1 for r in rules if r.get("active") and r.get("polarity") == "TUNE"),
+            "conflict_count": sum(1 for r in rules if r.get("conflict_flag")),
+        },
+    }
+
+
+@app.get("/api/memory")
+def api_get_memory():
+    return _build_memory_payload()
+
+
+class ConsolidateReq(BaseModel):
+    reprocess_all: bool = False
+
+
+@app.post("/api/memory/consolidate")
+def api_consolidate_memory(req: ConsolidateReq | None = None):
+    summary = consolidate_feedbacks(reprocess_all=bool(req.reprocess_all) if req else False)
+    return {"ok": True, "summary": summary, **_build_memory_payload()}
+
+
+class MemoryRuleCreateReq(BaseModel):
+    polarity: str = "DO"  # DO | DONT | TUNE
+    topic: str = "GENERAL"  # VISUAL | PHYSICS | AUDIO | ENDING | TEXT | GENERAL
+    rule_text: str
+    rationale: str = ""
+
+
+@app.post("/api/memory/rules")
+def api_create_memory_rule(req: MemoryRuleCreateReq):
+    if not req.rule_text.strip():
+        raise HTTPException(400, "Nội dung quy tắc không được để trống")
+    rule = db.create_memory_rule(
+        polarity=req.polarity,
+        topic=req.topic,
+        rule_text=req.rule_text.strip(),
+        rationale=req.rationale.strip() or "Quy tắc do người dùng thêm trực tiếp",
+    )
+    return {"ok": True, "rule": rule, **_build_memory_payload()}
+
+
+class MemoryRulePatchReq(BaseModel):
+    polarity: str | None = None
+    topic: str | None = None
+    rule_text: str | None = None
+    rationale: str | None = None
+    active: bool | None = None
+    conflict_flag: bool | None = None
+
+
+@app.patch("/api/memory/rules/{rule_id}")
+def api_patch_memory_rule(rule_id: str, req: MemoryRulePatchReq):
+    patch = {k: v for k, v in req.model_dump().items() if v is not None}
+    updated = db.update_memory_rule(rule_id, **patch)
+    if not updated:
+        raise HTTPException(404, "Memory rule not found")
+    return {"ok": True, "rule": updated, **_build_memory_payload()}
+
+
+@app.delete("/api/memory/rules/{rule_id}")
+def api_delete_memory_rule(rule_id: str):
+    db.delete_memory_rule(rule_id)
+    return {"ok": True, **_build_memory_payload()}
+
+
+@app.delete("/api/memory/feedbacks/{fb_id}")
+def api_delete_feedback_entry(fb_id: str):
+    db.delete_feedback_entry(fb_id)
+    return {"ok": True, **_build_memory_payload()}
 
 
 @app.post("/api/credentials/upload")

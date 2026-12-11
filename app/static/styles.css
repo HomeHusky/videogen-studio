@@ -1518,7 +1518,7 @@ details[open] > summary .chev {
   /* Mobile Bottom Nav */
   .mobile-nav {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     position: fixed;
     left: 0; right: 0; bottom: 0;
     width: 100%;
@@ -1570,4 +1570,110 @@ details[open] > summary .chev {
   }
   .toast-wrap { left: 14px; right: 14px; bottom: calc(70px + env(safe-area-inset-bottom)); }
   .toast { max-width: 100%; }
+}
+
+/* Cross-Version Feedback History & claude-mem Style Memory */
+.fb-history-box {
+  background: var(--bg-band);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 9px 11px;
+  margin-bottom: 10px;
+  max-height: 150px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.fb-history-title {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--quiet);
+}
+.fb-item {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ink);
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+}
+.fb-ver {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--brand);
+  flex-shrink: 0;
+}
+.fb-inline-box {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--bg-band);
+  border-left: 3px solid var(--brand);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mem-card {
+  padding: 13px 0;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.mem-card.is-muted { opacity: 0.55; }
+.mem-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mem-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.mem-rule-text {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--ink);
+}
+.mem-rationale {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+.mem-conflict {
+  font-size: 12px;
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  border-radius: 8px;
+  padding: 6px 9px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+[data-theme="dark"] .mem-conflict { color: #fbbf24; }
+.mem-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.mem-raw-row {
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
 }

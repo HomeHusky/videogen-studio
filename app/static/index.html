@@ -24,6 +24,9 @@
         <button class="tab-btn" data-view="review" onclick="switchView('review')">
           Duyệt <span id="tab-cnt-review" class="count-dot">0</span>
         </button>
+        <button class="tab-btn" data-view="memory" onclick="switchView('memory')">
+          Memory <span id="tab-cnt-memory" class="count-dot">0</span>
+        </button>
         <button class="tab-btn" data-view="schedule" onclick="switchView('schedule')">
           Lịch đăng <span id="tab-cnt-schedule" class="count-dot">0</span>
         </button>
@@ -147,6 +150,52 @@
       <div id="review-list"></div>
     </section>
 
+    <!-- VIEW 2.5: FEEDBACK MEMORY (claude-mem style) -->
+    <section id="view-memory" class="view">
+      <div class="section-bar compact-bar">
+        <div style="min-width:0;">
+          <h1 class="section-title">Memory</h1>
+          <p class="section-sub hide-mobile">Tổng hợp feedback xuyên các version thành bộ quy tắc Đúng / Sai cho mọi Agent.</p>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <button type="button" class="btn btn-sm" onclick="openMemoryRuleModal()">+ Thêm quy tắc</button>
+          <button type="button" id="btn-consolidate-memory" class="btn btn-primary btn-sm" onclick="consolidateMemory(this)">✦ Tổng hợp Feedback</button>
+        </div>
+      </div>
+
+      <div id="memory-stats-bar" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
+        <span id="mem-pill-new" class="pill">0 feedback mới</span>
+        <span id="mem-pill-active" class="pill ok">0 quy tắc đang bật</span>
+        <span id="mem-pill-conflict" class="pill warn" style="display:none;">0 mâu thuẫn</span>
+      </div>
+
+      <div class="filter-bar" id="mem-filters">
+        <button class="filter-pill active" onclick="setMemFilter('ALL', this)">Tất cả</button>
+        <button class="filter-pill" onclick="setMemFilter('DO', this)">✓ Đúng / Nên giữ</button>
+        <button class="filter-pill" onclick="setMemFilter('DONT', this)">✕ Sai / Cần tránh</button>
+        <button class="filter-pill" onclick="setMemFilter('TUNE', this)">⚙ Tinh chỉnh</button>
+        <button class="filter-pill" onclick="setMemFilter('CONFLICT', this)">⚠ Mâu thuẫn</button>
+      </div>
+
+      <div id="memory-rules-list"></div>
+
+      <details class="settings-acc" style="margin-top:14px;">
+        <summary>
+          <div>
+            <div class="acc-title">Nhật ký Feedback gốc <span id="mem-raw-count" class="acc-scent">0</span></div>
+            <div class="acc-sub">Toàn bộ feedback đã ghi qua từng version video (v1, v2...)</div>
+          </div>
+          <span class="chev">▾</span>
+        </summary>
+        <div class="acc-body">
+          <div style="display:flex;justify-content:flex-end;">
+            <button type="button" class="text-link" onclick="consolidateMemory(null, true)">Tổng hợp lại toàn bộ feedback gốc</button>
+          </div>
+          <div id="memory-feedbacks-list"></div>
+        </div>
+      </details>
+    </section>
+
     <!-- VIEW 3: LỊCH ĐĂNG -->
     <section id="view-schedule" class="view">
       <div class="section-bar compact-bar">
@@ -195,6 +244,14 @@
           <button type="button" class="btn btn-primary btn-sm" onclick="openCloudWizard()">+ Thêm tài khoản Google Pro (Cloud)</button>
         </div>
 
+        <div class="toggle-line" style="margin-top:4px;">
+          <div style="min-width:0;">
+            <div style="font-weight:600;font-size:13.5px;">Cloud tự render video đang chờ mỗi giờ</div>
+            <div class="muted-sm">Khi rảnh tự dừng ~0 quota; nhiều account tự nhường nhau không render trùng.</div>
+          </div>
+          <label class="switch"><input id="set-cloud-auto-pick" type="checkbox" checked onchange="quickToggleCloudAuto(this)" /><span class="slider"></span></label>
+        </div>
+
         <div class="settings-inline-row">
           <label class="field-label" for="set-agy-model" style="margin:0;">Model Antigravity ưu tiên</label>
           <select id="set-agy-model" class="compact-select">
@@ -207,34 +264,24 @@
           <summary><span>Kết nối thêm máy / Agent mới (0 API key)</span><span class="chev">▾</span></summary>
           <div class="mini-acc-body">
             <div>
-              <label class="field-label">1. Cloud Poll 15 phút (nhận nút "Chạy Cloud" khi PC tắt — tự thoát sau 1s nếu rỗi, chạy xong tự xóa lệnh)</label>
-              <div class="code-snippet">/automation every 15 minutes Asia/Ho_Chi_Minh, run Mode A (One-Shot Cloud Poll) in .agents/skills/run-video-batch/SKILL.md: call `uv run python -m app.remote_worker cloud-check`, stop immediately if should_run is false, otherwise process the batch and call `cloud-done` to auto-clear</div>
-              <button type="button" class="text-link" onclick="copyText('/automation every 15 minutes Asia/Ho_Chi_Minh, run Mode A (One-Shot Cloud Poll) in .agents/skills/run-video-batch/SKILL.md: call `uv run python -m app.remote_worker cloud-check`, stop immediately if should_run is false, otherwise process the batch and call `cloud-done` to auto-clear')">Copy lệnh Cloud Poll 15p</button>
+              <label class="field-label">1. Antigravity Cloud Automation (Every hour — dùng nút + Thêm tài khoản Google Pro ở trên)</label>
+              <div class="code-snippet">Run Mode A (One-Shot Cloud Poll) in .agents/skills/run-video-batch/SKILL.md: call `uv run python -m app.remote_worker cloud-check --worker-id cloud-acc-1 --name "Cloud-Acc-1"`, stop immediately if should_run is false, otherwise process queued jobs and call `uv run python -m app.remote_worker cloud-done &lt;command_id&gt; --worker-id cloud-acc-1`</div>
+              <button type="button" class="text-link" onclick="copyText('Run Mode A (One-Shot Cloud Poll) in .agents/skills/run-video-batch/SKILL.md: call `uv run python -m app.remote_worker cloud-check --worker-id cloud-acc-1 --name &quot;Cloud-Acc-1&quot;`, stop immediately if should_run is false, otherwise process queued jobs and call `uv run python -m app.remote_worker cloud-done <command_id> --worker-id cloud-acc-1`')">Copy Prompt Cloud</button>
             </div>
             <div>
-              <label class="field-label">2. Lịch Cloud cố định mỗi sáng 06:00 trên antigravity.google.com (chạy khi tắt PC)</label>
-              <div class="code-snippet">/automation every day at 06:00 Asia/Ho_Chi_Minh, read and follow .agents/skills/run-video-batch/SKILL.md in Remote Render Cloud mode to claim and process all queued VideoGen jobs</div>
-              <button type="button" class="text-link" onclick="copyText('/automation every day at 06:00 Asia/Ho_Chi_Minh, read and follow .agents/skills/run-video-batch/SKILL.md in Remote Render Cloud mode to claim and process all queued VideoGen jobs')">Copy lệnh Cloud 06:00</button>
-            </div>
-            <div>
-              <label class="field-label">Chạy daemon trong Antigravity Desktop (PC chính)</label>
+              <label class="field-label">2. Chạy daemon trong Antigravity Desktop (PC chính)</label>
               <div class="code-snippet">uv run python -m app.agent_daemon --name "PC-Chinh-Antigravity"</div>
               <button type="button" class="text-link" onclick="copyText('uv run python -m app.agent_daemon --name &quot;PC-Chinh-Antigravity&quot;')">Copy lệnh Desktop</button>
             </div>
             <div>
-              <label class="field-label">Chạy nhiều account trên 1 PC bằng Antigravity CLI headless (user Windows phụ)</label>
+              <label class="field-label">3. Chạy nhiều account trên 1 PC bằng Antigravity CLI headless (user Windows phụ)</label>
               <div class="code-snippet">.\scripts\start_cli_worker.ps1 -Name "Acc-2-CLI" -Backend cli</div>
               <button type="button" class="text-link" onclick="copyText('.\\scripts\\start_cli_worker.ps1 -Name &quot;Acc-2-CLI&quot; -Backend cli')">Copy lệnh CLI headless</button>
             </div>
             <div>
-              <label class="field-label">Worker kéo job song song (atomic lease)</label>
+              <label class="field-label">4. Worker kéo job song song (atomic lease)</label>
               <div class="code-snippet">uv run python -m app.remote_worker claim --worker-id agent-2</div>
               <button type="button" class="text-link" onclick="copyText('uv run python -m app.remote_worker claim --worker-id agent-2')">Copy lệnh worker</button>
-            </div>
-            <div>
-              <label class="field-label">Lệnh /schedule trong Antigravity</label>
-              <div id="schedule-prompt-box" class="code-snippet"></div>
-              <button type="button" class="text-link" onclick="copySchedulePrompt()">Copy lệnh /schedule</button>
             </div>
             <div style="display:flex;align-items:center;gap:8px;">
               <span class="muted-sm">Lease đang giữ:</span>
@@ -473,9 +520,14 @@
       <span>Duyệt</span>
       <span id="m-cnt-review" class="mnav-badge" style="display:none;">0</span>
     </button>
+    <button class="mnav-btn" data-view="memory" onclick="switchView('memory')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a7 7 0 0 0-7 7c0 2.6 1.4 4.8 3.5 6V18a2 2 0 0 0 2 2h3a2 2 0 0 0 2-2v-3c2.1-1.2 3.5-3.4 3.5-6a7 7 0 0 0-7-7z"/><line x1="9" y1="22" x2="15" y2="22"/></svg>
+      <span>Memory</span>
+      <span id="m-cnt-memory" class="mnav-badge" style="display:none;">0</span>
+    </button>
     <button class="mnav-btn" data-view="schedule" onclick="switchView('schedule')">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
-      <span>Lịch đăng</span>
+      <span>Lịch</span>
     </button>
     <button class="mnav-btn" data-view="settings" onclick="switchView('settings')">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
@@ -495,19 +547,71 @@
     </div>
   </div>
 
-  <!-- MODAL: REGENERATE -->
+  <!-- MODAL: REVISION FEEDBACK (CHƯA ĐỒNG Ý -> TRẢ VỀ HÀNG CHỜ) -->
   <div id="regen-modal" class="modal-bg" onclick="if(event.target===this) closeModal('regen-modal')">
     <div class="modal">
-      <h3>Yêu cầu sửa lại video</h3>
-      <div class="chip-row">
-        <button type="button" class="chip-btn" onclick="addRegenChip('Tăng tốc độ 2 giây đầu để giữ chân người xem.')">+ Hook nhanh hơn</button>
-        <button type="button" class="chip-btn" onclick="addRegenChip('Thêm pha lật kèo kịch tính hơn ở cuối trận.')">+ Kịch tính hơn</button>
-        <button type="button" class="chip-btn" onclick="addRegenChip('Làm chữ và màu nổi bật, dễ đọc hơn trên điện thoại.')">+ Rõ nét hơn</button>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <h3 style="margin:0;">Chưa đồng ý · Gửi Feedback</h3>
+        <span id="regen-ver-pill" class="pill">v1</span>
       </div>
-      <textarea id="regen-note" placeholder="Nhập ghi chú chỉnh sửa..."></textarea>
+      <p class="muted-sm" style="margin:6px 0 10px;">Feedback sẽ được <strong>cộng dồn xuyên các version</strong> và tự lưu vào <strong>Memory</strong> để tổng hợp cho mọi lần render sau.</p>
+
+      <div id="regen-history" class="fb-history-box" style="display:none;"></div>
+
+      <div class="chip-row">
+        <button type="button" class="chip-btn" onclick="addRegenChip('Đồ họa 3D chưa giống ảnh gốc, cần nâng chất liệu và ánh sáng đúng ảnh tham chiếu.')">+ Giống ảnh 3D hơn</button>
+        <button type="button" class="chip-btn" onclick="addRegenChip('Tăng tốc độ 2 giây đầu để có va chạm ngay lập tức.')">+ Hook 2s nhanh hơn</button>
+        <button type="button" class="chip-btn" onclick="addRegenChip('Thêm pha lật kèo kịch tính hơn ở cuối trận.')">+ Kịch tính hơn</button>
+        <button type="button" class="chip-btn" onclick="addRegenChip('Đoạn kết thúc cần tối giản, sạch và có bên thắng rõ ràng sau khi clear hết.')">+ Kết thúc sạch hơn</button>
+        <button type="button" class="chip-btn" onclick="addRegenChip('Âm thanh va chạm chưa đã tai, tăng hiệu ứng hitstop và tiếng nổ.')">+ Âm thanh &amp; hitstop</button>
+      </div>
+      <textarea id="regen-note" placeholder="Ghi rõ điểm nào đã tốt (giữ nguyên) và điểm nào sai / cần sửa ở version tiếp theo..."></textarea>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-ghost" onclick="closeModal('regen-modal')">Hủy</button>
+        <button type="button" id="btn-regen-now" class="btn" onclick="confirmRevision(true, this)">Lưu &amp; Chạy ngay</button>
+        <button type="button" id="btn-regen-queue" class="btn btn-primary" onclick="confirmRevision(false, this)">Trả về hàng chờ</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: ADD / EDIT MEMORY RULE -->
+  <div id="memory-rule-modal" class="modal-bg" onclick="if(event.target===this) closeModal('memory-rule-modal')">
+    <div class="modal">
+      <h3 id="mem-modal-title" style="margin:0 0 10px;">Thêm quy tắc Memory</h3>
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        <div class="field-row-2">
+          <div>
+            <label class="field-label" for="mem-polarity">Phân loại</label>
+            <select id="mem-polarity">
+              <option value="DO">✓ Đúng / Nên giữ (DO)</option>
+              <option value="DONT">✕ Sai / Cần tránh (DONT)</option>
+              <option value="TUNE">⚙ Tinh chỉnh (TUNE)</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="mem-topic">Chủ đề</label>
+            <select id="mem-topic">
+              <option value="VISUAL">Đồ họa 3D / Ánh sáng</option>
+              <option value="PHYSICS">Vật lý / Nhịp độ</option>
+              <option value="AUDIO">Âm thanh / SFX</option>
+              <option value="ENDING">Kết thúc / CTA / 30s</option>
+              <option value="TEXT">Chữ / Safe-zone</option>
+              <option value="GENERAL">Chung</option>
+            </select>
+          </div>
+        </div>
+        <div>
+          <label class="field-label" for="mem-rule-text">Nội dung quy tắc (Agent sẽ đọc trực tiếp khi render)</label>
+          <textarea id="mem-rule-text" placeholder="VD: Luôn render bàn cờ gỗ óc chó 3D nghiêng đúng góc ảnh gốc, không dùng mặt phẳng 2D..."></textarea>
+        </div>
+        <div>
+          <label class="field-label" for="mem-rationale">Ghi chú / Lý do (tùy chọn)</label>
+          <input id="mem-rationale" type="text" placeholder="VD: Đã kiểm chứng qua 3 video Xiangqi" />
+        </div>
+      </div>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
-        <button class="btn btn-ghost" onclick="closeModal('regen-modal')">Hủy</button>
-        <button class="btn btn-primary" onclick="confirmRegen()">Chạy lại</button>
+        <button type="button" class="btn btn-ghost" onclick="closeModal('memory-rule-modal')">Hủy</button>
+        <button type="button" id="btn-save-mem-rule" class="btn btn-primary" onclick="saveMemoryRule(this)">Lưu quy tắc</button>
       </div>
     </div>
   </div>

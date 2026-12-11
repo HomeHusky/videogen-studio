@@ -82,7 +82,10 @@ def cmd_pull(args: argparse.Namespace) -> None:
                 "brief": j["brief"],
                 "max_part_sec": j["max_part_sec"],
                 "status": j["status"],
+                "attempt": j.get("attempt", 0),
                 "user_note": j.get("user_note"),
+                "feedback_history": j.get("feedback_history") or [],
+                "memory": payload.get("memory") or {},
                 "image_paths": local_imgs,
                 "work_dir": str(work_dir),
                 "sim_code_path": str(work_dir / "sim.py"),
@@ -143,6 +146,7 @@ def cmd_claim(args: argparse.Namespace) -> None:
             "work_dir": str(work_dir),
             "sim_code_path": str(work_dir / "sim.py"),
             "settings": data.get("settings") or {},
+            "memory": data.get("memory") or {},
         }
         (work_dir / "job_meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
         print(json.dumps({"claimed": True, "remote_url": base_url, "job": meta}, indent=2, ensure_ascii=False))

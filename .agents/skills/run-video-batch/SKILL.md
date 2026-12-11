@@ -44,19 +44,17 @@ Use this skill whenever asked to process queued game video batches in this repos
 
 ## Remote Render Cloud Procedure (Recommended for Cloud `/automation` & Multi-Account)
 
-### Mode A: One-Shot Cloud Poll (`/automation` every 15 min — runs ONLY when user clicked "Chạy Cloud" on Web App!)
-When triggered by the 15-minute Cloud Poll Automation, **ALWAYS run this check FIRST**:
+### Mode A: Hourly Cloud Automation (`Every hour` on `antigravity.google.com` — handles both manual "Chạy Cloud" clicks AND autonomous hourly queue rendering!)
+When triggered by the hourly Cloud Automation, **ALWAYS run this check FIRST**:
 ```bash
-uv run python -m app.remote_worker cloud-check --worker-id "${WORKER_ID:-cloud-agy}"
+uv run python -m app.remote_worker cloud-check --worker-id "${WORKER_ID:-cloud-agy}" --name "${WORKER_NAME:-Cloud-Acc-1}"
 ```
+- The server automatically enforces atomic locking (`pg_advisory_xact_lock` + `FOR UPDATE SKIP LOCKED`), so if 3 Cloud accounts wake up on the exact same hour for 1 queued video, ONLY 1 gets `should_run: true` and the other 2 get `should_run: false`.
 - If `should_run == false`: **STOP IMMEDIATELY** and reply `"Idle — no cloud run requested."` (zero wasted work/quota).
-- If `should_run == true`: note `command_id` (and optional `job_id` or `batch_id`), execute Steps 1–5 below for the target job/batch, and when finished **ALWAYS auto-clear the one-shot trigger**:
+- If `should_run == true`: note `command_id` (and optional `job_id` or `batch_id`), execute Steps 1–5 below for the target job/batch, and when finished **ALWAYS auto-clear**:
 ```bash
-uv run python -m app.remote_worker cloud-done <command_id> --status DONE --msg "Processed requested cloud batch"
+uv run python -m app.remote_worker cloud-done <command_id> --worker-id "${WORKER_ID:-cloud-agy}" --status DONE --msg "Processed requested cloud batch"
 ```
-
-### Mode B: Fixed Daily Schedule (`/automation` at 06:00) or Manual Run
-Skip `cloud-check` and go directly to Step 1 below.
 
 ### Step 1: Atomically claim next QUEUED job (never touches PENDING_APPROVAL / APPROVED / REJECTED)
 ```bash
@@ -71,8 +69,8 @@ uv run python -m app.remote_worker claim --worker-id "${WORKER_ID:-cloud-agy}"
    ```bash
    uv run python -m app.remote_worker status <job_id> CODING --stage CODER --msg "Antigravity designing custom game simulation"
    ```
-2. Call `read_file` on EVERY downloaded image in `job.image_paths`. Read `job.brief`, `job.max_part_sec`, and `job.user_note`.
-3. Write custom `sim.py` subclassing `BaseGameSim` (`app.video_sdk`) to `<job.work_dir>/sim.py` with pentatonic/SFX audio, 2s visual hook, escalating mechanics, and guaranteed winner.
+2. Call `read_file` on EVERY downloaded image in `job.image_paths`. Read `job.brief`, `job.max_part_sec`, `job.feedback_history` (ALL cumulative feedbacks from `v1`, `v2`, ... — NEVER regress any prior version fix!), AND `memory` (`memory.do`, `memory.dont`, `memory.tune` — active distilled global Memory rules curated by the user).
+3. Write custom `scene.html` (3D WebGL/Three.js) or `sim.py` (`BaseGameSim` + `gfx3d`) into `<job.work_dir>/` obeying every active Memory rule and every accumulated feedback item, with pentatonic/SFX audio, 2s visual hook, escalating mechanics, and true full-clear winner.
 
 ### Step 3: Render via Rule-Enforcement Harness (Self-debug up to 3 tries)
 ```bash

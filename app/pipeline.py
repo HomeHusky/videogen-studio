@@ -300,8 +300,8 @@ def run_batch_async(batch_id: str, agent_id: str = "any") -> dict[str, Any]:
 
 
 def run_job_async(job_id: str, note: str | None = None, agent_id: str = "any") -> dict[str, Any]:
-    if note is not None:
-        db.update_job(job_id, user_note=note)
+    if note is not None and note.strip():
+        db.append_job_feedback(job_id, note.strip(), requeue=False)
     db.update_job(job_id, status="QUEUED", error_message=None)
     job = db.get_job(job_id)
     if job:
@@ -699,22 +699,10 @@ def start_scheduler() -> None:
 
 
 def sync_schedule_from_settings() -> None:
-    settings = db.get_settings()
+    # Legacy fixed 06:00 daily batch runner removed in favor of autonomous hourly Cloud polling.
     job_id = "daily_batch_runner"
     if _scheduler.get_job(job_id):
         _scheduler.remove_job(job_id)
-    if settings.get("auto_run_enabled"):
-        hhmm = str(settings.get("auto_run_time") or "06:00")
-        try:
-            hh, mm = [int(x) for x in hhmm.split(":")[:2]]
-        except Exception:
-            hh, mm = 6, 0
-        _scheduler.add_job(
-            _scheduled_morning_run,
-            CronTrigger(hour=hh, minute=mm),
-            id=job_id,
-            replace_existing=True,
-        )
 
 
 def run_demo_self_test(batch_id: str, max_part_sec: int = 20) -> dict[str, Any]:
