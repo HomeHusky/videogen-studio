@@ -5,6 +5,7 @@ let state = {
   publishTasks: [],
   videoSources: [],
   socialAccounts: [],
+  agents: [],
   selectedChannelIds: new Set(),
   settings: {},
   selectedBatchId: null,
@@ -127,13 +128,14 @@ dropzone.addEventListener("drop", e => addFiles(e.dataTransfer.files));
 // Data Sync
 async function refreshAll() {
   try {
-    const [bRes, jRes, pRes, sRes, vsRes, saRes] = await Promise.all([
+    const [bRes, jRes, pRes, sRes, vsRes, saRes, agRes] = await Promise.all([
       api("/api/batches"),
       api("/api/jobs"),
       api("/api/publish-tasks"),
       api("/api/settings"),
       api("/api/video-sources"),
       api("/api/social-accounts"),
+      api("/api/agents"),
     ]);
     state.batches = bRes.batches || [];
     state.jobs = jRes.jobs || [];
@@ -141,6 +143,7 @@ async function refreshAll() {
     state.settings = sRes || {};
     state.videoSources = vsRes.sources || [];
     state.socialAccounts = saRes.accounts || [];
+    state.agents = agRes.agents || [];
 
     if (!state.selectedBatchId && state.batches.length) {
       state.selectedBatchId = state.batches[0].id;
@@ -152,6 +155,7 @@ async function refreshAll() {
 
     renderCounts();
     renderBatchSelect();
+    renderAgents();
     renderSourcesAndChannels();
     renderJobsList();
     renderReviewList();
@@ -176,14 +180,26 @@ function renderCounts() {
   const ep = document.getElementById("engine-pill");
   const ept = document.getElementById("engine-pill-txt");
   const sAgy = document.getElementById("set-agy-status");
-  if (bridge.connected) {
+  const availAgents = state.agents.filter(a => a.live_status === "AVAILABLE").length;
+  const busyAgents = state.agents.filter(a => a.live_status === "BUSY").length;
+
+  if (availAgents > 0) {
+    ep.className = "pill ok";
+    ept.textContent = `${availAgents} Agent sẵn sàng`;
+  } else if (busyAgents > 0) {
+    ep.className = "pill brand";
+    ept.textContent = `${busyAgents} Agent đang chạy`;
+  } else if (bridge.connected) {
     ep.className = "pill ok";
     ept.textContent = "Antigravity OK";
-    if (sAgy) { sAgy.className = "pill ok"; sAgy.innerHTML = `<span class="dot"></span>Đã kết nối (0 API key)`; }
   } else {
     ep.className = "pill warn";
-    ept.textContent = "Chạy qua /schedule";
-    if (sAgy) { sAgy.className = "pill warn"; sAgy.innerHTML = `<span class="dot"></span>Chạy bằng /schedule`; }
+    ept.textContent = "0 Agent online";
+  }
+  if (sAgy) {
+    const online = availAgents + busyAgents;
+    sAgy.className = (online > 0 || bridge.connected) ? "pill ok" : "pill warn";
+    sAgy.innerHTML = `<span class="dot"></span>${online > 0 ? `${online} Agent đang kết nối` : (bridge.connected ? "Local Antigravity OK" : "Chưa có Agent online")}`;
   }
 
   const spBox = document.getElementById("schedule-prompt-box");
@@ -205,6 +221,96 @@ function renderCounts() {
     wPill.className = activeW.length ? "pill brand" : "pill";
     wPill.innerHTML = `<span class="dot"></span>${activeW.length} worker đang chạy`;
   }
+}
+
+function renderAgents() {
+  const sel = document.getElementById("run-agent-select");
+  if (sel) {
+    const prev = sel.value || "any";
+    const onlineCnt = state.agents.filter(a => a.live_status !== "OFFLINE").length;
+    const opts = [`<option value="any">Agent tự chọn (${onlineCnt} online)</option>`];
+    for (const a of state.agents) {
+      const icon = a.live_status === "AVAILABLE" ? "●" : (a.live_status === "BUSY" ? "◐" : "○");
+      opts.push(`<option value="${esc(a.id)}" ${a.id === prev ? "selected" : ""}>${icon} ${esc(a.name)} (${a.live_status})</option>`);
+    }
+    sel.innerHTML = opts.join("");
+  }
+
+  const listEl = document.getElementById("agents-list");
+  if (!listEl) return;
+  if (!state.agents.length) {
+    listEl.innerHTML = `<div style="font-size:13px;color:var(--quiet);padding:8px 0;">Chưa có Agent nào kết nối. Chạy lệnh bên dưới trên PC có Antigravity để kết nối ngay.</div>`;
+    return;
+  }
+
+  const sig = state.agents.map(a => `${a.id}:${a.live_status}:${a.schedule_enabled}:${a.schedule_time}`).join("|");
+  if (listEl.dataset.sig === sig) return;
+  listEl.dataset.sig = sig;
+
+  listEl.innerHTML = state.agents.map(a => {
+    const cls = a.live_status === "AVAILABLE" ? "ok" : (a.live_status === "BUSY" ? "brand" : "");
+    const label = a.live_status === "AVAILABLE" ? "Available" : (a.live_status === "BUSY" ? "Đang chạy" : "Offline");
+    const seen = a.seconds_since_seen < 60 ? `${a.seconds_since_seen}s trước` : `${Math.round(a.seconds_since_seen / 60)}p trước`;
+    return `
+      <div style="padding:12px 0;border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <div>
+            <div style="font-weight:700;font-size:14px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span>${esc(a.name)}</span>
+              <span class="pill ${cls}"><span class="dot"></span>${label}</span>
+            </div>
+            <div class="mono" style="font-size:11.5px;color:var(--quiet);margin-top:2px;">
+              ${esc(a.hostname || a.id)} · cập nhật ${seen}
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <button type="button" class="btn btn-primary btn-sm" onclick="triggerAgentNow('${esc(a.id)}')">Chạy ngay</button>
+            ${a.live_status === "OFFLINE" ? `<button type="button" class="btn btn-danger-ghost btn-sm" onclick="deleteAgent('${esc(a.id)}')">Xóa</button>` : ""}
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:var(--bg-band);padding:8px 10px;border-radius:9px;">
+          <span style="font-size:12.5px;font-weight:600;color:var(--muted);">Hẹn giờ tự chạy hàng ngày (giờ VN)</span>
+          <div style="display:flex;align-items:center;gap:10px;">
+            <input id="ag-time-${esc(a.id)}" type="time" value="${esc(a.schedule_time || "06:00")}" style="width:115px;min-height:34px;padding:4px 8px;" onchange="saveAgentSchedule('${esc(a.id)}')" />
+            <label class="switch">
+              <input id="ag-en-${esc(a.id)}" type="checkbox" ${a.schedule_enabled ? "checked" : ""} onchange="saveAgentSchedule('${esc(a.id)}')" />
+              <span class="slider"></span>
+            </label>
+          </div>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+async function saveAgentSchedule(agentId) {
+  const en = document.getElementById(`ag-en-${agentId}`)?.checked || false;
+  const tm = document.getElementById(`ag-time-${agentId}`)?.value || "06:00";
+  try {
+    await api(`/api/agents/${agentId}/schedule`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ schedule_enabled: en, schedule_time: tm }),
+    });
+    toast(en ? `Đã hẹn giờ ${tm} hàng ngày cho Agent.` : "Đã tắt hẹn giờ của Agent.");
+    await refreshAll();
+  } catch (e) { toast(e.message); }
+}
+
+async function triggerAgentNow(agentId) {
+  try {
+    await api(`/api/agents/${agentId}/trigger`, { method: "POST" });
+    toast("Đã gửi lệnh Chạy ngay xuống Agent!");
+    await refreshAll();
+  } catch (e) { toast(e.message); }
+}
+
+async function deleteAgent(agentId) {
+  try {
+    await api(`/api/agents/${agentId}`, { method: "DELETE" });
+    toast("Đã xóa Agent.");
+    await refreshAll();
+  } catch (e) { toast(e.message); }
 }
 
 function renderSourcesAndChannels() {
@@ -311,6 +417,8 @@ function renderJobsList() {
     let actionHtml = "";
     if (j.status === "PENDING_APPROVAL") {
       actionHtml = `<button class="btn btn-primary btn-sm" onclick="switchView('review')">Xem &amp; Duyệt →</button>`;
+    } else if (j.status === "QUEUED") {
+      actionHtml = `<button class="btn btn-sm" onclick="rerunJob('${j.id}')">Chạy ngay</button>`;
     } else if (j.status === "FAILED" || j.status === "QA_FAILED") {
       actionHtml = `<button class="btn btn-sm" onclick="rerunJob('${j.id}')">Chạy lại</button>`;
     } else if (j.status === "APPROVED" && j.gdrive_folder_url) {
@@ -601,9 +709,15 @@ async function submitJob(ev) {
 
 async function runSelectedBatch() {
   if (!state.selectedBatchId) return toast("Tạo hoặc chọn 1 batch trước.");
+  const agentId = document.getElementById("run-agent-select")?.value || "any";
   try {
-    const r = await api(`/api/batches/${state.selectedBatchId}/run`, { method: "POST" });
+    const r = await api(`/api/batches/${state.selectedBatchId}/run`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ agent_id: agentId }),
+    });
     if (r.started_jobs === 0) toast("Không có ý tưởng nào đang chờ chạy.");
+    else if (r.mode === "agent_command") toast(`Đã gửi lệnh chạy ngay ${r.started_jobs} ý tưởng tới ${r.target_agent}.`);
     else if (r.mode === "antigravity_native") toast(`Đang chạy ${r.started_jobs} ý tưởng bằng Antigravity (0 API key).`);
     else toast(r.message || `Đã bắt đầu ${r.started_jobs} ý tưởng.`);
     await refreshAll();
@@ -611,9 +725,14 @@ async function runSelectedBatch() {
 }
 
 async function rerunJob(jobId) {
+  const agentId = document.getElementById("run-agent-select")?.value || "any";
   try {
-    await api(`/api/jobs/${jobId}/run`, { method: "POST" });
-    toast("Đã đẩy chạy lại.");
+    const r = await api(`/api/jobs/${jobId}/run`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ agent_id: agentId }),
+    });
+    toast(r.mode === "agent_command" ? `Đã gửi lệnh chạy ngay tới ${r.target_agent}!` : (r.message || "Đã đẩy chạy ngay."));
     await refreshAll();
   } catch (e) { toast(e.message); }
 }

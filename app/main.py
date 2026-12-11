@@ -145,12 +145,16 @@ def api_create_batch(req: BatchCreateReq):
     return db.create_batch(req.name.strip())
 
 
+class RunBatchReq(BaseModel):
+    agent_id: str = "any"
+
+
 @app.post("/api/batches/{batch_id}/run")
-def api_run_batch(batch_id: str):
+def api_run_batch(batch_id: str, req: RunBatchReq | None = None):
     batch = db.get_batch(batch_id)
     if not batch:
         raise HTTPException(404, "Batch not found")
-    res = pipeline.run_batch_async(batch_id)
+    res = pipeline.run_batch_async(batch_id, agent_id=(req.agent_id if req else "any"))
     res["batch_id"] = batch_id
     return res
 
@@ -261,13 +265,18 @@ async def api_upload_raw_video(
 
 class RegenReq(BaseModel):
     note: str | None = None
+    agent_id: str = "any"
 
 
 @app.post("/api/jobs/{job_id}/run")
 def api_run_job(job_id: str, req: RegenReq | None = None):
     if not db.get_job(job_id):
         raise HTTPException(404, "Job not found")
-    res = pipeline.run_job_async(job_id, note=req.note if req else None)
+    res = pipeline.run_job_async(
+        job_id,
+        note=req.note if req else None,
+        agent_id=req.agent_id if req else "any",
+    )
     res["job_id"] = job_id
     return res
 
@@ -585,6 +594,86 @@ def api_worker_release(job_id: str, req: WorkerLeaseReq):
 def api_worker_active():
     db.release_expired_leases()
     return {"workers": db.list_active_workers(), "db": db.get_db_info()}
+
+
+# --- Connected Agents Registry, Live Status, Manual Run & Per-Agent Schedules ---
+
+@app.get("/api/agents")
+def api_list_agents():
+    return {
+        "agents": db.list_agents(),
+        "commands": db.list_agent_commands(limit=15),
+    }
+
+
+class AgentPollReq(BaseModel):
+    agent_id: str
+    name: str
+    kind: str = "antigravity_native"
+    hostname: str = ""
+    capabilities: list[str] = ["antigravity_code", "gdrive"]
+    state: str = "AVAILABLE"  # AVAILABLE | BUSY
+    current_job_id: str | None = None
+
+
+@app.post("/api/agents/poll")
+def api_agent_poll(req: AgentPollReq):
+    agent = db.upsert_agent_heartbeat(
+        agent_id=req.agent_id,
+        name=req.name,
+        kind=req.kind,
+        hostname=req.hostname,
+        capabilities=req.capabilities,
+        state=req.state,
+        current_job_id=req.current_job_id,
+    )
+    # Only assign new command when agent reports AVAILABLE
+    cmd = db.poll_command_for_agent(req.agent_id) if req.state == "AVAILABLE" else None
+    return {"ok": True, "agent": agent, "command": cmd}
+
+
+class AgentScheduleReq(BaseModel):
+    schedule_enabled: bool
+    schedule_time: str = "06:00"
+
+
+@app.post("/api/agents/{agent_id}/schedule")
+def api_agent_schedule(agent_id: str, req: AgentScheduleReq):
+    ag = db.update_agent_schedule(agent_id, req.schedule_enabled, req.schedule_time)
+    if not ag:
+        raise HTTPException(404, "Agent not found")
+    return {"ok": True, "agent": ag}
+
+
+@app.post("/api/agents/{agent_id}/trigger")
+def api_agent_trigger(agent_id: str):
+    ag = db.get_agent(agent_id)
+    if not ag:
+        raise HTTPException(404, "Agent not found")
+    cmd = db.enqueue_agent_command(
+        target_agent_id=agent_id,
+        command="run_batch",
+        trigger_source="manual_button",
+    )
+    return {"ok": True, "command": cmd, "agent": ag}
+
+
+class AgentCmdCompleteReq(BaseModel):
+    status: str = "DONE"
+    conversation_id: str | None = None
+    result_msg: str | None = None
+
+
+@app.post("/api/agents/commands/{cmd_id}/complete")
+def api_agent_command_complete(cmd_id: str, req: AgentCmdCompleteReq):
+    db.complete_agent_command(cmd_id, req.status, req.conversation_id, req.result_msg)
+    return {"ok": True}
+
+
+@app.delete("/api/agents/{agent_id}")
+def api_delete_agent(agent_id: str):
+    db.delete_agent(agent_id)
+    return {"ok": True}
 
 
 # --- Pluggable Video Sources (Muse AI / Google Flow / Custom API) ---

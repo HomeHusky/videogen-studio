@@ -51,10 +51,13 @@
           <select id="batch-select" class="batch-select" onchange="selectBatch(this.value)" aria-label="Chọn batch"></select>
           <button type="button" class="btn btn-sm" onclick="openNewBatchModal()">+ Batch mới</button>
         </div>
-        <button type="button" class="btn btn-primary" onclick="runSelectedBatch()">
-          <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
-          Chạy batch
-        </button>
+        <div class="batch-strip">
+          <select id="run-agent-select" class="batch-select" style="min-width:170px;" aria-label="Chọn Agent chạy"></select>
+          <button type="button" class="btn btn-primary" onclick="runSelectedBatch()">
+            <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+            Chạy ngay
+          </button>
+        </div>
       </div>
 
       <!-- Flat Composer Band -->
@@ -146,6 +149,21 @@
           <p class="section-sub">Quản lý engine 0 API key, luật xuất video, Google Drive và lịch đăng.</p>
         </div>
         <button class="btn btn-primary" onclick="saveSettings()">Lưu thay đổi</button>
+      </div>
+
+      <div class="settings-section">
+        <div class="settings-info">
+          <h3>Agents đang kết nối &amp; Lịch chạy</h3>
+          <p>Xem trạng thái Available / Busy / Offline theo thời gian thực, đặt giờ tự chạy (giờ VN) hoặc bấm chạy ngay cho từng Agent.</p>
+        </div>
+        <div class="settings-fields" style="max-width:680px;">
+          <div id="agents-list"></div>
+          <div>
+            <label class="field-label">Kết nối thêm máy / Agent Antigravity mới (0 API key)</label>
+            <div class="code-snippet">uv run python -m app.agent_daemon --name "PC-Chinh-Antigravity"</div>
+            <button type="button" class="text-link" onclick="copyText('uv run python -m app.agent_daemon --name &quot;PC-Chinh-Antigravity&quot;')">Copy lệnh kết nối Agent</button>
+          </div>
+        </div>
       </div>
 
       <div class="settings-section">

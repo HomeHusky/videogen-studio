@@ -193,7 +193,7 @@ def _refresh_batch_status(batch_id: str) -> None:
         db.update_batch_status(batch_id, "READY_FOR_REVIEW", finished_at=db.utc_now())
 
 
-def run_batch_async(batch_id: str) -> dict[str, Any]:
+def run_batch_async(batch_id: str, agent_id: str = "any") -> dict[str, Any]:
     jobs = db.list_jobs(batch_id=batch_id)
     target_jobs = [
         j for j in jobs
@@ -207,7 +207,6 @@ def run_batch_async(batch_id: str) -> dict[str, Any]:
     mode = (settings.get("ai_auth_mode") or "antigravity_native").lower()
     db.update_batch_status(batch_id, "RUNNING", started_at=db.utc_now())
 
-    # Route Muse AI / external webhook video sources directly to async executor
     external_api_jobs = []
     code_jobs = []
     for j in target_jobs:
@@ -226,7 +225,29 @@ def run_batch_async(batch_id: str) -> dict[str, Any]:
     if mode != "api_key":
         for j in code_jobs:
             db.update_job(j["id"], status="QUEUED", error_message=None)
-            _log(j["id"], "DISPATCH", "Dispatching job to Antigravity Native Worker (0 API key)...")
+
+        # Prefer connected remote Agent Daemons (works from Render Cloud & multi-PC!)
+        agents = db.list_agents()
+        online_agents = [a for a in agents if a["live_status"] in ("AVAILABLE", "BUSY")]
+        if online_agents or (agent_id and agent_id != "any"):
+            cmd = db.enqueue_agent_command(
+                target_agent_id=agent_id or "any",
+                command="run_batch",
+                batch_id=batch_id,
+                trigger_source="manual_button",
+            )
+            target_label = next((a["name"] for a in agents if a["id"] == agent_id), "bất kỳ Agent nào rảnh")
+            for j in code_jobs:
+                _log(j["id"], "DISPATCH", f"Đã gửi lệnh chạy ngay ({cmd['id']}) tới {target_label}.")
+            return {
+                "started_jobs": len(target_jobs),
+                "mode": "agent_command",
+                "command_id": cmd["id"],
+                "target_agent": target_label,
+                "online_agents": len(online_agents),
+            }
+
+        # Fallback: direct local Antigravity ConversationService if running locally inside Antigravity
         disp = dispatch_to_antigravity(
             batch_id=batch_id,
             model=settings.get("antigravity_model") or "pro",
@@ -240,12 +261,22 @@ def run_batch_async(batch_id: str) -> dict[str, Any]:
                 "mode": "antigravity_native",
                 "conversation_id": cid,
             }
+
+        # Still enqueue PENDING command so the next Agent to connect picks it up!
+        cmd = db.enqueue_agent_command(
+            target_agent_id=agent_id or "any",
+            command="run_batch",
+            batch_id=batch_id,
+            trigger_source="manual_button",
+        )
+        msg = "Đã xếp lệnh chờ Agent online (chạy `uv run python -m app.agent_daemon` trên PC để tự nhận lệnh)."
         for j in code_jobs:
-            _log(j["id"], "QUEUE", disp.get("error", "Waiting for Antigravity worker"))
+            _log(j["id"], "QUEUE", msg)
         return {
             "started_jobs": len(target_jobs),
-            "mode": "antigravity_manual",
-            "message": disp.get("error"),
+            "mode": "agent_command_queued",
+            "command_id": cmd["id"],
+            "message": msg,
         }
 
     for j in code_jobs:
@@ -253,15 +284,36 @@ def run_batch_async(batch_id: str) -> dict[str, Any]:
     return {"started_jobs": len(target_jobs), "mode": "api_key"}
 
 
-def run_job_async(job_id: str, note: str | None = None) -> dict[str, Any]:
+def run_job_async(job_id: str, note: str | None = None, agent_id: str = "any") -> dict[str, Any]:
     if note is not None:
         db.update_job(job_id, user_note=note)
     db.update_job(job_id, status="QUEUED", error_message=None)
+    job = db.get_job(job_id)
+    if job:
+        src = db.get_video_source(job.get("source_provider") or "")
+        if src and src.get("kind") in ("muse_api", "custom_webhook"):
+            _executor.submit(process_external_api_source_job, job_id)
+            return {"ok": True, "mode": "external_api"}
+
     settings = db.get_settings()
     mode = (settings.get("ai_auth_mode") or "antigravity_native").lower()
 
     if mode != "api_key":
-        _log(job_id, "DISPATCH", "Dispatching single job to Antigravity Native Worker (0 API key)...")
+        agents = db.list_agents()
+        online_agents = [a for a in agents if a["live_status"] in ("AVAILABLE", "BUSY")]
+        if online_agents or (agent_id and agent_id != "any"):
+            cmd = db.enqueue_agent_command(
+                target_agent_id=agent_id or "any",
+                command="run_job",
+                batch_id=job["batch_id"] if job else None,
+                job_id=job_id,
+                note=note,
+                trigger_source="manual_button",
+            )
+            target_label = next((a["name"] for a in agents if a["id"] == agent_id), "Agent đang rảnh")
+            _log(job_id, "DISPATCH", f"Đã gửi lệnh chạy ngay ({cmd['id']}) tới {target_label}.")
+            return {"ok": True, "mode": "agent_command", "command_id": cmd["id"], "target_agent": target_label}
+
         disp = dispatch_to_antigravity(
             job_id=job_id,
             note=note,
@@ -271,8 +323,18 @@ def run_job_async(job_id: str, note: str | None = None) -> dict[str, Any]:
             cid = disp.get("conversation_id", "")
             _log(job_id, "ANTIGRAVITY", f"Worker spawned (conversation {cid}).")
             return {"ok": True, "mode": "antigravity_native", "conversation_id": cid}
-        _log(job_id, "QUEUE", disp.get("error", "Waiting for Antigravity worker"))
-        return {"ok": True, "mode": "antigravity_manual", "message": disp.get("error")}
+
+        cmd = db.enqueue_agent_command(
+            target_agent_id=agent_id or "any",
+            command="run_job",
+            batch_id=job["batch_id"] if job else None,
+            job_id=job_id,
+            note=note,
+            trigger_source="manual_button",
+        )
+        msg = "Đã xếp lệnh chờ Agent online."
+        _log(job_id, "QUEUE", msg)
+        return {"ok": True, "mode": "agent_command_queued", "command_id": cmd["id"], "message": msg}
 
     _executor.submit(process_single_job, job_id, note)
     return {"ok": True, "mode": "api_key"}
@@ -560,11 +622,44 @@ def _scheduled_publish_poll() -> None:
             _executor.submit(execute_publish_task, t["id"])
 
 
+def _check_per_agent_schedules() -> None:
+    """Check per-agent daily schedules (Vietnam UTC+7) and dispatch only if QUEUED jobs exist."""
+    vn_now = datetime.now(timezone(timedelta(hours=7)))
+    today_str = vn_now.strftime("%Y-%m-%d")
+    cur_hhmm = vn_now.strftime("%H:%M")
+
+    agents = db.list_agents()
+    due_agents = [
+        a for a in agents
+        if a.get("schedule_enabled")
+        and (a.get("schedule_time") or "") == cur_hhmm
+        and a.get("last_scheduled_date") != today_str
+    ]
+    if not due_agents:
+        return
+
+    # Only trigger if there are actually queued/unfinished jobs (never re-run PENDING_APPROVAL!)
+    queued = [
+        j for j in db.list_jobs()
+        if j.get("source_mode", "auto_code") == "auto_code"
+        and j["status"] in ("QUEUED", "FAILED", "QA_FAILED", "REPAIRING")
+    ]
+    for ag in due_agents:
+        db.mark_agent_scheduled_today(ag["id"], today_str)
+        if queued:
+            db.enqueue_agent_command(
+                target_agent_id=ag["id"],
+                command="run_batch",
+                trigger_source="schedule",
+            )
+
+
 def start_scheduler() -> None:
     if _scheduler.running:
         return
     _scheduler.add_job(_scheduled_publish_poll, "interval", seconds=60, id="publish_poller", replace_existing=True)
     _scheduler.add_job(_scan_raw_imports_folder, "interval", seconds=15, id="raw_import_watcher", replace_existing=True)
+    _scheduler.add_job(_check_per_agent_schedules, "interval", seconds=30, id="agent_schedule_checker", replace_existing=True)
     sync_schedule_from_settings()
     _scheduler.start()
 

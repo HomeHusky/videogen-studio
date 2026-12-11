@@ -218,6 +218,40 @@ def init_db() -> None:
             created_at TEXT NOT NULL
         )
         """,
+        """
+        CREATE TABLE IF NOT EXISTS agents (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'antigravity_native',
+            hostname TEXT NOT NULL DEFAULT '',
+            capabilities_json TEXT NOT NULL DEFAULT '[]',
+            state TEXT NOT NULL DEFAULT 'AVAILABLE',
+            current_job_id TEXT,
+            last_seen_at TEXT NOT NULL,
+            schedule_enabled INTEGER NOT NULL DEFAULT 0,
+            schedule_time TEXT NOT NULL DEFAULT '06:00',
+            last_scheduled_date TEXT,
+            created_at TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS agent_commands (
+            id TEXT PRIMARY KEY,
+            target_agent_id TEXT NOT NULL DEFAULT 'any',
+            claimed_agent_id TEXT,
+            command TEXT NOT NULL DEFAULT 'run_batch',
+            batch_id TEXT,
+            job_id TEXT,
+            note TEXT,
+            trigger_source TEXT NOT NULL DEFAULT 'manual_button',
+            status TEXT NOT NULL DEFAULT 'PENDING',
+            conversation_id TEXT,
+            result_msg TEXT,
+            created_at TEXT NOT NULL,
+            started_at TEXT,
+            finished_at TEXT
+        )
+        """,
     ]
 
     with get_conn() as conn:
@@ -775,3 +809,180 @@ def update_publish_task(task_id: str, **kwargs: Any) -> None:
     vals = list(kwargs.values()) + [task_id]
     with get_conn() as conn:
         conn.execute(f"UPDATE publish_tasks SET {', '.join(cols)} WHERE id = ?", vals)
+
+
+# --- Connected Agents Registry & Command Queue (Manual Run + Per-Agent Schedule) ---
+
+def upsert_agent_heartbeat(
+    agent_id: str,
+    name: str,
+    kind: str = "antigravity_native",
+    hostname: str = "",
+    capabilities: list[str] | None = None,
+    state: str = "AVAILABLE",
+    current_job_id: str | None = None,
+) -> dict[str, Any]:
+    now = utc_now()
+    caps_json = json.dumps(capabilities or ["antigravity_code", "gdrive"])
+    with get_conn() as conn:
+        existing = conn.fetchone("SELECT id FROM agents WHERE id = ?", (agent_id,))
+        if existing:
+            conn.execute(
+                """
+                UPDATE agents
+                SET name = ?, kind = ?, hostname = ?, capabilities_json = ?,
+                    state = ?, current_job_id = ?, last_seen_at = ?
+                WHERE id = ?
+                """,
+                (name, kind, hostname, caps_json, state, current_job_id, now, agent_id),
+            )
+        else:
+            conn.execute(
+                """
+                INSERT INTO agents(
+                    id, name, kind, hostname, capabilities_json, state,
+                    current_job_id, last_seen_at, schedule_enabled, schedule_time, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, '06:00', ?)
+                """,
+                (agent_id, name, kind, hostname, caps_json, state, current_job_id, now, now),
+            )
+        row = conn.fetchone("SELECT * FROM agents WHERE id = ?", (agent_id,))
+    return _hydrate_agent(row) if row else {}
+
+
+def _hydrate_agent(row: dict[str, Any]) -> dict[str, Any]:
+    d = dict(row)
+    d["capabilities"] = json.loads(d.pop("capabilities_json", "[]") or "[]")
+    d["schedule_enabled"] = bool(d.get("schedule_enabled"))
+    try:
+        last_dt = datetime.fromisoformat(d["last_seen_at"])
+        if last_dt.tzinfo is None:
+            last_dt = last_dt.replace(tzinfo=timezone.utc)
+        age_sec = max(0, int((datetime.now(timezone.utc) - last_dt).total_seconds()))
+    except Exception:
+        age_sec = 9999
+    d["seconds_since_seen"] = age_sec
+    if age_sec > 45:
+        d["live_status"] = "OFFLINE"
+    elif d.get("state") == "BUSY":
+        d["live_status"] = "BUSY"
+    else:
+        d["live_status"] = "AVAILABLE"
+    return d
+
+
+def list_agents() -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.fetchall("SELECT * FROM agents ORDER BY last_seen_at DESC")
+    return [_hydrate_agent(r) for r in rows]
+
+
+def get_agent(agent_id: str) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.fetchone("SELECT * FROM agents WHERE id = ?", (agent_id,))
+    return _hydrate_agent(row) if row else None
+
+
+def update_agent_schedule(
+    agent_id: str,
+    schedule_enabled: bool,
+    schedule_time: str,
+    last_scheduled_date: str | None = None,
+) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        if last_scheduled_date is not None:
+            conn.execute(
+                "UPDATE agents SET schedule_enabled = ?, schedule_time = ?, last_scheduled_date = ? WHERE id = ?",
+                (1 if schedule_enabled else 0, schedule_time.strip(), last_scheduled_date, agent_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE agents SET schedule_enabled = ?, schedule_time = ? WHERE id = ?",
+                (1 if schedule_enabled else 0, schedule_time.strip(), agent_id),
+            )
+        row = conn.fetchone("SELECT * FROM agents WHERE id = ?", (agent_id,))
+    return _hydrate_agent(row) if row else None
+
+
+def mark_agent_scheduled_today(agent_id: str, date_str: str) -> None:
+    with get_conn() as conn:
+        conn.execute("UPDATE agents SET last_scheduled_date = ? WHERE id = ?", (date_str, agent_id))
+
+
+def delete_agent(agent_id: str) -> None:
+    with get_conn() as conn:
+        conn.execute("DELETE FROM agents WHERE id = ?", (agent_id,))
+
+
+def enqueue_agent_command(
+    target_agent_id: str = "any",
+    command: str = "run_batch",
+    batch_id: str | None = None,
+    job_id: str | None = None,
+    note: str | None = None,
+    trigger_source: str = "manual_button",
+) -> dict[str, Any]:
+    cid = new_id("cmd")
+    now = utc_now()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO agent_commands(
+                id, target_agent_id, command, batch_id, job_id, note,
+                trigger_source, status, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)
+            """,
+            (cid, target_agent_id or "any", command, batch_id, job_id, note, trigger_source, now),
+        )
+        row = conn.fetchone("SELECT * FROM agent_commands WHERE id = ?", (cid,))
+    return row or {}
+
+
+def poll_command_for_agent(agent_id: str) -> dict[str, Any] | None:
+    """Atomically dequeue 1 PENDING command targeted at `agent_id` or `'any'`."""
+    now = utc_now()
+    with get_conn(immediate=True) as conn:
+        lock_sql = " FOR UPDATE SKIP LOCKED" if conn.is_pg else ""
+        row = conn.fetchone(
+            f"""
+            SELECT * FROM agent_commands
+            WHERE status = 'PENDING' AND (target_agent_id = ? OR target_agent_id = 'any')
+            ORDER BY CASE WHEN target_agent_id = ? THEN 0 ELSE 1 END, created_at ASC
+            LIMIT 1{lock_sql}
+            """,
+            (agent_id, agent_id),
+        )
+        if not row:
+            return None
+        conn.execute(
+            "UPDATE agent_commands SET status = 'RUNNING', claimed_agent_id = ?, started_at = ? WHERE id = ?",
+            (agent_id, now, row["id"]),
+        )
+        updated = conn.fetchone("SELECT * FROM agent_commands WHERE id = ?", (row["id"],))
+    return updated
+
+
+def complete_agent_command(
+    cmd_id: str,
+    status: str = "DONE",
+    conversation_id: str | None = None,
+    result_msg: str | None = None,
+) -> None:
+    now = utc_now()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            UPDATE agent_commands
+            SET status = ?, conversation_id = COALESCE(?, conversation_id),
+                result_msg = COALESCE(?, result_msg), finished_at = ?
+            WHERE id = ?
+            """,
+            (status, conversation_id, result_msg, now, cmd_id),
+        )
+
+
+def list_agent_commands(limit: int = 20) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        return conn.fetchall(
+            "SELECT * FROM agent_commands ORDER BY created_at DESC LIMIT ?", (limit,)
+        )
