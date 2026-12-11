@@ -90,6 +90,17 @@ function switchView(view) {
   window.scrollTo({ top: 0, behavior: "instant" });
 }
 
+function toggleComposer(forceOpen) {
+  const band = document.getElementById("composer-band");
+  const btn = document.getElementById("composer-toggle-btn");
+  const lbl = document.getElementById("composer-toggle-lbl");
+  if (!band || !btn) return;
+  const open = typeof forceOpen === "boolean" ? forceOpen : !band.classList.contains("mobile-open");
+  band.classList.toggle("mobile-open", open);
+  btn.classList.toggle("open", open);
+  if (lbl) lbl.textContent = open ? "Thu gọn" : "Mở";
+}
+
 // Composer mode
 function setMode(mode) {
   document.getElementById("job-source-mode").value = mode;
@@ -176,6 +187,12 @@ function renderCounts() {
   mb.textContent = pending;
   mb.style.display = pending > 0 ? "inline-block" : "none";
 
+  const revPill = document.getElementById("review-count-pill");
+  if (revPill) {
+    revPill.textContent = `${pending} video`;
+    revPill.className = pending > 0 ? "pill brand" : "pill";
+  }
+
   const bridge = state.settings.antigravity_bridge || {};
   const ep = document.getElementById("engine-pill");
   const ept = document.getElementById("engine-pill-txt");
@@ -185,21 +202,21 @@ function renderCounts() {
 
   if (availAgents > 0) {
     ep.className = "pill ok";
-    ept.textContent = `${availAgents} Agent sẵn sàng`;
+    ept.textContent = `${availAgents} sẵn sàng`;
   } else if (busyAgents > 0) {
     ep.className = "pill brand";
-    ept.textContent = `${busyAgents} Agent đang chạy`;
+    ept.textContent = `${busyAgents} đang chạy`;
   } else if (bridge.connected) {
     ep.className = "pill ok";
-    ept.textContent = "Antigravity OK";
+    ept.textContent = "Local OK";
   } else {
     ep.className = "pill warn";
-    ept.textContent = "0 Agent online";
+    ept.textContent = "0 Agent";
   }
   if (sAgy) {
     const online = availAgents + busyAgents;
     sAgy.className = (online > 0 || bridge.connected) ? "pill ok" : "pill warn";
-    sAgy.innerHTML = `<span class="dot"></span>${online > 0 ? `${online} Agent đang kết nối` : (bridge.connected ? "Local Antigravity OK" : "Chưa có Agent online")}`;
+    sAgy.innerHTML = `<span class="dot"></span>${online > 0 ? `${online} online` : (bridge.connected ? "Local OK" : "Offline")}`;
   }
 
   const spBox = document.getElementById("schedule-prompt-box");
@@ -213,7 +230,7 @@ function renderCounts() {
   const dbPill = document.getElementById("set-db-pill");
   if (dbPill) {
     dbPill.className = dbInfo.persistent ? "pill ok" : "pill warn";
-    dbPill.innerHTML = `<span class="dot"></span>${dbInfo.persistent ? "PostgreSQL (Bền vững)" : "SQLite (Local / Ephemeral)"}`;
+    dbPill.innerHTML = `<span class="dot"></span>${dbInfo.persistent ? "PostgreSQL" : "SQLite"}`;
   }
   const wPill = document.getElementById("set-workers-pill");
   const activeW = state.settings.active_workers || [];
@@ -249,29 +266,29 @@ function renderAgents() {
 
   listEl.innerHTML = state.agents.map(a => {
     const cls = a.live_status === "AVAILABLE" ? "ok" : (a.live_status === "BUSY" ? "brand" : "");
-    const label = a.live_status === "AVAILABLE" ? "Available" : (a.live_status === "BUSY" ? "Đang chạy" : "Offline");
-    const seen = a.seconds_since_seen < 60 ? `${a.seconds_since_seen}s trước` : `${Math.round(a.seconds_since_seen / 60)}p trước`;
+    const label = a.live_status === "AVAILABLE" ? "Sẵn sàng" : (a.live_status === "BUSY" ? "Đang chạy" : "Offline");
+    const seen = a.seconds_since_seen < 60 ? `${a.seconds_since_seen}s` : `${Math.round(a.seconds_since_seen / 60)}p`;
     return `
-      <div style="padding:12px 0;border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:10px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-          <div>
-            <div style="font-weight:700;font-size:14px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <span>${esc(a.name)}</span>
+      <div class="agent-card">
+        <div class="agent-top">
+          <div style="min-width:0;">
+            <div style="font-weight:700;font-size:14px;display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(a.name)}</span>
               <span class="pill ${cls}"><span class="dot"></span>${label}</span>
             </div>
-            <div class="mono" style="font-size:11.5px;color:var(--quiet);margin-top:2px;">
-              ${esc(a.hostname || a.id)} · cập nhật ${seen}
+            <div class="mono" style="font-size:11px;color:var(--quiet);margin-top:2px;">
+              ${esc(a.hostname || a.id)} · ${seen} trước
             </div>
           </div>
-          <div style="display:flex;gap:8px;align-items:center;">
-            <button type="button" class="btn btn-primary btn-sm" onclick="triggerAgentNow('${esc(a.id)}')">Chạy ngay</button>
+          <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;">
+            <button type="button" class="btn btn-primary btn-sm" onclick="triggerAgentNow('${esc(a.id)}')">Chạy</button>
             ${a.live_status === "OFFLINE" ? `<button type="button" class="btn btn-danger-ghost btn-sm" onclick="deleteAgent('${esc(a.id)}')">Xóa</button>` : ""}
           </div>
         </div>
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:var(--bg-band);padding:8px 10px;border-radius:9px;">
-          <span style="font-size:12.5px;font-weight:600;color:var(--muted);">Hẹn giờ tự chạy hàng ngày (giờ VN)</span>
+        <div class="agent-sched">
+          <span style="font-size:12.5px;font-weight:600;color:var(--muted);">Hẹn giờ VN</span>
           <div style="display:flex;align-items:center;gap:10px;">
-            <input id="ag-time-${esc(a.id)}" type="time" value="${esc(a.schedule_time || "06:00")}" style="width:115px;min-height:34px;padding:4px 8px;" onchange="saveAgentSchedule('${esc(a.id)}')" />
+            <input id="ag-time-${esc(a.id)}" type="time" value="${esc(a.schedule_time || "06:00")}" style="width:128px;min-height:34px;padding:4px 8px;font-size:12.5px;" onchange="saveAgentSchedule('${esc(a.id)}')" />
             <label class="switch">
               <input id="ag-en-${esc(a.id)}" type="checkbox" ${a.schedule_enabled ? "checked" : ""} onchange="saveAgentSchedule('${esc(a.id)}')" />
               <span class="slider"></span>
@@ -430,20 +447,20 @@ function renderJobsList() {
         <div class="list-row-main">
           <div class="row-thumb">${thumb}</div>
           <div style="min-width:0;flex:1;">
-            <div class="row-title">
-              <span>${esc(j.title)}</span>
+            <div class="row-head-line">
+              <span class="row-title-text">${esc(j.title)}</span>
               ${pillHtml(j.status)}
-              ${j.qa_score != null ? `<span class="mono" style="font-size:12.5px;color:var(--ok);font-weight:600;">${j.qa_score}/100</span>` : ""}
             </div>
             <p class="row-brief">${esc(j.brief)}</p>
             <div class="row-meta">
-              <span class="mono">${j.num_parts ? `${j.num_parts} part · ${j.total_duration}s` : `Max ${j.max_part_sec}s/part`}</span>
-              ${j.winner ? `<span>· Thắng: <strong>${esc(j.winner)}</strong></span>` : ""}
-              ${j.logs && j.logs.length ? `<button type="button" class="log-toggle" onclick="toggleLog('${j.id}')">${logOpen ? "Ẩn nhật ký" : "Nhật ký"}</button>` : ""}
+              <span class="mono">${j.num_parts ? `${j.num_parts}p · ${j.total_duration}s` : `Max ${j.max_part_sec}s`}</span>
+              ${j.qa_score != null ? `<span class="mono" style="color:var(--ok);font-weight:700;">· ${j.qa_score}/100</span>` : ""}
+              ${j.winner ? `<span>· <strong>${esc(j.winner)}</strong></span>` : ""}
+              ${j.logs && j.logs.length ? `<button type="button" class="log-toggle" onclick="toggleLog('${j.id}')">${logOpen ? "Ẩn log" : "Log"}</button>` : ""}
             </div>
 
             ${isRunning && lastLog ? `<div class="mini-progress">${esc(lastLog.msg)}</div>` : ""}
-            ${j.error_message ? `<div style="margin-top:6px;font-size:12.5px;color:var(--danger);">${esc(j.error_message)}</div>` : ""}
+            ${j.error_message ? `<div class="row-err">${esc(j.error_message)}</div>` : ""}
 
             ${j.logs && j.logs.length ? `
               <div class="log-drawer ${logOpen ? "open" : ""}">
@@ -451,20 +468,23 @@ function renderJobsList() {
               </div>` : ""}
 
             ${isDropin && j.status === "AWAITING_VIDEO" ? `
-              <div class="dropin-strip">
-                <div class="dropin-links">
-                  <button type="button" class="text-link" onclick="copyText(${JSON.stringify(j.external_prompt || "")})">Copy prompt tiếng Anh</button>
-                  <span style="color:var(--line-strong);">·</span>
-                  <a class="text-link" href="https://labs.google/fx/tools/flow" target="_blank">Google Flow ↗</a>
-                  <span style="color:var(--line-strong);">·</span>
-                  <a class="text-link" href="https://muse.ai" target="_blank">Muse AI ↗</a>
+              <details class="mini-acc" style="margin-top:8px;border-top:none;padding-top:0;">
+                <summary style="min-height:28px;font-size:12.5px;"><span>Nạp file .mp4 từ Flow / Muse</span><span class="chev">▾</span></summary>
+                <div class="dropin-strip" style="margin-top:6px;">
+                  <div class="dropin-links">
+                    <button type="button" class="text-link" onclick="copyText(${JSON.stringify(j.external_prompt || "")})">Copy prompt EN</button>
+                    <span style="color:var(--line-strong);">·</span>
+                    <a class="text-link" href="https://labs.google/fx/tools/flow" target="_blank">Flow ↗</a>
+                    <span style="color:var(--line-strong);">·</span>
+                    <a class="text-link" href="https://muse.ai" target="_blank">Muse ↗</a>
+                  </div>
+                  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                    <input id="win-${j.id}" type="text" placeholder="Bên thắng (EN)" style="flex:1;min-width:120px;" />
+                    <input id="raw-${j.id}" type="file" accept="video/mp4,video/quicktime,video/webm" style="flex:1.4;min-width:160px;padding:7px;" />
+                    <button type="button" class="btn btn-ink btn-sm" onclick="uploadRawVideo('${j.id}')">Xử lý .mp4</button>
+                  </div>
                 </div>
-                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-                  <input id="win-${j.id}" type="text" placeholder="Bên thắng (EN, tùy chọn)" style="flex:1;min-width:150px;" />
-                  <input id="raw-${j.id}" type="file" accept="video/mp4,video/quicktime,video/webm" style="flex:1.4;min-width:180px;padding:7px;" />
-                  <button type="button" class="btn btn-ink btn-sm" onclick="uploadRawVideo('${j.id}')">Xử lý .mp4</button>
-                </div>
-              </div>` : ""}
+              </details>` : ""}
           </div>
         </div>
         ${actionHtml ? `<div class="row-actions">${actionHtml}</div>` : ""}
@@ -526,7 +546,7 @@ function renderReviewList() {
             <div class="part-bar">
               ${parts.map((p, i) => `
                 <button type="button" class="part-btn ${i === idx ? "active" : ""}" onclick="switchPart('${j.id}', ${i})">
-                  Part ${p.part_index}/${p.total_parts} · ${p.duration}s
+                  P${p.part_index}/${p.total_parts} · ${Math.round(Number(p.duration || 0))}s
                 </button>`).join("")}
             </div>` : ""}
         </div>
@@ -542,13 +562,13 @@ function renderReviewList() {
             </div>
             <div class="score-badge">
               <span class="score-big">${j.qa_score ?? "—"}</span>
-              <span class="score-label">QA / 100</span>
+              <span class="score-label">/100</span>
             </div>
           </div>
 
           <div class="rule-line">
-            <span class="pill ${rules.no_vietnamese !== false ? "ok" : "danger"}">${rules.no_vietnamese !== false ? "✓" : "✗"} 0% Tiếng Việt</span>
-            <span class="pill ${rules.has_winner !== false ? "ok" : "danger"}">${rules.has_winner !== false ? "✓" : "✗"} Có bên thắng</span>
+            <span class="pill ${rules.no_vietnamese !== false ? "ok" : "danger"}">${rules.no_vietnamese !== false ? "✓" : "✗"} 0% VI</span>
+            <span class="pill ${rules.has_winner !== false ? "ok" : "danger"}">${rules.has_winner !== false ? "✓" : "✗"} Có thắng</span>
             <span class="pill ${rules.split_cta_ok !== false ? "ok" : "danger"}">${rules.split_cta_ok !== false ? "✓" : "✗"} ${parts.length > 1 ? "Bio CTA" : "1 Part"}</span>
           </div>
 
@@ -625,23 +645,21 @@ function renderScheduleList() {
 
   wrap.innerHTML = rows.map(t => `
     <div class="list-row">
-      <div style="min-width:0;flex:1;">
-        <div class="row-title">
-          <span>${esc(t.job_title)}</span>
-          <span class="pill">Part ${t.part_index}/${t.total_parts}</span>
-          <span class="pill">${esc(t.platform.replace("_", " "))}${t.account_name ? ` · ${esc(t.account_name)}` : ""}</span>
+      <div style="min-width:0;flex:1;width:100%;">
+        <div class="row-head-line">
+          <span class="row-title-text">${esc(t.job_title)}</span>
           ${pillHtml(t.status)}
         </div>
         <p class="row-brief">${esc(t.title)}</p>
         <div class="row-meta">
-          <span class="mono">${new Date(t.scheduled_at).toLocaleString("vi-VN")}</span>
-          ${t.remote_url ? `<a class="text-link" href="${esc(t.remote_url)}" target="_blank">Xem bài đăng ↗</a>` : ""}
-          ${t.error_message ? `<span style="color:var(--danger);">${esc(t.error_message)}</span>` : ""}
+          <span class="mono">P${t.part_index}/${t.total_parts}</span>
+          <span>· ${esc(t.platform.replace("_", " "))}${t.account_name ? ` (${esc(t.account_name)})` : ""}</span>
+          <span class="mono">· ${new Date(t.scheduled_at).toLocaleString("vi-VN", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" })}</span>
+          ${t.remote_url ? `<a class="text-link" href="${esc(t.remote_url)}" target="_blank">Xem ↗</a>` : ""}
         </div>
+        ${t.error_message ? `<div class="row-err">${esc(t.error_message)}</div>` : ""}
       </div>
-      <div class="row-actions">
-        ${t.status !== "PUBLISHED" ? `<button class="btn btn-sm" onclick="publishNow('${t.id}')">Đăng ngay</button>` : ""}
-      </div>
+      ${t.status !== "PUBLISHED" ? `<div class="row-actions"><button class="btn btn-sm" onclick="publishNow('${t.id}')">Đăng ngay</button></div>` : ""}
     </div>
   `).join("");
 }
@@ -702,6 +720,7 @@ async function submitJob(ev) {
     document.getElementById("job-max-part").value = state.settings.max_part_seconds || 45;
     state.stagedFiles = [];
     renderThumbs();
+    toggleComposer(false);
     toast("Đã thêm vào batch");
     await refreshAll();
   } catch (e) { toast(e.message); }
@@ -948,5 +967,9 @@ async function saveSettings() {
 }
 
 initTheme();
+const initHash = (window.location.hash || "").replace("#", "");
+if (["ideas", "review", "schedule", "settings"].includes(initHash)) {
+  switchView(initHash);
+}
 refreshAll();
 setInterval(refreshAll, 3500);
