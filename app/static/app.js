@@ -1189,7 +1189,7 @@ function openCloudWizard() {
 function refreshCloudWizardPrompt() {
   const raw = (document.getElementById("cw-name")?.value || "Cloud-Acc-1").trim() || "Cloud-Acc-1";
   const slug = raw.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "cloud-acc-1";
-  const cmd = `/automation every 15 minutes Asia/Ho_Chi_Minh, run Mode A (One-Shot Cloud Poll) in .agents/skills/run-video-batch/SKILL.md: call \`uv run python -m app.remote_worker cloud-check --worker-id ${slug} --name "${raw}"\`, stop immediately if should_run is false, otherwise process queued jobs and call \`uv run python -m app.remote_worker cloud-done <command_id> --worker-id ${slug}\``;
+  const cmd = `Run Mode A (One-Shot Cloud Poll) in .agents/skills/run-video-batch/SKILL.md: call \`uv run python -m app.remote_worker cloud-check --worker-id ${slug} --name "${raw}"\`, stop immediately if should_run is false, otherwise process queued jobs and call \`uv run python -m app.remote_worker cloud-done <command_id> --worker-id ${slug}\``;
   const el = document.getElementById("cw-cmd");
   if (el) el.textContent = cmd;
 }
