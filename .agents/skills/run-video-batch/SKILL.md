@@ -13,6 +13,15 @@ Use this skill whenever asked to process queued game video batches in this repos
 - **Local Mode** (only when no `REMOTE_APP_URL` is configured):
   Use `uv run python -m app.worker_cli` (`list-queued`, `set-status`, `render-job`, `record-qa`, `record-gdrive`).
 
+## Visual Craft Standard (MANDATORY — No Cheap Flat 2D!)
+- **Match the reference image's exact dimensionality, lighting, and material craft** (`read_file` on every downloaded `ref_*.png/jpg` first!). Never fall back to flat MS-Paint 2D circles or flat top-down grids when the reference image is 3D, metallic, wooden, glowing, or cinematic.
+- **Use `app.video_sdk.gfx3d` for 3D tabletop / Xiangqi / board / perspective games**:
+  - `PerspectiveBoard`: true 3D perspective camera homography (`project_grid`, `project_uv(u, v, z)` with 3D Z-elevation for jumping arcs & debris).
+  - `bake_xiangqi_3d_board` / `render_walnut_wood_texture`: procedural PBR dark walnut wood grain, recessed engraved brass-gold lines, palace X, corner crosshairs, and beveled 3D wooden slab edge.
+  - `bake_3d_piece_sprite(radius_px, kind, theme, foreshorten)`: 4x supersampled 3D glossy cylindrical pieces (`soldier`, `cannon`, `chariot`, `horse`, `general`; themes `obsidian`, `crimson`, `gold`, `emerald`) with cast drop shadows, specular top shading, and crisp embossed icons.
+  - `BloomComposer` + `ShatterFX3D`: optical additive multi-pass bloom (`ImageChops.add`) for volumetric 3D laser arcs, muzzle bursts, tumbling 3D shattered ceramic shards, and golden spark streaks.
+- **Strict Visual QA Gate**: If `qa_sheet.jpg` looks like flat/cheap 2D shapes compared to the reference image, you MUST score `visual_craft < 15`, set `passed: false`, and rebuild `sim.py` using 3D perspective, PBR shading, shadows, and additive bloom before pushing.
+
 ## Hard Video Rules (Non-Negotiable)
 1. **0% Vietnamese in video**: Every HUD label, title, team name, and winner name inside `sim.py` MUST be natural English.
 2. **Decisive winner required**: Every simulation MUST end cleanly with a non-empty `status.winner` (include Sudden Death escalation so matches never draw/hang).
