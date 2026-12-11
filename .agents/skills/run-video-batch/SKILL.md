@@ -31,10 +31,11 @@ Use this skill whenever asked to process queued game video batches in this repos
   - **Automatic Rejection**: If `visual_craft < 18` OR `ref_fidelity < 18` OR `matches_reference == false`, you MUST treat the render as **FAILED**, rebuild `scene.html`/`sim.py` to truly match the reference art direction, and re-render before pushing! (`remote_worker push` enforces this gate in code.)
 
 ## Hard Video Rules (Non-Negotiable)
-1. **0% Vietnamese in video**: Every HUD label, title, team name, and winner name inside `sim.py` MUST be natural English.
+1. **0% Vietnamese in video**: Every HUD label, title, team name, and winner name inside `sim.py` or `scene.html` MUST be natural English.
 2. **Decisive winner required**: Every simulation MUST end cleanly with a non-empty `status.winner` (include Sudden Death escalation so matches never draw/hang).
-3. **Auto-split & EN bio CTA**: Never draw `"Part 2 in bio"` or full-screen `"WINS!"` cards inside `sim.py` — `harness.py` automatically splits long matches at peak `status.tension` and burns English bio CTAs on parts `1..N-1` and Winner card on part `N`.
-4. **9:16 Safe-Zone (`1080x1920`)**: Keep HUD and core action inside `SAFE_TOP (220)` .. `SAFE_BOTTOM (1560)`, `SAFE_LEFT (60)` .. `SAFE_RIGHT (940)`.
+3. **Minimum duration >= 30 seconds (HARD GATE)**: Every rendered video MUST be **at least 30.0 seconds** long (target **32–45s** for 1-part clips, or **>= 30s per part** when split). The harness automatically rejects `< 30s` renders with `Rule violation (MIN_DURATION)` — slow down early tempo, add HP/waves, or pace comebacks so the battle genuinely lasts `>= 30s`!
+4. **Auto-split & EN bio CTA**: Never draw `"Part 2 in bio"` or full-screen `"WINS!"` cards inside `sim.py`/`scene.html` — the harness automatically splits long matches at peak `status.tension` and burns English bio CTAs on parts `1..N-1` and Winner card on part `N`.
+5. **9:16 Safe-Zone (`1080x1920`)**: Keep HUD and core action inside `SAFE_TOP (220)` .. `SAFE_BOTTOM (1560)`, `SAFE_LEFT (60)` .. `SAFE_RIGHT (940)`.
 
 ## Remote Render Cloud Procedure (Recommended for Cloud `/automation` & Multi-Account)
 

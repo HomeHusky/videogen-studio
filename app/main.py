@@ -422,6 +422,7 @@ def api_worker_queued(batch_id: str | None = None, job_id: str | None = None):
         "count": len(out),
         "settings": {
             "min_qa_score": settings.get("min_qa_score", 80),
+            "min_part_seconds": settings.get("min_part_seconds", 30),
             "max_repair_rounds": settings.get("max_repair_rounds", 2),
             "cta_pool": settings.get("cta_pool"),
             "gdrive_enabled": settings.get("gdrive_enabled", True),
@@ -586,6 +587,7 @@ def api_worker_claim(req: WorkerClaimReq):
         "claimed": True,
         "settings": {
             "min_qa_score": settings.get("min_qa_score", 80),
+            "min_part_seconds": settings.get("min_part_seconds", 30),
             "max_repair_rounds": settings.get("max_repair_rounds", 2),
             "cta_pool": settings.get("cta_pool"),
             "gdrive_enabled": settings.get("gdrive_enabled", True),

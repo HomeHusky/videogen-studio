@@ -190,6 +190,7 @@ def cmd_render(args: argparse.Namespace) -> None:
     elif scene_html.exists() and (not sim_path.exists() or scene_html.stat().st_mtime >= sim_path.stat().st_mtime):
         use_web = True
 
+    min_sec = int(settings.get("min_part_seconds", 30))
     if use_web:
         if not scene_html.exists():
             raise SystemExit(f"Missing scene.html at {scene_html}")
@@ -197,7 +198,7 @@ def cmd_render(args: argparse.Namespace) -> None:
             scene_html_path=scene_html,
             output_dir=work_dir,
             max_part_sec=int(meta.get("max_part_sec", 45)),
-            min_part_sec=14,
+            min_part_sec=min_sec,
             max_total_sec=135,
             width=1080,
             height=1920,
@@ -212,7 +213,7 @@ def cmd_render(args: argparse.Namespace) -> None:
             sim_path=sim_path,
             output_dir=work_dir,
             max_part_sec=int(meta.get("max_part_sec", 45)),
-            min_part_sec=14,
+            min_part_sec=min_sec,
             max_total_sec=135,
             width=1080,
             height=1920,
@@ -322,8 +323,17 @@ def cmd_push(args: argparse.Namespace) -> None:
     qa_score = int(qa_report.get("total_score", 85))
     scores = qa_report.get("scores") or {}
     rules = qa_report.get("rules") or {}
-    # Hard Reference Fidelity Gate: block cheap/flat 2D drift from ever entering PENDING_APPROVAL!
+    meta_path = work_dir / "job_meta.json"
+    min_req = 30
+    if meta_path.exists():
+        try:
+            min_req = int((json.loads(meta_path.read_text(encoding="utf-8-sig")).get("settings") or {}).get("min_part_seconds", 30))
+        except Exception:
+            min_req = 30
+    # Hard Reference Fidelity + Minimum Duration Gate!
     ref_ok = True
+    if float(rr.get("total_duration", 0.0)) < float(min_req) - 0.5:
+        ref_ok = False
     if rules.get("matches_reference") is False:
         ref_ok = False
     if "ref_fidelity" in scores and int(scores["ref_fidelity"]) < 18:

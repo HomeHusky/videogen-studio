@@ -105,7 +105,7 @@ def cmd_render_job(args: argparse.Namespace) -> None:
         sim_path=sim_path,
         output_dir=job_dir,
         max_part_sec=int(j["max_part_sec"]),
-        min_part_sec=int(settings.get("min_part_seconds", 18)),
+        min_part_sec=int(settings.get("min_part_seconds", 30)),
         max_total_sec=int(settings.get("max_total_seconds", 135)),
         width=int(settings.get("video_width", 1080)),
         height=int(settings.get("video_height", 1920)),

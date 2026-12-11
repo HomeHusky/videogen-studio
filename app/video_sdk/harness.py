@@ -66,7 +66,9 @@ def _find_winning_seed(
     """
     dt = 1.0 / fps
     max_steps = int(max_total_sec * fps)
-    best_fallback: tuple[int, str, float, list[tuple[float, float]]] | None = None
+    # Final winner overlay adds ~2.6s to MP4, so require sim duration >= min_sec - 2.6
+    required_sim_sec = max(1.0, float(min_sec) - 2.6)
+    best_short: tuple[int, str, float] | None = None
 
     for seed in preferred_seeds:
         sim = sim_cls(width=width, height=height, fps=fps)
@@ -94,13 +96,18 @@ def _find_winning_seed(
 
         if winner:
             dur = sim.time
-            if dur >= min_sec:
+            if dur >= required_sim_sec:
                 return seed, winner, dur, tensions
-            if best_fallback is None or dur > best_fallback[2]:
-                best_fallback = (seed, winner, dur, tensions)
+            if best_short is None or dur > best_short[2]:
+                best_short = (seed, winner, dur)
 
-    if best_fallback is not None:
-        return best_fallback
+    if best_short is not None:
+        est_total = round(best_short[2] + 2.6, 1)
+        raise RuntimeError(
+            f"Rule violation (MIN_DURATION): Longest winning match was {best_short[2]:.1f}s "
+            f"(~{est_total}s with winner card), below required minimum {min_sec:.0f}s. "
+            "Slow down pacing, increase HP/waves, or tune escalation so the match lasts >= 30s!"
+        )
 
     raise RuntimeError(
         f"No seed produced a decisive winner within {max_total_sec}s across {len(preferred_seeds)} trials. "
@@ -264,7 +271,7 @@ def run_simulation_harness(
     sim_path: Path,
     output_dir: Path,
     max_part_sec: int = 45,
-    min_part_sec: int = 18,
+    min_part_sec: int = 30,
     max_total_sec: int = 135,
     width: int = 1080,
     height: int = 1920,

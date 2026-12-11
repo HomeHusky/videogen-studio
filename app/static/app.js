@@ -1012,6 +1012,8 @@ async function testNotify(channel) {
 function populateSettings() {
   const s = state.settings;
   document.getElementById("set-agy-model").value = s.antigravity_model || "pro";
+  const minP = document.getElementById("set-min-part");
+  if (minP) minP.value = s.min_part_seconds || 30;
   document.getElementById("set-max-part").value = s.max_part_seconds || 45;
   document.getElementById("set-min-qa").value = s.min_qa_score || 80;
   document.getElementById("set-part-interval").value = s.part_publish_interval_hours || 4;
@@ -1039,6 +1041,7 @@ async function saveSettings() {
   const patch = {
     ai_auth_mode: "antigravity_native",
     antigravity_model: document.getElementById("set-agy-model").value,
+    min_part_seconds: Number(document.getElementById("set-min-part")?.value || 30),
     max_part_seconds: Number(document.getElementById("set-max-part").value),
     min_qa_score: Number(document.getElementById("set-min-qa").value),
     part_publish_interval_hours: Number(document.getElementById("set-part-interval").value),

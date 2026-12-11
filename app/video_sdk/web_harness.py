@@ -202,13 +202,14 @@ async def _cdp_run_web_scene(
 
             # Phase 1: Ultra-fast headless winning-seed search inside V8 JS (no GPU rendering!)
             log("Running fast JS winning-seed search...")
+            req_sim_sec = max(1.0, float(min_part_sec) - 2.6)
             search_js = f"""
             (() => {{
               const seeds = [101, 202, 303, 404, 505, 707, 909, 1337];
               const dt = 1.0 / {fps};
-              const minFrames = Math.floor({min_part_sec} * {fps});
+              const minFrames = Math.floor({req_sim_sec:.3f} * {fps});
               const maxFrames = Math.floor({max_total_sec} * {fps});
-              let fallback = null;
+              let bestShort = null;
               for (const seed of seeds) {{
                 if (window.VG) window.VG.resetAudio();
                 window.VG_SIM.reset(seed);
@@ -229,18 +230,25 @@ async def _cdp_run_web_scene(
                     if (f >= minFrames) {{
                       return {{ ok: true, seed, winner, dur, tensions }};
                     }}
-                    if (!fallback || dur > fallback.dur) {{
-                      fallback = {{ ok: true, seed, winner, dur, tensions }};
+                    if (!bestShort || dur > bestShort.dur) {{
+                      bestShort = {{ ok: false, too_short: true, seed, winner, dur }};
                     }}
                     break;
                   }}
                 }}
               }}
-              return fallback || {{ ok: false }};
+              return bestShort || {{ ok: false }};
             }})()
             """
             found = await eval_js(search_js)
             if not found or not found.get("ok"):
+                if found and found.get("too_short"):
+                    est = round(float(found.get("dur", 0.0)) + 2.6, 1)
+                    raise RuntimeError(
+                        f"Rule violation (MIN_DURATION): Longest winning match was {found.get('dur', 0):.1f}s "
+                        f"(~{est}s with winner card), below required minimum {min_part_sec}s. "
+                        "Slow pacing / increase HP / add waves so match lasts >= 30s!"
+                    )
                 raise RuntimeError(
                     "Rule violation (NO_WINNER): scene.html failed to produce a decisive winner across 8 seeds."
                 )
@@ -424,7 +432,7 @@ def run_web_simulation_harness(
     scene_html_path: Path,
     output_dir: Path,
     max_part_sec: int = 45,
-    min_part_sec: int = 18,
+    min_part_sec: int = 30,
     max_total_sec: int = 135,
     width: int = 1080,
     height: int = 1920,

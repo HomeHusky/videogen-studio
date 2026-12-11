@@ -227,7 +227,7 @@ def pick_split_timestamps(
     tensions: list[tuple[float, float]],
     total_duration: float,
     max_part_sec: float,
-    min_part_sec: float = 18.0,
+    min_part_sec: float = 30.0,
 ) -> list[tuple[float, float]]:
     """
     Decide whether to keep as 1 video or split into multiple parts.

@@ -277,17 +277,23 @@
           <span class="chev">▾</span>
         </summary>
         <div class="acc-body">
-          <div class="field-row-3 compact-3">
+          <div class="field-row-2">
+            <div>
+              <label class="field-label" for="set-min-part">Min giây / video</label>
+              <input id="set-min-part" type="number" min="15" max="90" value="30" />
+            </div>
             <div>
               <label class="field-label" for="set-max-part">Max/Part (s)</label>
-              <input id="set-max-part" type="number" min="15" max="90" value="45" />
+              <input id="set-max-part" type="number" min="30" max="120" value="45" />
             </div>
+          </div>
+          <div class="field-row-2">
             <div>
               <label class="field-label" for="set-min-qa">QA tối thiểu</label>
               <input id="set-min-qa" type="number" min="50" max="100" value="80" />
             </div>
             <div>
-              <label class="field-label" for="set-part-interval">Cách nhau (h)</label>
+              <label class="field-label" for="set-part-interval">Giãn cách Part (h)</label>
               <input id="set-part-interval" type="number" min="1" max="72" value="4" />
             </div>
           </div>
