@@ -976,6 +976,7 @@ function renderReviewList() {
                    <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:4px;">
                      ${part && part.gdrive_web_link ? `<a class="btn btn-primary btn-sm" href="${esc(part.gdrive_web_link)}" target="_blank">Xem tạm trên Drive ↗</a>` : ""}
                      ${j.qa_sheet_url ? `<button type="button" class="btn btn-sm" onclick="openSheet('${esc(j.qa_sheet_url)}')">Frame QA</button>` : ""}
+                     ${!part?.gdrive_web_link ? `<button type="button" class="btn btn-primary btn-sm" onclick="requeueJob('${esc(j.id)}', this)">${ICO.requeue}<span>Render lại</span></button>` : ""}
                    </div>
                  </div>`}
             <button type="button" class="sz-fab ${sz ? "on" : ""}" onclick="toggleSafeZone('${j.id}')">${sz ? "Ẩn 9:16" : "Safe-Zone"}</button>

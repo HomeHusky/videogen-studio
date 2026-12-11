@@ -823,6 +823,7 @@ def replace_video_parts(job_id: str, parts: list[dict[str, Any]]) -> list[dict[s
     now = utc_now()
     out: list[dict[str, Any]] = []
     with get_conn() as conn:
+        conn.execute("DELETE FROM media_blobs WHERE job_id = ? AND kind = 'video_preview'", (job_id,))
         conn.execute("DELETE FROM video_parts WHERE job_id = ?", (job_id,))
         for p in parts:
             pid = new_id("part")
@@ -1286,6 +1287,28 @@ def save_media_blob(
 def get_media_blob(blob_id: str) -> dict[str, Any] | None:
     with get_conn() as conn:
         return conn.fetchone("SELECT * FROM media_blobs WHERE id = ?", (blob_id,))
+
+
+def upsert_video_preview_blob(job_id: str, part_index: int, data_b64: str) -> str:
+    """Persist lightweight mobile preview MP4 in PostgreSQL so Render Free disk wipes NEVER lose videos."""
+    bid = f"vblob_{job_id}_p{int(part_index)}"
+    now = utc_now()
+    fname = f"part_{int(part_index)}.mp4"
+    with get_conn() as conn:
+        conn.execute("DELETE FROM media_blobs WHERE id = ?", (bid,))
+        conn.execute(
+            """
+            INSERT INTO media_blobs(id, job_id, kind, filename, mime_type, data_b64, created_at)
+            VALUES (?, ?, 'video_preview', ?, 'video/mp4', ?, ?)
+            """,
+            (bid, job_id, fname, data_b64, now),
+        )
+    return f"db://{bid}.mp4"
+
+
+def prune_job_video_blobs(job_id: str) -> None:
+    with get_conn() as conn:
+        conn.execute("DELETE FROM media_blobs WHERE job_id = ? AND kind = 'video_preview'", (job_id,))
 
 
 # --- Persistent Cross-Version Feedback & claude-mem Style Memory ---

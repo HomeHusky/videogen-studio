@@ -249,8 +249,8 @@ def _make_mobile_preview(src_mp4: Path, out_mp4: Path) -> Path:
         "ffmpeg", "-y", "-loglevel", "error",
         "-i", str(src_mp4),
         "-vf", "scale=540:960:force_original_aspect_ratio=decrease",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "96k",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-maxrate", "750k", "-bufsize", "1500k", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "80k",
         "-movflags", "+faststart",
         str(out_mp4),
     ]

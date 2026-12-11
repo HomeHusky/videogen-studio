@@ -170,12 +170,20 @@ def _get_sync_progress(job_id: str, part_index: int, has_local: bool) -> tuple[i
     return 0, "Đang chờ PC đồng bộ preview...", False
 
 
+def _is_part_playable(fp: str | None) -> bool:
+    if not fp:
+        return False
+    if fp.startswith("db://"):
+        return True
+    return Path(fp).exists()
+
+
 def _decorate_job(j: dict[str, Any]) -> dict[str, Any]:
     j["image_urls"] = [_to_media_url(p) for p in j.get("image_paths", []) if _to_media_url(p)]
     j["qa_sheet_url"] = _to_media_url(j.get("qa_sheet_path"))
     for p in j.get("parts", []):
         fp = p.get("file_path")
-        has_local = bool(fp and Path(fp).exists())
+        has_local = _is_part_playable(fp)
         p["video_url"] = f"/api/parts/{p['id']}/stream" if has_local else None
         fid = p.get("gdrive_file_id")
         p["drive_embed_url"] = f"https://drive.google.com/file/d/{fid}/preview" if fid else None
@@ -190,9 +198,26 @@ def _decorate_job(j: dict[str, Any]) -> dict[str, Any]:
 def api_stream_part(part_id: str):
     with db.get_conn() as conn:
         row = conn.execute("SELECT file_path FROM video_parts WHERE id = ?", (part_id,)).fetchone()
-    if not row or not row["file_path"] or not Path(row["file_path"]).exists():
+    if not row or not row["file_path"]:
         raise HTTPException(404, "Preview video not found")
-    return FileResponse(row["file_path"], media_type="video/mp4")
+    fp = str(row["file_path"])
+    if fp.startswith("db://"):
+        blob_key = fp[5:]
+        blob_id = blob_key.split(".", 1)[0]
+        cache_dir = STAGING_DIR / "_vcache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        cache_path = cache_dir / f"{blob_id}.mp4"
+        if not cache_path.exists() or cache_path.stat().st_size < 1024:
+            blob = db.get_media_blob(blob_id)
+            if not blob or not blob.get("data_b64"):
+                raise HTTPException(404, "Preview video blob missing")
+            tmp_cache = cache_dir / f"{blob_id}.mp4.tmp"
+            tmp_cache.write_bytes(base64.b64decode(blob["data_b64"]))
+            tmp_cache.replace(cache_path)
+        return FileResponse(cache_path, media_type="video/mp4")
+    if not Path(fp).exists():
+        raise HTTPException(404, "Preview video not found")
+    return FileResponse(fp, media_type="video/mp4")
 
 
 @app.get("/api/health")
@@ -580,7 +605,7 @@ def api_list_publish_tasks(status: str | None = None):
     tasks = db.list_publish_tasks(status=status)
     for t in tasks:
         fp = t.get("file_path") or ""
-        t["video_url"] = f"/api/parts/{t['part_id']}/stream" if (fp and Path(fp).exists()) else None
+        t["video_url"] = f"/api/parts/{t['part_id']}/stream" if _is_part_playable(fp) else None
         raw_imgs = t.pop("job_image_paths_json", "[]") or "[]"
         qa_path = t.pop("job_qa_sheet_path", None)
         thumb_url = None
@@ -804,10 +829,25 @@ async def api_worker_upload_part_video(
                 _set_sync_progress(job_id, part_index, 65, "Đang tải preview...")
 
     tmp_dest.replace(dest)
+
+    stored_ref = str(dest)
+    raw_bytes = dest.read_bytes()
+    # Persist lightweight preview MP4 (<= 15 MB) into PostgreSQL media_blobs so Render disk wipes NEVER lose it!
+    if 1024 <= len(raw_bytes) <= 15 * 1024 * 1024:
+        _set_sync_progress(job_id, part_index, 96, "Đang lưu vĩnh viễn vào DB...")
+        stored_ref = db.upsert_video_preview_blob(
+            job_id, part_index, base64.b64encode(raw_bytes).decode("ascii")
+        )
+        # Pre-warm lazy stream cache immediately for instant first playback
+        cache_dir = STAGING_DIR / "_vcache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        blob_id = stored_ref[5:].split(".", 1)[0]
+        (cache_dir / f"{blob_id}.mp4").write_bytes(raw_bytes)
+
     with db.get_conn() as conn:
         conn.execute(
             "UPDATE video_parts SET file_path = ? WHERE job_id = ? AND part_index = ?",
-            (str(dest), job_id, part_index),
+            (stored_ref, job_id, part_index),
         )
         row = conn.execute(
             "SELECT id FROM video_parts WHERE job_id = ? AND part_index = ?",
@@ -815,7 +855,7 @@ async def api_worker_upload_part_video(
         ).fetchone()
     pid = row["id"] if row else ""
     _set_sync_progress(job_id, part_index, 100, "Sẵn sàng")
-    return {"ok": True, "part_id": pid, "video_url": f"/api/parts/{pid}/stream" if pid else None}
+    return {"ok": True, "part_id": pid, "persistent": stored_ref.startswith("db://"), "video_url": f"/api/parts/{pid}/stream" if pid else None}
 
 
 @app.post("/api/worker/jobs/{job_id}/complete")

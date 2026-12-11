@@ -607,6 +607,7 @@ def approve_job_and_schedule(
 
 
 def reject_job(job_id: str) -> None:
+    db.prune_job_video_blobs(job_id)
     db.update_job(job_id, status="REJECTED")
     _log(job_id, "REJECTED", "Rejected by user during final review.")
 
