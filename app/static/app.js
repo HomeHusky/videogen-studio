@@ -23,6 +23,9 @@ let state = {
   editingJobId: null,
   editKeepPaths: [],
   editNewFiles: [],
+  renameBatchId: null,
+  pendingConfirmFn: null,
+  globalLoadingCount: 0,
   stagedFiles: [],
   regenJobId: null,
   settingsLoaded: false,
@@ -30,23 +33,60 @@ let state = {
   inFlight: new Set(),
 };
 
-// Anti-Spam Button Lock + Inline Spinner (Perceived Latency + Deduplication)
+// Crisp Inline Lucide-Style Icon Set
+const ICO = {
+  check: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"/></svg>`,
+  edit: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>`,
+  trash: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>`,
+  play: `<svg viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>`,
+  requeue: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>`,
+  log: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>`,
+  ext: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>`,
+  x: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`,
+  msg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`,
+  chev: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"/></svg>`,
+  clock: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>`,
+  send: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>`,
+};
+
+function startGlobalLoading() {
+  state.globalLoadingCount++;
+  document.getElementById("global-loading-bar")?.classList.add("active");
+}
+function endGlobalLoading() {
+  state.globalLoadingCount = Math.max(0, state.globalLoadingCount - 1);
+  if (state.globalLoadingCount === 0) {
+    document.getElementById("global-loading-bar")?.classList.remove("active");
+  }
+}
+
+// Anti-Spam Button Lock + Visible Inline Spinner + Global Top Progress Bar
 async function withActionLock(key, btnEl, loadingLabel, fn) {
   if (state.inFlight.has(key)) return;
   state.inFlight.add(key);
+  startGlobalLoading();
+  const startedAt = Date.now();
   let origHtml = "";
   let origDisabled = false;
+  const isIconOnly = !!(btnEl && btnEl.classList.contains("icon-chip"));
   if (btnEl) {
     origHtml = btnEl.innerHTML;
     origDisabled = btnEl.disabled;
     btnEl.disabled = true;
     btnEl.classList.add("is-loading");
-    btnEl.innerHTML = `<span class="btn-spinner"></span><span>${esc(loadingLabel)}</span>`;
+    btnEl.innerHTML = isIconOnly
+      ? `<span class="btn-spinner"></span>`
+      : `<span class="btn-spinner"></span><span>${esc(loadingLabel)}</span>`;
   }
   try {
     return await fn();
   } finally {
+    const elapsed = Date.now() - startedAt;
+    if (btnEl && elapsed < 220) {
+      await new Promise(r => setTimeout(r, 220 - elapsed));
+    }
     state.inFlight.delete(key);
+    endGlobalLoading();
     if (btnEl && btnEl.isConnected) {
       btnEl.classList.remove("is-loading");
       btnEl.innerHTML = origHtml;
@@ -107,14 +147,21 @@ function toast(msg) {
 }
 
 async function api(url, opts = {}) {
-  const res = await fetch(url, opts);
-  if (res.status === 401) {
-    window.location.href = "/login";
-    throw new Error("Cần đăng nhập");
+  const method = (opts.method || "GET").toUpperCase();
+  const track = method !== "GET";
+  if (track) startGlobalLoading();
+  try {
+    const res = await fetch(url, opts);
+    if (res.status === 401) {
+      window.location.href = "/login";
+      throw new Error("Cần đăng nhập");
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
+    return data;
+  } finally {
+    if (track) endGlobalLoading();
   }
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
-  return data;
 }
 
 function pillHtml(status) {
@@ -472,8 +519,9 @@ function renderAgents() {
     const pcAgents = state.agents.filter(a => a.kind !== "antigravity_cloud");
     const onlineCnt = pcAgents.filter(a => a.live_status !== "OFFLINE").length;
     const defaultVal = prev && prev !== "cloud" ? prev : "any";
+    const bridgeOk = !!state.settings.antigravity_bridge?.connected;
     const opts = [
-      `<option value="any" ${defaultVal === "any" ? "selected" : ""}>${onlineCnt > 0 ? `PC tự chọn (${onlineCnt} online)` : "PC đang tắt (0 online)"}</option>`
+      `<option value="any" ${defaultVal === "any" ? "selected" : ""}>${onlineCnt > 0 ? `PC tự chọn (${onlineCnt} online)` : (bridgeOk ? "PC Local (sẵn sàng)" : "PC đang tắt (0 online)")}</option>`
     ];
     for (const a of pcAgents) {
       const icon = a.live_status === "AVAILABLE" ? "●" : (a.live_status === "BUSY" ? "◐" : "○");
@@ -687,17 +735,17 @@ function renderSingleJobRow(j) {
 
   const selAgent = document.getElementById("run-agent-select")?.value || "any";
   const localOk = isLocalAgentAvailable(selAgent);
-  let actionHtml = "";
+  let primaryBtn = "";
   if (j.status === "PENDING_APPROVAL") {
-    actionHtml = `<button class="btn btn-primary btn-sm" onclick="switchView('review')">Duyệt →</button>`;
+    primaryBtn = `<button type="button" class="btn-chip primary" onclick="switchView('review')">${ICO.check}<span>Duyệt</span></button>`;
   } else if (j.status === "QUEUED") {
-    actionHtml = localOk
-      ? `<button class="btn btn-sm" onclick="rerunJob('${j.id}', this)">Chạy PC</button>`
-      : `<span class="pill">Chờ giờ chẵn</span>`;
+    primaryBtn = localOk
+      ? `<button type="button" class="btn-chip primary" onclick="rerunJob('${j.id}', this)">${ICO.play}<span>Chạy PC</span></button>`
+      : `<span class="pill">${ICO.clock}<span>Chờ giờ chẵn</span></span>`;
   } else if (j.status === "FAILED" || j.status === "QA_FAILED" || j.status === "REJECTED") {
-    actionHtml = `<button class="btn btn-sm" onclick="requeueJob('${j.id}', this)">Đưa hàng chờ</button>`;
+    primaryBtn = `<button type="button" class="btn-chip primary" onclick="requeueJob('${j.id}', this)">${ICO.requeue}<span>Hàng chờ</span></button>`;
   } else if (j.status === "APPROVED" && j.gdrive_folder_url) {
-    actionHtml = `<a class="btn btn-sm" href="${esc(j.gdrive_folder_url)}" target="_blank">Drive ↗</a>`;
+    primaryBtn = `<a class="btn-chip" href="${esc(j.gdrive_folder_url)}" target="_blank">${ICO.ext}<span>Drive</span></a>`;
   }
 
   return `
@@ -714,11 +762,6 @@ function renderSingleJobRow(j) {
             <span class="mono">${j.num_parts ? `${j.num_parts}p · ${j.total_duration}s` : `Max ${j.max_part_sec}s`}</span>
             ${j.qa_score != null ? `<span class="mono" style="color:var(--ok);font-weight:700;">· ${j.qa_score}/100</span>` : ""}
             ${j.winner ? `<span>· <strong>${esc(j.winner)}</strong></span>` : ""}
-            ${j.logs && j.logs.length ? `<button type="button" class="log-toggle" onclick="toggleLog('${j.id}')">${logOpen ? "Ẩn log" : "Log"}</button>` : ""}
-            <span class="row-crud-links">
-              <button type="button" class="text-link" onclick="openEditJob('${j.id}')">Sửa</button>
-              <button type="button" class="text-link" style="color:var(--danger);" onclick="deleteJob('${j.id}', this)">Xóa</button>
-            </span>
           </div>
 
           ${isRunning && lastLog ? `<div class="mini-progress">${esc(lastLog.msg)}</div>` : ""}
@@ -739,11 +782,9 @@ function renderSingleJobRow(j) {
               <summary style="min-height:28px;font-size:12.5px;"><span>Nạp file .mp4 từ Flow / Muse</span><span class="chev">▾</span></summary>
               <div class="dropin-strip" style="margin-top:6px;">
                 <div class="dropin-links">
-                  <button type="button" class="text-link" onclick="copyText(${JSON.stringify(j.external_prompt || "")})">Copy prompt EN</button>
-                  <span style="color:var(--line-strong);">·</span>
-                  <a class="text-link" href="https://labs.google/fx/tools/flow" target="_blank">Flow ↗</a>
-                  <span style="color:var(--line-strong);">·</span>
-                  <a class="text-link" href="https://muse.ai" target="_blank">Muse ↗</a>
+                  <button type="button" class="btn-chip" onclick="copyText(${JSON.stringify(j.external_prompt || "")})">Copy prompt EN</button>
+                  <a class="btn-chip" href="https://labs.google/fx/tools/flow" target="_blank">${ICO.ext}<span>Flow</span></a>
+                  <a class="btn-chip" href="https://muse.ai" target="_blank">${ICO.ext}<span>Muse</span></a>
                 </div>
                 <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
                   <input id="win-${j.id}" type="text" placeholder="Bên thắng (EN)" style="flex:1;min-width:120px;" />
@@ -754,7 +795,12 @@ function renderSingleJobRow(j) {
             </details>` : ""}
         </div>
       </div>
-      ${actionHtml ? `<div class="row-actions">${actionHtml}</div>` : ""}
+      <div class="row-actions">
+        ${primaryBtn}
+        ${j.logs && j.logs.length ? `<button type="button" class="btn-chip" onclick="toggleLog('${j.id}')" title="Xem nhật ký xử lý">${ICO.log}<span>${logOpen ? "Ẩn" : "Log"}</span></button>` : ""}
+        <button type="button" class="btn-chip" onclick="openEditJob('${j.id}')" title="Sửa ý tưởng">${ICO.edit}<span>Sửa</span></button>
+        <button type="button" class="icon-chip danger" onclick="deleteJob('${j.id}', this)" title="Xóa ý tưởng" aria-label="Xóa ý tưởng">${ICO.trash}</button>
+      </div>
     </div>
   `;
 }
@@ -784,15 +830,16 @@ function renderJobsList() {
         <details class="batch-group" open>
           <summary>
             <div class="batch-group-title">
+              <span class="batch-chev">${ICO.chev}</span>
               <span>${esc(b.name)}</span>
               ${qCnt > 0 ? `<span class="pill brand">${qCnt} chờ</span>` : ""}
               ${pCnt > 0 ? `<span class="pill ok">${pCnt} duyệt</span>` : ""}
               <span class="muted-sm mono">${bJobs.length} video</span>
             </div>
             <div class="batch-group-actions" onclick="event.stopPropagation()">
-              ${localOk && qCnt > 0 ? `<button type="button" class="text-link" onclick="runBatchById('${b.id}', this)">Chạy PC</button>` : ""}
-              <button type="button" class="text-link" onclick="renameBatchPrompt('${b.id}', ${JSON.stringify(b.name)})">Đổi tên</button>
-              <button type="button" class="text-link" style="color:var(--danger);" onclick="deleteBatchConfirm('${b.id}', ${JSON.stringify(b.name)}, ${bJobs.length})">Xóa</button>
+              ${localOk && qCnt > 0 ? `<button type="button" class="btn-chip primary" onclick="runBatchById('${b.id}', this)" title="Chạy batch này trên PC ngay">${ICO.play}<span>Chạy</span></button>` : ""}
+              <button type="button" class="icon-chip" onclick="renameBatchPrompt('${b.id}', ${JSON.stringify(b.name)})" title="Đổi tên batch" aria-label="Đổi tên batch">${ICO.edit}</button>
+              <button type="button" class="icon-chip danger" onclick="deleteBatchConfirm('${b.id}', ${JSON.stringify(b.name)}, ${bJobs.length})" title="Xóa batch" aria-label="Xóa batch">${ICO.trash}</button>
             </div>
           </summary>
           <div class="batch-group-body">
@@ -939,10 +986,10 @@ function renderReviewList() {
             </div>` : ""}
 
           <div class="review-actions">
-            <button class="btn btn-primary review-actions-primary" onclick="approveJob('${j.id}', this)">Duyệt &amp; Lên lịch đăng</button>
+            <button type="button" class="btn btn-primary review-actions-primary" onclick="approveJob('${j.id}', this)">${ICO.check}<span>Duyệt &amp; Lên lịch đăng</span></button>
             <div class="review-actions-secondary">
-              <button class="btn" onclick="openRegen('${j.id}')">Chưa đồng ý</button>
-              <button class="btn btn-danger-ghost" style="border-color:var(--line-strong);" onclick="rejectJob('${j.id}', this)">Loại bỏ</button>
+              <button type="button" class="btn" onclick="openRegen('${j.id}')">${ICO.msg}<span>Chưa đồng ý</span></button>
+              <button type="button" class="btn btn-danger-ghost" style="border-color:var(--line-strong);" onclick="rejectJob('${j.id}', this)">${ICO.x}<span>Loại bỏ</span></button>
             </div>
           </div>
         </div>
@@ -1059,7 +1106,7 @@ function renderScheduleList() {
         </div>
         ${t.error_message ? `<div class="row-err">${esc(t.error_message)}</div>` : ""}
       </div>
-      ${t.status !== "PUBLISHED" ? `<div class="row-actions"><button class="btn btn-sm" onclick="publishNow('${t.id}', this)">Đăng ngay</button></div>` : ""}
+      ${t.status !== "PUBLISHED" ? `<div class="row-actions"><button type="button" class="btn-chip primary" onclick="publishNow('${t.id}', this)">${ICO.send}<span>Đăng ngay</span></button></div>` : ""}
     </div>
   `).join("");
 }
@@ -1074,19 +1121,41 @@ function openNewBatchModal() {
   setTimeout(() => document.getElementById("new-batch-name").focus(), 50);
 }
 
-async function confirmCreateBatch() {
+async function confirmCreateBatch(btnEl) {
   const name = document.getElementById("new-batch-name").value.trim() || `Batch ${new Date().toLocaleDateString("vi-VN")}`;
-  closeModal("batch-modal");
-  try {
-    const b = await api("/api/batches", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name }),
-    });
-    state.selectedBatchId = b.id;
-    toast(`Đã tạo "${b.name}"`);
-    await refreshAll();
-  } catch (e) { toast(e.message); }
+  const btn = btnEl || document.getElementById("btn-create-batch");
+  await withActionLock("create-batch", btn, "Đang tạo...", async () => {
+    try {
+      const b = await api("/api/batches", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+      closeModal("batch-modal");
+      toast(`Đã tạo "${b.name}"`);
+      await refreshAll();
+    } catch (e) { toast(e.message); }
+  });
+}
+
+function openConfirmModal(title, msg, okLabel, onConfirmFn) {
+  document.getElementById("confirm-modal-title").textContent = title;
+  document.getElementById("confirm-modal-msg").textContent = msg;
+  const lbl = document.getElementById("confirm-modal-ok-lbl");
+  if (lbl) lbl.textContent = okLabel || "Xác nhận";
+  state.pendingConfirmFn = onConfirmFn;
+  openModal("confirm-modal");
+}
+
+async function executeConfirmAction(btnEl) {
+  const fn = state.pendingConfirmFn;
+  if (!fn) return closeModal("confirm-modal");
+  await withActionLock("confirm-modal-ok", btnEl, "Đang xử lý...", async () => {
+    try {
+      await fn();
+      closeModal("confirm-modal");
+    } catch (e) { toast(e.message); }
+  });
 }
 
 function handleVideoFallback(videoEl, driveUrl, sheetUrl) {
@@ -1189,41 +1258,59 @@ async function requeueJob(jobId, btnEl) {
   });
 }
 
-async function deleteJob(jobId, btnEl) {
+async function deleteJob(jobId) {
   const job = state.jobs.find(j => j.id === jobId);
-  if (!confirm(`Xóa ý tưởng "${job?.title || jobId}" khỏi batch?`)) return;
-  await withActionLock(`del-job:${jobId}`, btnEl, "Đang xóa...", async () => {
-    try {
+  openConfirmModal(
+    "Xóa ý tưởng",
+    `Bạn có chắc muốn xóa "${job?.title || jobId}" khỏi batch? Hành động này không thể hoàn tác.`,
+    "Xóa ý tưởng",
+    async () => {
       await api(`/api/jobs/${jobId}`, { method: "DELETE" });
       toast("Đã xóa ý tưởng.");
+      await refreshAll();
+    }
+  );
+}
+
+function renameBatchPrompt(batchId, currentName) {
+  state.renameBatchId = batchId;
+  const inp = document.getElementById("rename-batch-input");
+  if (inp) inp.value = currentName || "";
+  openModal("rename-batch-modal");
+  setTimeout(() => inp?.focus(), 60);
+}
+
+async function confirmRenameBatch(btnEl) {
+  const bid = state.renameBatchId;
+  const next = (document.getElementById("rename-batch-input")?.value || "").trim();
+  if (!bid || !next) return toast("Tên batch không được để trống.");
+  await withActionLock(`rename-batch:${bid}`, btnEl, "Đang lưu...", async () => {
+    try {
+      await api(`/api/batches/${bid}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: next }),
+      });
+      closeModal("rename-batch-modal");
+      toast("Đã đổi tên batch.");
       await refreshAll();
     } catch (e) { toast(e.message); }
   });
 }
 
-async function renameBatchPrompt(batchId, currentName) {
-  const next = prompt("Đổi tên batch:", currentName || "");
-  if (!next || !next.trim() || next.trim() === currentName) return;
-  try {
-    await api(`/api/batches/${batchId}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: next.trim() }),
-    });
-    toast("Đã đổi tên batch.");
-    await refreshAll();
-  } catch (e) { toast(e.message); }
-}
-
-async function deleteBatchConfirm(batchId, batchName, jobCount) {
-  const warn = jobCount > 0 ? ` (sẽ xóa luôn ${jobCount} ý tưởng bên trong)` : "";
-  if (!confirm(`Xóa batch "${batchName}"${warn}?`)) return;
-  try {
-    await api(`/api/batches/${batchId}`, { method: "DELETE" });
-    if (state.selectedBatchId === batchId) state.selectedBatchId = "__ALL__";
-    toast("Đã xóa batch.");
-    await refreshAll();
-  } catch (e) { toast(e.message); }
+function deleteBatchConfirm(batchId, batchName, jobCount) {
+  const warn = jobCount > 0 ? ` Sẽ xóa luôn ${jobCount} ý tưởng bên trong.` : "";
+  openConfirmModal(
+    "Xóa batch",
+    `Xóa batch "${batchName}"?${warn}`,
+    "Xóa batch",
+    async () => {
+      await api(`/api/batches/${batchId}`, { method: "DELETE" });
+      if (state.selectedBatchId === batchId) state.selectedBatchId = "__ALL__";
+      toast("Đã xóa batch.");
+      await refreshAll();
+    }
+  );
 }
 
 function openEditJob(jobId) {
@@ -1353,49 +1440,24 @@ async function uploadRawVideo(jobId) {
 
 async function approveJob(jobId, btnEl) {
   await withActionLock(`approve:${jobId}`, btnEl, "Đang duyệt...", async () => {
-    // Optimistic UI: update status & counts immediately; rollback on failure
-    const job = state.jobs.find(j => j.id === jobId);
-    const prevStatus = job ? job.status : null;
-    if (job) {
-      job.status = "APPROVED";
-      renderCounts();
-      renderReviewList();
-    }
     try {
       const r = await api(`/api/jobs/${jobId}/approve`, { method: "POST" });
       toast(`Đã duyệt và lên ${r.scheduled_tasks} lịch đăng.`);
       await refreshAll();
     } catch (e) {
-      if (job && prevStatus) {
-        job.status = prevStatus;
-        renderCounts();
-        renderReviewList();
-      }
-      toast(`Duyệt thất bại — đã hoàn tác: ${e.message}`);
+      toast(`Duyệt thất bại: ${e.message}`);
     }
   });
 }
 
 async function rejectJob(jobId, btnEl) {
   await withActionLock(`reject:${jobId}`, btnEl, "Đang loại...", async () => {
-    const job = state.jobs.find(j => j.id === jobId);
-    const prevStatus = job ? job.status : null;
-    if (job) {
-      job.status = "REJECTED";
-      renderCounts();
-      renderReviewList();
-    }
     try {
       await api(`/api/jobs/${jobId}/reject`, { method: "POST" });
       toast("Đã loại video.");
       await refreshAll();
     } catch (e) {
-      if (job && prevStatus) {
-        job.status = prevStatus;
-        renderCounts();
-        renderReviewList();
-      }
-      toast(`Loại thất bại — đã hoàn tác: ${e.message}`);
+      toast(`Loại thất bại: ${e.message}`);
     }
   });
 }
@@ -1511,10 +1573,10 @@ function renderMemoryView() {
               <span class="pill mono">×${r.evidence_count || 1}</span>
             </div>
             <div class="mem-actions">
-              <button type="button" class="text-link" onclick="openMemoryRuleModal('${esc(r.id)}')">Sửa</button>
-              <button type="button" class="text-link" style="color:var(--danger);" onclick="deleteMemoryRule('${esc(r.id)}')">Xóa</button>
+              <button type="button" class="btn-chip" onclick="openMemoryRuleModal('${esc(r.id)}')">${ICO.edit}<span>Sửa</span></button>
+              <button type="button" class="icon-chip danger" onclick="deleteMemoryRule('${esc(r.id)}', this)" title="Xóa quy tắc" aria-label="Xóa quy tắc">${ICO.trash}</button>
               <label class="switch" title="Bật / Tắt quy tắc này cho Agent">
-                <input type="checkbox" ${r.active ? "checked" : ""} onchange="toggleMemoryRule('${esc(r.id)}', this.checked)" />
+                <input type="checkbox" ${r.active ? "checked" : ""} onchange="toggleMemoryRule('${esc(r.id)}', this)" />
                 <span class="slider"></span>
               </label>
             </div>
@@ -1524,7 +1586,7 @@ function renderMemoryView() {
           ${r.conflict_flag ? `
             <div class="mem-conflict">
               <span>⚠ Phát hiện mâu thuẫn với quy tắc khác — hãy kiểm tra, sửa hoặc tắt 1 bản.</span>
-              <button type="button" class="btn btn-sm" onclick="resolveMemoryConflict('${esc(r.id)}')">Đã ổn / Bỏ cảnh báo</button>
+              <button type="button" class="btn-chip" onclick="resolveMemoryConflict('${esc(r.id)}', this)">${ICO.check}<span>Đã ổn</span></button>
             </div>` : ""}
         </div>`;
     }).join("");
@@ -1545,7 +1607,7 @@ function renderMemoryView() {
             </div>
             <div style="font-size:13px;color:var(--ink);line-height:1.4;">${esc(f.feedback_text)}</div>
           </div>
-          <button type="button" class="text-link" style="color:var(--danger);flex-shrink:0;" onclick="deleteFeedbackEntry('${esc(f.id)}')">Xóa</button>
+          <button type="button" class="icon-chip danger" onclick="deleteFeedbackEntry('${esc(f.id)}', this)" title="Xóa feedback gốc" aria-label="Xóa feedback gốc">${ICO.trash}</button>
         </div>`).join("");
     }
   }
@@ -1612,59 +1674,76 @@ async function saveMemoryRule(btnEl) {
   });
 }
 
-async function toggleMemoryRule(ruleId, active) {
+async function toggleMemoryRule(ruleId, inputEl) {
+  const active = !!inputEl?.checked;
+  const sw = inputEl?.closest(".switch");
+  sw?.classList.add("is-busy");
   try {
     const r = await api(`/api/memory/rules/${ruleId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ active: !!active }),
+      body: JSON.stringify({ active }),
     });
     state.memoryRules = r.rules || [];
     state.memoryStats = r.stats || {};
+    toast(active ? "Đã bật quy tắc." : "Đã tắt quy tắc.");
     renderCounts();
     renderMemoryView();
-  } catch (e) { toast(e.message); await refreshAll(); }
+  } catch (e) {
+    if (inputEl) inputEl.checked = !active;
+    toast(e.message);
+  } finally {
+    sw?.classList.remove("is-busy");
+  }
 }
 
-async function resolveMemoryConflict(ruleId) {
-  try {
-    const r = await api(`/api/memory/rules/${ruleId}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ conflict_flag: false }),
-    });
-    state.memoryRules = r.rules || [];
-    state.memoryStats = r.stats || {};
-    toast("Đã đánh dấu xử lý xong mâu thuẫn.");
-    renderCounts();
-    renderMemoryView();
-  } catch (e) { toast(e.message); }
+async function resolveMemoryConflict(ruleId, btnEl) {
+  await withActionLock(`res-conf:${ruleId}`, btnEl, "Đang lưu...", async () => {
+    try {
+      const r = await api(`/api/memory/rules/${ruleId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ conflict_flag: false }),
+      });
+      state.memoryRules = r.rules || [];
+      state.memoryStats = r.stats || {};
+      toast("Đã đánh dấu xử lý xong mâu thuẫn.");
+      renderCounts();
+      renderMemoryView();
+    } catch (e) { toast(e.message); }
+  });
 }
 
-async function deleteMemoryRule(ruleId) {
-  try {
-    const r = await api(`/api/memory/rules/${ruleId}`, { method: "DELETE" });
-    state.memoryRules = r.rules || [];
-    state.memoryStats = r.stats || {};
-    toast("Đã xóa quy tắc.");
-    renderCounts();
-    renderMemoryView();
-  } catch (e) { toast(e.message); }
+async function deleteMemoryRule(ruleId, btnEl) {
+  await withActionLock(`del-mem:${ruleId}`, btnEl, "", async () => {
+    try {
+      const r = await api(`/api/memory/rules/${ruleId}`, { method: "DELETE" });
+      state.memoryRules = r.rules || [];
+      state.memoryStats = r.stats || {};
+      toast("Đã xóa quy tắc.");
+      renderCounts();
+      renderMemoryView();
+    } catch (e) { toast(e.message); }
+  });
 }
 
-async function deleteFeedbackEntry(fbId) {
-  try {
-    const r = await api(`/api/memory/feedbacks/${fbId}`, { method: "DELETE" });
-    state.memoryFeedbacks = r.feedbacks || [];
-    state.memoryStats = r.stats || {};
-    toast("Đã xóa feedback gốc.");
-    renderCounts();
-    renderMemoryView();
-  } catch (e) { toast(e.message); }
+async function deleteFeedbackEntry(fbId, btnEl) {
+  await withActionLock(`del-fb:${fbId}`, btnEl, "", async () => {
+    try {
+      const r = await api(`/api/memory/feedbacks/${fbId}`, { method: "DELETE" });
+      state.memoryFeedbacks = r.feedbacks || [];
+      state.memoryStats = r.stats || {};
+      toast("Đã xóa feedback gốc.");
+      renderCounts();
+      renderMemoryView();
+    } catch (e) { toast(e.message); }
+  });
 }
 
 async function quickToggleCloudAuto(el) {
   const on = !!el?.checked;
+  const sw = el?.closest(".switch");
+  sw?.classList.add("is-busy");
   try {
     await api("/api/settings", {
       method: "POST",
@@ -1672,10 +1751,13 @@ async function quickToggleCloudAuto(el) {
       body: JSON.stringify({ cloud_auto_pick_queued: on }),
     });
     state.settings.cloud_auto_pick_queued = on;
-    toast(on ? "Đã bật: Cloud tự render video đang chờ mỗi giờ." : "Đã tắt: Cloud chỉ chạy khi bấm nút Cloud.");
+    toast(on ? "Đã bật: Cloud tự render video đang chờ mỗi giờ." : "Đã tắt: Cloud chỉ chạy thủ công.");
+    updateHourlyCountdown();
   } catch (e) {
     if (el) el.checked = !on;
     toast(e.message);
+  } finally {
+    sw?.classList.remove("is-busy");
   }
 }
 

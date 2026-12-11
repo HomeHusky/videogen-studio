@@ -48,6 +48,7 @@
       <span class="btn-spinner"></span>
       <span>Mất kết nối tạm thời — đang tự kết nối lại...</span>
     </div>
+    <div id="global-loading-bar" class="global-progress" aria-hidden="true"></div>
   </header>
 
   <main>
@@ -131,7 +132,10 @@
                 <input id="job-images" type="file" accept="image/*" multiple style="display:none;" />
               </div>
 
-              <button type="submit" id="btn-submit-job" class="btn btn-ink composer-submit">Thêm vào hàng chờ</button>
+              <button type="submit" id="btn-submit-job" class="btn btn-ink composer-submit">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>
+                <span>Thêm vào hàng chờ</span>
+              </button>
             </div>
 
             <div id="image-previews" class="thumb-strip"></div>
@@ -157,14 +161,20 @@
 
     <!-- VIEW 2.5: FEEDBACK MEMORY (claude-mem style) -->
     <section id="view-memory" class="view">
-      <div class="section-bar compact-bar">
+      <div class="section-bar mem-header-bar">
         <div style="min-width:0;">
           <h1 class="section-title">Memory</h1>
           <p class="section-sub hide-mobile">Tổng hợp feedback xuyên các version thành bộ quy tắc Đúng / Sai cho mọi Agent.</p>
         </div>
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-          <button type="button" class="btn btn-sm" onclick="openMemoryRuleModal()">+ Thêm quy tắc</button>
-          <button type="button" id="btn-consolidate-memory" class="btn btn-primary btn-sm" onclick="consolidateMemory(this)">✦ Tổng hợp Feedback</button>
+        <div class="mem-header-actions">
+          <button type="button" class="btn btn-sm" onclick="openMemoryRuleModal()">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14M5 12h14"/></svg>
+            <span>Thêm</span>
+          </button>
+          <button type="button" id="btn-consolidate-memory" class="btn btn-primary btn-sm" onclick="consolidateMemory(this)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/></svg>
+            <span>Tổng hợp</span>
+          </button>
         </div>
       </div>
 
@@ -227,7 +237,10 @@
           <h1 class="section-title">Cài đặt</h1>
           <p class="section-sub hide-mobile">Agent kết nối, luật xuất video, kênh đăng &amp; thông báo.</p>
         </div>
-        <button id="btn-save-settings" class="btn btn-primary btn-sm" onclick="saveSettings(this)">Lưu</button>
+        <button id="btn-save-settings" class="btn btn-primary btn-sm" onclick="saveSettings(this)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"/></svg>
+          <span>Lưu</span>
+        </button>
       </div>
 
       <!-- Primary Settings Block: Agents, Schedule & System Health (Merged & Zero Redundancy) -->
@@ -246,7 +259,10 @@
         <div id="agents-list"></div>
 
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button type="button" class="btn btn-primary btn-sm" onclick="openCloudWizard()">+ Thêm tài khoản Google Pro (Cloud)</button>
+          <button type="button" class="btn btn-primary btn-sm" onclick="openCloudWizard()">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
+            <span>Thêm tài khoản Google Pro (Cloud)</span>
+          </button>
         </div>
 
         <div class="toggle-line" style="margin-top:4px;">
@@ -547,7 +563,40 @@
       <input id="new-batch-name" type="text" placeholder="VD: Batch tối 11/12" style="margin-top:8px;" />
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">
         <button class="btn btn-ghost" onclick="closeModal('batch-modal')">Hủy</button>
-        <button class="btn btn-primary" onclick="confirmCreateBatch()">Tạo batch</button>
+        <button id="btn-create-batch" class="btn btn-primary" onclick="confirmCreateBatch(this)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14M5 12h14"/></svg>
+          <span>Tạo batch</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: RENAME BATCH -->
+  <div id="rename-batch-modal" class="modal-bg" onclick="if(event.target===this) closeModal('rename-batch-modal')">
+    <div class="modal">
+      <h3 style="margin:0;">Đổi tên batch</h3>
+      <input id="rename-batch-input" type="text" placeholder="Nhập tên batch mới..." style="margin-top:10px;" />
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">
+        <button type="button" class="btn btn-ghost" onclick="closeModal('rename-batch-modal')">Hủy</button>
+        <button type="button" id="btn-confirm-rename-batch" class="btn btn-primary" onclick="confirmRenameBatch(this)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"/></svg>
+          <span>Lưu tên mới</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: CONFIRM DELETE / DESTRUCTIVE ACTION -->
+  <div id="confirm-modal" class="modal-bg" onclick="if(event.target===this) closeModal('confirm-modal')">
+    <div class="modal">
+      <h3 id="confirm-modal-title" style="margin:0 0 8px;">Xác nhận xóa</h3>
+      <p id="confirm-modal-msg" class="muted-sm" style="margin:0 0 16px;font-size:13.5px;color:var(--ink);line-height:1.45;"></p>
+      <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <button type="button" class="btn btn-ghost" onclick="closeModal('confirm-modal')">Hủy</button>
+        <button type="button" id="btn-confirm-ok" class="btn btn-danger" onclick="executeConfirmAction(this)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>
+          <span id="confirm-modal-ok-lbl">Xác nhận xóa</span>
+        </button>
       </div>
     </div>
   </div>
@@ -573,8 +622,14 @@
       <textarea id="regen-note" placeholder="Ghi rõ điểm nào đã tốt (giữ nguyên) và điểm nào sai / cần sửa ở version tiếp theo..."></textarea>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;flex-wrap:wrap;">
         <button type="button" class="btn btn-ghost" onclick="closeModal('regen-modal')">Hủy</button>
-        <button type="button" id="btn-regen-now" class="btn" onclick="confirmRevision(true, this)">Lưu &amp; Chạy ngay</button>
-        <button type="button" id="btn-regen-queue" class="btn btn-primary" onclick="confirmRevision(false, this)">Trả về hàng chờ</button>
+        <button type="button" id="btn-regen-now" class="btn" onclick="confirmRevision(true, this)">
+          <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+          <span>Lưu &amp; Chạy ngay</span>
+        </button>
+        <button type="button" id="btn-regen-queue" class="btn btn-primary" onclick="confirmRevision(false, this)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
+          <span>Trả về hàng chờ</span>
+        </button>
       </div>
     </div>
   </div>
@@ -616,7 +671,10 @@
       </div>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
         <button type="button" class="btn btn-ghost" onclick="closeModal('memory-rule-modal')">Hủy</button>
-        <button type="button" id="btn-save-mem-rule" class="btn btn-primary" onclick="saveMemoryRule(this)">Lưu quy tắc</button>
+        <button type="button" id="btn-save-mem-rule" class="btn btn-primary" onclick="saveMemoryRule(this)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"/></svg>
+          <span>Lưu quy tắc</span>
+        </button>
       </div>
     </div>
   </div>
@@ -662,7 +720,10 @@
       </div>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">
         <button type="button" class="btn btn-ghost" onclick="closeModal('edit-job-modal')">Hủy</button>
-        <button type="button" id="btn-save-edit-job" class="btn btn-primary" onclick="confirmEditJob(this)">Lưu thay đổi</button>
+        <button type="button" id="btn-save-edit-job" class="btn btn-primary" onclick="confirmEditJob(this)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"/></svg>
+          <span>Lưu thay đổi</span>
+        </button>
       </div>
     </div>
   </div>
