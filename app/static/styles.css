@@ -1076,6 +1076,29 @@ select:focus, input:focus, textarea:focus {
   padding-top: 8px;
   border-top: 1px solid var(--line);
 }
+.quota-mini {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.quota-bar {
+  width: 54px;
+  height: 5px;
+  border-radius: 99px;
+  background: var(--line-strong);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.quota-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+  background: var(--ok);
+}
+.quota-bar.warn > span { background: var(--warn); }
+.quota-bar.danger > span { background: var(--danger); }
 
 .settings-inline-row {
   display: flex;

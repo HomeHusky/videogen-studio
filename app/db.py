@@ -231,6 +231,7 @@ def init_db() -> None:
             schedule_enabled INTEGER NOT NULL DEFAULT 0,
             schedule_time TEXT NOT NULL DEFAULT '06:00',
             last_scheduled_date TEXT,
+            quota_json TEXT NOT NULL DEFAULT '{}',
             created_at TEXT NOT NULL
         )
         """,
@@ -290,6 +291,10 @@ def init_db() -> None:
         ]:
             if col_name not in pub_cols:
                 conn.execute(f"ALTER TABLE publish_tasks ADD COLUMN {col_name} {col_def}")
+
+        agent_cols = _existing_columns(conn, "agents")
+        if "quota_json" not in agent_cols:
+            conn.execute("ALTER TABLE agents ADD COLUMN quota_json TEXT NOT NULL DEFAULT '{}'")
 
         # Seed default built-in video sources if none exist
         cnt = conn.fetchone("SELECT COUNT(*) AS c FROM video_sources")
@@ -850,30 +855,43 @@ def upsert_agent_heartbeat(
     capabilities: list[str] | None = None,
     state: str = "AVAILABLE",
     current_job_id: str | None = None,
+    quota: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     now = utc_now()
     caps_json = json.dumps(capabilities or ["antigravity_code", "gdrive"])
+    q_json = json.dumps(quota, ensure_ascii=False) if quota is not None else None
     with get_conn() as conn:
         existing = conn.fetchone("SELECT id FROM agents WHERE id = ?", (agent_id,))
         if existing:
-            conn.execute(
-                """
-                UPDATE agents
-                SET name = ?, kind = ?, hostname = ?, capabilities_json = ?,
-                    state = ?, current_job_id = ?, last_seen_at = ?
-                WHERE id = ?
-                """,
-                (name, kind, hostname, caps_json, state, current_job_id, now, agent_id),
-            )
+            if q_json is not None:
+                conn.execute(
+                    """
+                    UPDATE agents
+                    SET name = ?, kind = ?, hostname = ?, capabilities_json = ?,
+                        state = ?, current_job_id = ?, quota_json = ?, last_seen_at = ?
+                    WHERE id = ?
+                    """,
+                    (name, kind, hostname, caps_json, state, current_job_id, q_json, now, agent_id),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE agents
+                    SET name = ?, kind = ?, hostname = ?, capabilities_json = ?,
+                        state = ?, current_job_id = ?, last_seen_at = ?
+                    WHERE id = ?
+                    """,
+                    (name, kind, hostname, caps_json, state, current_job_id, now, agent_id),
+                )
         else:
             conn.execute(
                 """
                 INSERT INTO agents(
                     id, name, kind, hostname, capabilities_json, state,
-                    current_job_id, last_seen_at, schedule_enabled, schedule_time, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, '06:00', ?)
+                    current_job_id, last_seen_at, schedule_enabled, schedule_time, quota_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, '06:00', ?, ?)
                 """,
-                (agent_id, name, kind, hostname, caps_json, state, current_job_id, now, now),
+                (agent_id, name, kind, hostname, caps_json, state, current_job_id, now, q_json or "{}", now),
             )
         row = conn.fetchone("SELECT * FROM agents WHERE id = ?", (agent_id,))
     return _hydrate_agent(row) if row else {}
@@ -882,6 +900,10 @@ def upsert_agent_heartbeat(
 def _hydrate_agent(row: dict[str, Any]) -> dict[str, Any]:
     d = dict(row)
     d["capabilities"] = json.loads(d.pop("capabilities_json", "[]") or "[]")
+    try:
+        d["quota"] = json.loads(d.pop("quota_json", "{}") or "{}")
+    except Exception:
+        d["quota"] = {}
     d["schedule_enabled"] = bool(d.get("schedule_enabled"))
     try:
         last_dt = datetime.fromisoformat(d["last_seen_at"])

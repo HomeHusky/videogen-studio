@@ -272,6 +272,50 @@ def _collect_cli_result(active: dict[str, Any]) -> tuple[str, str, str]:
     return "FAILED", conv_id, tail
 
 
+def _fetch_agy_quota(agy_bin: str | None) -> dict[str, Any] | None:
+    """Query `agy usage --json` (0 tokens) for live 5-hour & weekly quota remaining."""
+    exe = _find_agy_binary(agy_bin)
+    if not exe:
+        return None
+    try:
+        proc = subprocess.run(
+            [exe, "usage", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=12,
+        )
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return None
+        data = json.loads(proc.stdout)
+        groups = ((data.get("command") or {}).get("data") or {}).get("groups") or []
+        out: dict[str, Any] = {}
+        for g in groups:
+            gname = (g.get("name") or "").lower()
+            prefix = "gemini" if "gemini" in gname else "claude"
+            for b in g.get("buckets") or []:
+                win = b.get("window") or ""
+                frac = b.get("remaining_fraction")
+                if frac is None:
+                    continue
+                pct = max(0, min(100, int(round(float(frac) * 100))))
+                if win == "5h":
+                    out[f"{prefix}_5h"] = pct
+                    if b.get("reset_time"):
+                        out[f"{prefix}_5h_reset"] = b["reset_time"]
+                elif win == "weekly":
+                    out[f"{prefix}_weekly"] = pct
+                    if b.get("reset_time"):
+                        out[f"{prefix}_weekly_reset"] = b["reset_time"]
+        if not out:
+            return None
+        g5 = out.get("gemini_5h")
+        gw = out.get("gemini_weekly")
+        out["exhausted"] = bool((g5 is not None and g5 <= 0) or (gw is not None and gw <= 0))
+        return out
+    except Exception:
+        return None
+
+
 def _sync_missing_previews(client: httpx.Client) -> None:
     """
     Self-heal Render Free ephemeral disk wipes: if any PENDING_APPROVAL job on Render
@@ -386,6 +430,8 @@ def run_daemon(
     active_cmd_id: str | None = None
     active_job_id: str | None = None
     last_preview_sync = 0.0
+    last_quota_check = 0.0
+    cached_quota: dict[str, Any] | None = None
 
     print(
         f"[AgentDaemon] Connected '{name}' (id={agent_id}, backend={backend}"
@@ -398,6 +444,11 @@ def run_daemon(
         while True:
             try:
                 now_ts = time.time()
+                if now_ts - last_quota_check > 60.0:
+                    q = _fetch_agy_quota(resolved_agy)
+                    if q is not None:
+                        cached_quota = q
+                    last_quota_check = now_ts
                 if not (active_desktop_conv or active_cli) and (now_ts - last_preview_sync > 12.0):
                     _sync_missing_previews(client)
                     last_preview_sync = now_ts
@@ -439,6 +490,7 @@ def run_daemon(
                     active_cli = None
                     active_cmd_id = None
                     active_job_id = None
+                    last_quota_check = 0.0  # Refresh quota immediately after run
 
                 is_busy = bool(active_desktop_conv or active_cli)
                 cur_state = "BUSY" if is_busy else "AVAILABLE"
@@ -452,6 +504,7 @@ def run_daemon(
                         "capabilities": ["antigravity_code", "ffmpeg_9x16", "gdrive", f"backend:{backend}"],
                         "state": cur_state,
                         "current_job_id": active_job_id,
+                        "quota": cached_quota,
                     },
                 )
                 r.raise_for_status()

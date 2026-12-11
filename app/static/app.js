@@ -231,6 +231,24 @@ async function refreshAll() {
   }
 }
 
+function formatResetHHMM(iso) {
+  if (!iso) return "";
+  try {
+    return new Date(iso).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
+  } catch { return ""; }
+}
+
+function getAgentQuotaSummary(a) {
+  const q = a?.quota || {};
+  if (q.gemini_5h === undefined && q.gemini_weekly === undefined) return null;
+  const g5 = q.gemini_5h ?? 100;
+  const gw = q.gemini_weekly ?? 100;
+  const eff = Math.min(g5, gw);
+  const reset = g5 <= gw ? formatResetHHMM(q.gemini_5h_reset) : formatResetHHMM(q.gemini_weekly_reset);
+  const cls = eff <= 0 ? "danger" : (eff <= 20 ? "warn" : "ok");
+  return { g5, gw, eff, reset, cls, exhausted: !!q.exhausted || eff <= 0 };
+}
+
 function renderCounts() {
   const pending = state.jobs.filter(j => j.status === "PENDING_APPROVAL").length;
   const batchJobs = state.jobs.filter(j => j.batch_id === state.selectedBatchId).length;
@@ -254,13 +272,18 @@ function renderCounts() {
   const sAgy = document.getElementById("set-agy-status");
   const availAgents = state.agents.filter(a => a.live_status === "AVAILABLE").length;
   const busyAgents = state.agents.filter(a => a.live_status === "BUSY").length;
+  const onlineAgents = state.agents.filter(a => a.live_status !== "OFFLINE");
+  const primaryQuota = onlineAgents.map(getAgentQuotaSummary).find(Boolean) || state.agents.map(getAgentQuotaSummary).find(Boolean);
 
-  if (availAgents > 0) {
-    ep.className = "pill ok";
-    ept.textContent = `${availAgents} sẵn sàng`;
+  if (primaryQuota && primaryQuota.exhausted && onlineAgents.length > 0) {
+    ep.className = "pill danger";
+    ept.textContent = primaryQuota.reset ? `Hết quota · ${primaryQuota.reset}` : "Hết quota";
+  } else if (availAgents > 0) {
+    ep.className = primaryQuota && primaryQuota.cls === "warn" ? "pill warn" : "pill ok";
+    ept.textContent = primaryQuota ? `${availAgents} sẵn sàng · ${primaryQuota.eff}%` : `${availAgents} sẵn sàng`;
   } else if (busyAgents > 0) {
-    ep.className = "pill brand";
-    ept.textContent = `${busyAgents} đang chạy`;
+    ep.className = primaryQuota && primaryQuota.cls === "warn" ? "pill warn" : "pill brand";
+    ept.textContent = primaryQuota ? `${busyAgents} chạy · ${primaryQuota.eff}%` : `${busyAgents} đang chạy`;
   } else if (bridge.connected) {
     ep.className = "pill ok";
     ept.textContent = "Local OK";
@@ -395,7 +418,9 @@ function renderAgents() {
     opts.push(`<option value="cloud" ${defaultVal === "cloud" ? "selected" : ""}>☁ Antigravity Cloud (1 lần)</option>`);
     for (const a of state.agents) {
       const icon = a.live_status === "AVAILABLE" ? "●" : (a.live_status === "BUSY" ? "◐" : "○");
-      opts.push(`<option value="${esc(a.id)}" ${a.id === defaultVal ? "selected" : ""}>${icon} ${esc(a.name)} (${a.live_status})</option>`);
+      const qs = getAgentQuotaSummary(a);
+      const qTag = qs ? (qs.exhausted ? " · Hết quota" : ` · ${qs.eff}%`) : "";
+      opts.push(`<option value="${esc(a.id)}" ${a.id === defaultVal ? "selected" : ""}>${icon} ${esc(a.name)}${qTag}</option>`);
     }
     sel.innerHTML = opts.join("");
   }
@@ -408,7 +433,7 @@ function renderAgents() {
     return;
   }
 
-  const sig = state.agents.map(a => `${a.id}:${a.live_status}:${a.schedule_enabled}:${a.schedule_time}`).join("|");
+  const sig = state.agents.map(a => `${a.id}:${a.live_status}:${a.schedule_enabled}:${a.schedule_time}:${a.quota?.gemini_5h ?? ""}:${a.quota?.gemini_weekly ?? ""}`).join("|");
   if (listEl.dataset.sig === sig) return;
   listEl.dataset.sig = sig;
 
@@ -416,6 +441,14 @@ function renderAgents() {
     const cls = a.live_status === "AVAILABLE" ? "ok" : (a.live_status === "BUSY" ? "brand" : "");
     const label = a.live_status === "AVAILABLE" ? "Sẵn sàng" : (a.live_status === "BUSY" ? "Đang chạy" : "Offline");
     const seen = a.seconds_since_seen < 60 ? `${a.seconds_since_seen}s` : `${Math.round(a.seconds_since_seen / 60)}p`;
+    const qs = getAgentQuotaSummary(a);
+    const quotaHtml = qs ? `
+      <div class="quota-mini">
+        <div class="quota-bar ${qs.cls}"><span style="width:${Math.max(4, qs.eff)}%"></span></div>
+        <span class="mono" style="${qs.exhausted ? "color:var(--danger);font-weight:700;" : ""}">
+          ${qs.exhausted ? `Hết quota${qs.reset ? ` (reset ${qs.reset})` : ""}` : `5h ${qs.g5}%${qs.reset ? ` (${qs.reset})` : ""} · Tuần ${qs.gw}%`}
+        </span>
+      </div>` : "";
     return `
       <div class="agent-card">
         <div class="agent-top">
@@ -433,6 +466,7 @@ function renderAgents() {
             ${a.live_status === "OFFLINE" ? `<button type="button" class="btn btn-danger-ghost btn-sm" onclick="deleteAgent('${esc(a.id)}')">Xóa</button>` : ""}
           </div>
         </div>
+        ${quotaHtml}
         <div class="agent-sched">
           <span style="font-size:12.5px;font-weight:600;color:var(--muted);">Hẹn giờ VN</span>
           <div style="display:flex;align-items:center;gap:10px;">

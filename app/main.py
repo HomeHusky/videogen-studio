@@ -850,6 +850,7 @@ class AgentPollReq(BaseModel):
     capabilities: list[str] = ["antigravity_code", "gdrive"]
     state: str = "AVAILABLE"  # AVAILABLE | BUSY
     current_job_id: str | None = None
+    quota: dict[str, Any] | None = None
 
 
 @app.post("/api/agents/poll")
@@ -862,6 +863,7 @@ def api_agent_poll(req: AgentPollReq):
         capabilities=req.capabilities,
         state=req.state,
         current_job_id=req.current_job_id,
+        quota=req.quota,
     )
     # Only assign new command when agent reports AVAILABLE
     cmd = db.poll_command_for_agent(req.agent_id) if req.state == "AVAILABLE" else None
