@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import ast
+import math
 import re
 from typing import Any
 
-from PIL import Image, ImageDraw, ImageEnhance
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
 
 from app.video_sdk.sdk import draw_rounded_badge, load_font
 
@@ -83,6 +84,92 @@ def scan_html_for_vietnamese_strings(html_src: str) -> list[str]:
     return violations
 
 
+def _cinematic_scrim_and_zoom(
+    base_frame: Image.Image,
+    progress: float,
+    max_zoom: float = 0.045,
+    band_center_y: int = 960,
+    band_half_h: int = 340,
+    peak_alpha: int = 205,
+) -> tuple[Image.Image, float]:
+    """
+    Apply a subtle slow dolly-in zoom and a smooth feathered obsidian-black horizontal scrim
+    (no clunky cartoon boxes, no navy blue!) so floating typography reads crisply while
+    preserving the 3D game world above and below.
+    """
+    w, h = base_frame.size
+    ease_in = min(1.0, progress / 0.24) if progress > 0 else 0.0
+    ease_in = 1.0 - (1.0 - ease_in) ** 3
+
+    zoom = 1.0 + max_zoom * min(1.0, progress)
+    if zoom > 1.001:
+        zw, zh = int(w * zoom), int(h * zoom)
+        zoomed = base_frame.resize((zw, zh), Image.Resampling.BILINEAR)
+        left = (zw - w) // 2
+        top = (zh - h) // 2
+        frame = zoomed.crop((left, top, left + w, top + h)).convert("RGBA")
+    else:
+        frame = base_frame.convert("RGBA")
+
+    # Feathered horizontal gradient scrim (transparent -> obsidian -> transparent)
+    scrim = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(scrim)
+    y0 = max(0, band_center_y - band_half_h)
+    y1 = min(h, band_center_y + band_half_h)
+    # Build 1px wide vertical alpha ramp and resize across width (super fast!)
+    ramp = Image.new("L", (1, h), 0)
+    px = ramp.load()
+    for y in range(y0, y1):
+        d = abs(y - band_center_y) / max(1.0, float(band_half_h))
+        # Smooth cosine bell curve
+        a = int(peak_alpha * ease_in * (0.5 * (1.0 + math.cos(math.pi * d))) ** 1.15)
+        px[0, y] = max(0, min(255, a))
+    # Slight global vignette dim (12% max) so foreground text pops effortlessly
+    alpha_full = ramp.resize((w, h), Image.Resampling.NEAREST)
+    black_band = Image.new("RGBA", (w, h), (6, 6, 9, 255))
+    black_band.putalpha(alpha_full)
+    frame = Image.alpha_composite(frame, black_band)
+    return frame, ease_in
+
+
+def _draw_shadowed_text(
+    base_rgba: Image.Image,
+    pos: tuple[int, int],
+    text: str,
+    font: Any,
+    fill: tuple[int, int, int, int],
+    shadow_alpha: int = 190,
+    blur_radius: int = 10,
+) -> Image.Image:
+    w, h = base_rgba.size
+    sh = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(sh)
+    sd.text((pos[0], pos[1] + 5), text, fill=(0, 0, 0, shadow_alpha), font=font, anchor="mm")
+    sh = sh.filter(ImageFilter.GaussianBlur(blur_radius))
+    out = Image.alpha_composite(base_rgba, sh)
+    od = ImageDraw.Draw(out)
+    od.text(pos, text, fill=fill, font=font, anchor="mm")
+    return out
+
+
+def _wrap_lines(draw: ImageDraw.ImageDraw, text: str, font: Any, max_width: int) -> list[str]:
+    words = text.split()
+    lines: list[str] = []
+    cur = ""
+    for word in words:
+        cand = f"{cur} {word}".strip()
+        bbox = draw.textbbox((0, 0), cand, font=font)
+        if bbox[2] - bbox[0] <= max_width:
+            cur = cand
+        else:
+            if cur:
+                lines.append(cur)
+            cur = word
+    if cur:
+        lines.append(cur)
+    return lines or [text]
+
+
 def render_cliffhanger_overlay(
     base_frame: Image.Image,
     cta_text: str,
@@ -91,78 +178,64 @@ def render_cliffhanger_overlay(
     progress: float,
 ) -> Image.Image:
     """
-    Render an attention-grabbing English-only cliffhanger end-card for non-final parts.
-    progress: 0.0 -> 1.0 over the ~2.2s CTA hold.
+    Cinematic minimal cliffhanger end-card for non-final parts (zero cartoon boxes).
     """
     w, h = base_frame.size
-    # Gentle zoom-in + dim background for crisp readability
-    zoom = 1.0 + 0.08 * min(1.0, progress)
-    zw, zh = int(w * zoom), int(h * zoom)
-    zoomed = base_frame.resize((zw, zh), Image.Resampling.BILINEAR)
-    left = (zw - w) // 2
-    top = (zh - h) // 2
-    frame = zoomed.crop((left, top, left + w, top + h))
-    frame = ImageEnhance.Brightness(frame).enhance(0.42)
-
-    draw = ImageDraw.Draw(frame)
-
-    # Top badge: TO BE CONTINUED...
-    draw_rounded_badge(
-        draw,
-        (140, 560, w - 140, 675),
-        f"PART {part_index} / {total_parts}  •  WAIT FOR IT",
-        fill=(22, 26, 46),
-        outline=(56, 189, 248),
-        text_color=(186, 230, 253),
-        font_size=40,
-        radius=28,
-        outline_width=5,
+    frame, alpha = _cinematic_scrim_and_zoom(
+        base_frame, progress, max_zoom=0.05, band_center_y=960, band_half_h=330, peak_alpha=215
     )
+    a255 = int(255 * alpha)
+    if a255 <= 2:
+        return frame.convert("RGB")
 
-    # Center bold CTA box (inside TikTok/Shorts safe zone)
-    pulse = 1.0 + 0.03 * (1.0 - abs(2.0 * (progress % 0.5) / 0.5 - 1.0))
-    pad_x = int(75 / pulse)
-    box = (pad_x, 760, w - pad_x, 1100)
-    draw.rounded_rectangle(box, radius=40, fill=(14, 17, 30), outline=(250, 204, 21), width=8)
+    # Subtle matte glass pill for Part indicator
+    pill_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    pd = ImageDraw.Draw(pill_layer)
+    font_eye = load_font(28, bold=True)
+    eye_txt = f"PART {part_index} OF {total_parts}"
+    eb = pd.textbbox((0, 0), eye_txt, font=font_eye)
+    ew = (eb[2] - eb[0]) + 56
+    px0, py0, px1, py1 = (w - ew) // 2, 796, (w + ew) // 2, 850
+    pd.rounded_rectangle(
+        (px0, py0, px1, py1),
+        radius=27,
+        fill=(18, 18, 22, int(175 * alpha)),
+        outline=(226, 190, 118, int(170 * alpha)),
+        width=2,
+    )
+    pd.text((w // 2, (py0 + py1) // 2), eye_txt, fill=(235, 206, 146, a255), font=font_eye, anchor="mm")
+    frame = Image.alpha_composite(frame, pill_layer)
 
-    # Word-wrap English CTA cleanly
-    font_big = load_font(68, bold=True)
-    words = cta_text.split()
-    lines: list[str] = []
-    cur = ""
-    for word in words:
-        cand = f"{cur} {word}".strip()
-        bbox = draw.textbbox((0, 0), cand, font=font_big)
-        if bbox[2] - bbox[0] <= (w - 2 * pad_x - 80):
-            cur = cand
-        else:
-            if cur:
-                lines.append(cur)
-            cur = word
-    if cur:
-        lines.append(cur)
-
-    line_h = 84
-    total_h = len(lines) * line_h
-    start_y = 760 + (340 - total_h) // 2
+    # Crisp floating white CTA headline (generous horizontal breathing room)
+    font_big = load_font(64, bold=True)
+    tmp_draw = ImageDraw.Draw(frame)
+    lines = _wrap_lines(tmp_draw, cta_text.strip() or f"Part {part_index + 1} in bio", font_big, w - 220)
+    line_h = 78
+    start_y = 955 - ((len(lines) - 1) * line_h) // 2
     for i, line in enumerate(lines):
-        tb = draw.textbbox((0, 0), line, font=font_big)
-        tw = tb[2] - tb[0]
-        draw.text(((w - tw) // 2, start_y + i * line_h), line, fill=(255, 255, 255), font=font_big)
+        frame = _draw_shadowed_text(
+            frame, (w // 2, start_y + i * line_h), line, font_big, fill=(252, 252, 254, a255), shadow_alpha=int(210 * alpha)
+        )
 
-    # Bottom sub-CTA pill
-    draw_rounded_badge(
-        draw,
-        (200, 1170, w - 200, 1275),
-        f"NEXT: PART {part_index + 1} IN BIO",
-        fill=(250, 204, 21),
-        outline=(255, 255, 255),
-        text_color=(15, 23, 42),
-        font_size=44,
-        radius=32,
-        outline_width=4,
+    # Thin gold hairline + clean continuation subtitle
+    sub_y = start_y + len(lines) * line_h + 26
+    line_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    ld = ImageDraw.Draw(line_layer)
+    half_rule = int(95 * alpha)
+    ld.line([(w // 2 - half_rule, sub_y - 24), (w // 2 + half_rule, sub_y - 24)], fill=(226, 190, 118, int(190 * alpha)), width=2)
+    frame = Image.alpha_composite(frame, line_layer)
+
+    font_sub = load_font(32, bold=False)
+    frame = _draw_shadowed_text(
+        frame,
+        (w // 2, sub_y + 16),
+        f"Next: Part {part_index + 1} in bio",
+        font_sub,
+        fill=(220, 214, 204, int(235 * alpha)),
+        shadow_alpha=int(180 * alpha),
+        blur_radius=6,
     )
-    return frame
+    return frame.convert("RGB")
 
 
 def render_winner_overlay(
@@ -170,50 +243,90 @@ def render_winner_overlay(
     winner_name: str,
     progress: float,
 ) -> Image.Image:
-    """Render decisive English Winner banner at the end of the final part."""
+    """
+    Cinematic luxury Winner reveal at the end of the final full-clear part.
+    No boxy neon rectangles — smooth feathered obsidian scrim, warm radial halo,
+    metallic gold hairline rules, and razor-sharp editorial typography.
+    """
     w, h = base_frame.size
-    frame = base_frame.copy()
-    frame = ImageEnhance.Brightness(frame).enhance(0.65 + 0.2 * (1.0 - min(1.0, progress)))
-    draw = ImageDraw.Draw(frame)
+    frame, alpha = _cinematic_scrim_and_zoom(
+        base_frame, progress, max_zoom=0.04, band_center_y=960, band_half_h=320, peak_alpha=205
+    )
+    a255 = int(255 * alpha)
+    if a255 <= 2:
+        return frame.convert("RGB")
 
     clean_winner = re.sub(VIETNAMESE_CHAR_RE, "", winner_name or "WINNER").strip().upper()
     if not clean_winner:
         clean_winner = "CHAMPION"
 
-    draw_rounded_badge(
-        draw,
-        (160, 720, w - 160, 825),
-        "FINAL RESULT",
-        fill=(20, 26, 44),
-        outline=(52, 211, 153),
-        text_color=(167, 243, 208),
-        font_size=40,
-        radius=26,
-        outline_width=4,
+    # Grammatically crisp verb ("SOLDIERS WIN" vs "RED WINS")
+    if clean_winner.endswith((" WIN", " WINS")):
+        headline = clean_winner
+    elif clean_winner.endswith("S") and not clean_winner.endswith("BOSS"):
+        headline = f"{clean_winner} WIN"
+    else:
+        headline = f"{clean_winner} WINS"
+
+    # Subtle warm amber-gold halo behind headline
+    halo = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    hd = ImageDraw.Draw(halo)
+    hd.ellipse((w // 2 - 340, 865, w // 2 + 340, 1055), fill=(212, 158, 66, int(52 * alpha)))
+    halo = halo.filter(ImageFilter.GaussianBlur(58))
+    frame = Image.alpha_composite(frame, halo)
+
+    # Tracked gold eyebrow
+    font_eye = load_font(28, bold=True)
+    frame = _draw_shadowed_text(
+        frame,
+        (w // 2, 838),
+        "V I C T O R Y",
+        font_eye,
+        fill=(232, 198, 128, a255),
+        shadow_alpha=int(175 * alpha),
+        blur_radius=6,
     )
-    draw_rounded_badge(
-        draw,
-        (90, 865, w - 90, 1085),
-        f"{clean_winner} WINS!",
-        fill=(15, 23, 42),
-        outline=(250, 204, 21),
-        text_color=(254, 240, 138),
-        font_size=76,
-        radius=38,
-        outline_width=8,
+
+    # Thin metallic gold hairline above & below headline
+    rules_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    rd = ImageDraw.Draw(rules_layer)
+    half_rule = int(120 * alpha)
+    rd.line([(w // 2 - half_rule, 874), (w // 2 + half_rule, 874)], fill=(226, 190, 118, int(195 * alpha)), width=2)
+    rd.line([(w // 2 - half_rule, 1052), (w // 2 + half_rule, 1052)], fill=(226, 190, 118, int(195 * alpha)), width=2)
+    frame = Image.alpha_composite(frame, rules_layer)
+
+    # Auto-fit bold display headline so long names never clip
+    font_size = 92
+    tmp_draw = ImageDraw.Draw(frame)
+    while font_size > 52:
+        f_test = load_font(font_size, bold=True)
+        tb = tmp_draw.textbbox((0, 0), headline, font=f_test)
+        if tb[2] - tb[0] <= w - 120:
+            break
+        font_size -= 6
+    font_big = load_font(font_size, bold=True)
+    frame = _draw_shadowed_text(
+        frame,
+        (w // 2, 962),
+        headline,
+        font_big,
+        fill=(255, 254, 250, a255),
+        shadow_alpha=int(220 * alpha),
+        blur_radius=12,
     )
-    draw_rounded_badge(
-        draw,
-        (210, 1135, w - 210, 1230),
-        "COMMENT WHO YOU PICKED!",
-        fill=(30, 41, 59),
-        outline=(148, 163, 184),
-        text_color=(248, 250, 252),
-        font_size=36,
-        radius=24,
-        outline_width=3,
+
+    # Clean understated engagement prompt
+    font_sub = load_font(32, bold=False)
+    frame = _draw_shadowed_text(
+        frame,
+        (w // 2, 1098),
+        "Who did you pick?",
+        font_sub,
+        fill=(216, 212, 204, int(230 * alpha)),
+        shadow_alpha=int(180 * alpha),
+        blur_radius=6,
     )
-    return frame
+    return frame.convert("RGB")
 
 
 def sanitize_english_cta(template: str, next_part: int) -> str:

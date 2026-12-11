@@ -106,7 +106,7 @@ def cmd_render_job(args: argparse.Namespace) -> None:
         output_dir=job_dir,
         max_part_sec=int(j["max_part_sec"]),
         min_part_sec=int(settings.get("min_part_seconds", 30)),
-        max_total_sec=int(settings.get("max_total_seconds", 135)),
+        max_total_sec=int(settings.get("max_total_seconds", 240)),
         width=int(settings.get("video_width", 1080)),
         height=int(settings.get("video_height", 1920)),
         fps=int(args.fps or settings.get("video_fps", 30)),

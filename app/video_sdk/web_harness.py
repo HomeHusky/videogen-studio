@@ -433,7 +433,7 @@ def run_web_simulation_harness(
     output_dir: Path,
     max_part_sec: int = 45,
     min_part_sec: int = 30,
-    max_total_sec: int = 135,
+    max_total_sec: int = 240,
     width: int = 1080,
     height: int = 1920,
     fps: int = 30,

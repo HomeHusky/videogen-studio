@@ -48,7 +48,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "watch_raw_imports": True,
     "max_part_seconds": int(os.getenv("MAX_PART_SECONDS", "45")),
     "min_part_seconds": int(os.getenv("MIN_PART_SECONDS", "30")),
-    "max_total_seconds": 135,
+    "max_total_seconds": 240,
     "min_qa_score": int(os.getenv("MIN_QA_SCORE", "80")),
     "max_repair_rounds": int(os.getenv("MAX_REPAIR_ROUNDS", "2")),
     "video_width": 1080,

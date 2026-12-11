@@ -32,9 +32,9 @@ Use this skill whenever asked to process queued game video batches in this repos
 
 ## Hard Video Rules (Non-Negotiable)
 1. **0% Vietnamese in video**: Every HUD label, title, team name, and winner name inside `sim.py` or `scene.html` MUST be natural English.
-2. **Decisive winner required**: Every simulation MUST end cleanly with a non-empty `status.winner` (include Sudden Death escalation so matches never draw/hang).
-3. **Minimum duration >= 30 seconds (HARD GATE)**: Every rendered video MUST be **at least 30.0 seconds** long (target **32–45s** for 1-part clips, or **>= 30s per part** when split). The harness automatically rejects `< 30s` renders with `Rule violation (MIN_DURATION)` — slow down early tempo, add HP/waves, or pace comebacks so the battle genuinely lasts `>= 30s`!
-4. **Auto-split & EN bio CTA**: Never draw `"Part 2 in bio"` or full-screen `"WINS!"` cards inside `sim.py`/`scene.html` — the harness automatically splits long matches at peak `status.tension` and burns English bio CTAs on parts `1..N-1` and Winner card on part `N`.
+2. **TRUE FULL-CLEAR GAMEPLAY (NEVER fake-end by timer!)**: Every game simulation MUST play out naturally until one side **genuinely clears / eliminates ALL enemies** (0 pieces left, 0 HP, or real win condition). **STRICTLY FORBIDDEN** to hardcode artificial timer cutoffs like `if time >= 35: winner = ...`! If clearing the board takes 75s, 110s, or 180s, **let it play all the way to a true full clear** (up to `240s`) — the harness will automatically split it into multiple sequential parts (`Part 1`, `Part 2`, ..., `Part N`) with English Bio CTA cliffhangers on parts `1..N-1` and the Winner reveal ONLY after the real final clear!
+3. **Minimum duration >= 30 seconds (HARD GATE)**: Every rendered video MUST be **at least 30.0 seconds** long (single-part clips >= 30s; multi-part clips automatically split into >= 30s parts). The harness rejects `< 30s` matches with `Rule violation (MIN_DURATION)`.
+4. **Auto-split & EN bio CTA**: Never draw `"Part 2 in bio"` or full-screen `"WINS!"` cards inside `sim.py`/`scene.html` — the harness automatically splits long matches at peak `status.tension` and renders clean cinematic overlays.
 5. **9:16 Safe-Zone (`1080x1920`)**: Keep HUD and core action inside `SAFE_TOP (220)` .. `SAFE_BOTTOM (1560)`, `SAFE_LEFT (60)` .. `SAFE_RIGHT (940)`.
 
 ## Remote Render Cloud Procedure (Recommended for Cloud `/automation` & Multi-Account)
