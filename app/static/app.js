@@ -221,7 +221,9 @@ async function refreshAll() {
     renderSourcesAndChannels();
     renderJobsList();
     renderReviewList();
+    updateReviewSyncLive();
     renderScheduleList();
+    adjustPollCadence();
   } catch (err) {
     console.error(err);
     // Graceful Degradation: keep current UI usable and surface subtle reconnect pill
@@ -677,7 +679,10 @@ function renderReviewList() {
     return;
   }
 
-  const sig = pending.map(j => `${j.id}:${state.activePartByJob[j.id] || 0}:${state.safeZoneByJob[j.id] ? 1 : 0}:${j.qa_score}`).join("|");
+  const sig = pending.map(j => {
+    const idx = state.activePartByJob[j.id] || 0;
+    return `${j.id}:${idx}:${state.safeZoneByJob[j.id] ? 1 : 0}:${j.qa_score}`;
+  }).join("|");
   if (wrap.dataset.sig === sig) return;
   wrap.dataset.sig = sig;
 
@@ -689,18 +694,26 @@ function renderReviewList() {
     const rules = qa.rules || {};
     const sc = qa.scores || {};
     const sz = !!state.safeZoneByJob[j.id];
+    const syncPct = Number(part?.sync_pct ?? 0);
+    const syncStage = part?.sync_stage || "Đang chờ PC đồng bộ preview...";
+    const isIndet = !part?.video_url && syncPct <= 0;
 
     return `
-      <article class="review-item">
+      <article class="review-item" data-review-job="${esc(j.id)}">
         <div class="player-col">
-          <div class="phone-wrap">
+          <div class="phone-wrap" id="stage-${esc(j.id)}" data-part-id="${esc(part?.id || "")}">
             ${part && part.video_url
               ? `<video controls playsinline webkit-playsinline preload="metadata" src="${part.video_url}" onerror="handleVideoFallback(this, '${esc(part.gdrive_web_link || "")}', '${esc(j.qa_sheet_url || "")}')"></video>`
-              : `<div class="video-fallback">
-                   <div style="font-size:13px;font-weight:600;">Bản preview đang tự đồng bộ</div>
-                   <div style="font-size:12px;color:#a1a1aa;">Xem tạm bản 1080p gốc hoặc bảng frame QA bên dưới</div>
-                   ${part && part.gdrive_web_link ? `<a class="btn btn-primary btn-sm" href="${esc(part.gdrive_web_link)}" target="_blank">Mở Google Drive ↗</a>` : ""}
-                   ${j.qa_sheet_url ? `<button type="button" class="btn btn-sm" onclick="openSheet('${esc(j.qa_sheet_url)}')">Xem Frame QA</button>` : ""}
+              : `<div class="video-fallback" data-sync-box="${esc(part?.id || "")}">
+                   <span class="btn-spinner" style="width:22px;height:22px;color:var(--brand);"></span>
+                   <div class="sync-pct-big" id="sync-pct-${esc(part?.id || "")}">${syncPct > 0 ? `${syncPct}%` : "..."}</div>
+                   <div class="sync-track"><div class="sync-fill ${isIndet ? "indeterminate" : ""}" id="sync-bar-${esc(part?.id || "")}" style="width:${Math.max(4, syncPct)}%"></div></div>
+                   <div id="sync-stage-${esc(part?.id || "")}" style="font-size:12.5px;color:#d4d4d8;font-weight:500;">${esc(syncStage)}</div>
+                   <div style="font-size:11.5px;color:#a1a1aa;">Xong sẽ tự đổi sang video ngay, không cần tải lại trang</div>
+                   <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:4px;">
+                     ${part && part.gdrive_web_link ? `<a class="btn btn-primary btn-sm" href="${esc(part.gdrive_web_link)}" target="_blank">Xem tạm trên Drive ↗</a>` : ""}
+                     ${j.qa_sheet_url ? `<button type="button" class="btn btn-sm" onclick="openSheet('${esc(j.qa_sheet_url)}')">Frame QA</button>` : ""}
+                   </div>
                  </div>`}
             <button type="button" class="sz-fab ${sz ? "on" : ""}" onclick="toggleSafeZone('${j.id}')">${sz ? "Ẩn 9:16" : "Safe-Zone"}</button>
             <div class="safezone ${sz ? "visible" : ""}">
@@ -772,6 +785,61 @@ function renderReviewList() {
       </article>
     `;
   }).join("");
+}
+
+function updateReviewSyncLive() {
+  // Smoothly update % bar in-place without re-creating <video> elements of other cards,
+  // and seamlessly hot-swap to playable <video> the instant sync hits 100%!
+  const pending = state.jobs.filter(j => j.status === "PENDING_APPROVAL");
+  for (const j of pending) {
+    const parts = j.parts || [];
+    const idx = state.activePartByJob[j.id] || 0;
+    const part = parts[idx] || parts[0];
+    if (!part) continue;
+
+    const stageEl = document.getElementById(`stage-${j.id}`);
+    if (!stageEl) continue;
+    const syncBox = stageEl.querySelector(`[data-sync-box="${part.id}"]`);
+
+    if (part.video_url && syncBox) {
+      // Seamless hot-swap: fallback -> real playable HTML5 <video> with ZERO manual reload!
+      syncBox.remove();
+      const vid = document.createElement("video");
+      vid.controls = true;
+      vid.playsInline = true;
+      vid.setAttribute("webkit-playsinline", "");
+      vid.preload = "metadata";
+      vid.src = part.video_url;
+      vid.onerror = () => handleVideoFallback(vid, part.gdrive_web_link || "", j.qa_sheet_url || "");
+      stageEl.prepend(vid);
+      toast(`Video "${j.title}" đã đồng bộ 100% — bấm xem ngay!`);
+    } else if (!part.video_url && syncBox) {
+      const pct = Number(part.sync_pct || 0);
+      const pctEl = document.getElementById(`sync-pct-${part.id}`);
+      const barEl = document.getElementById(`sync-bar-${part.id}`);
+      const stgEl = document.getElementById(`sync-stage-${part.id}`);
+      if (pctEl) pctEl.textContent = pct > 0 ? `${pct}%` : "...";
+      if (barEl) {
+        barEl.classList.toggle("indeterminate", pct <= 0);
+        barEl.style.width = `${Math.max(4, pct)}%`;
+      }
+      if (stgEl) stgEl.textContent = part.sync_stage || "Đang chờ PC đồng bộ preview...";
+    }
+  }
+}
+
+let _pollTimer = null;
+let _pollMs = 3500;
+function adjustPollCadence() {
+  const needsFast = state.view === "review" && state.jobs.some(
+    j => j.status === "PENDING_APPROVAL" && (j.parts || []).some(p => !p.video_url)
+  );
+  const targetMs = needsFast ? 1500 : 3500;
+  if (targetMs !== _pollMs || !_pollTimer) {
+    _pollMs = targetMs;
+    if (_pollTimer) clearInterval(_pollTimer);
+    _pollTimer = setInterval(refreshAll, _pollMs);
+  }
 }
 
 function metricBar(label, val) {
@@ -1232,4 +1300,4 @@ if (["ideas", "review", "schedule", "settings"].includes(initHash)) {
 }
 renderInitialSkeletons();
 refreshAll();
-setInterval(refreshAll, 3500);
+adjustPollCadence();

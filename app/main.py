@@ -7,6 +7,7 @@ import json
 import mimetypes
 import shutil
 import socket
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -145,6 +146,29 @@ def api_get_media_blob(blob_key: str):
     )
 
 
+# Real-time in-memory preview sync progress: key = f"{job_id}:{part_index}"
+PREVIEW_SYNC_STATE: dict[str, dict[str, Any]] = {}
+
+
+def _set_sync_progress(job_id: str, part_index: int, pct: int, stage: str) -> None:
+    key = f"{job_id}:{part_index}"
+    PREVIEW_SYNC_STATE[key] = {
+        "pct": max(0, min(100, int(pct))),
+        "stage": stage,
+        "updated_at": time.time(),
+    }
+
+
+def _get_sync_progress(job_id: str, part_index: int, has_local: bool) -> tuple[int, str, bool]:
+    if has_local:
+        return 100, "Sẵn sàng", False
+    st = PREVIEW_SYNC_STATE.get(f"{job_id}:{part_index}")
+    if st and (time.time() - float(st.get("updated_at", 0))) < 90.0:
+        pct = int(st.get("pct", 0))
+        return pct, str(st.get("stage") or "Đang đồng bộ preview..."), pct < 100
+    return 0, "Đang chờ PC đồng bộ preview...", False
+
+
 def _decorate_job(j: dict[str, Any]) -> dict[str, Any]:
     j["image_urls"] = [_to_media_url(p) for p in j.get("image_paths", []) if _to_media_url(p)]
     j["qa_sheet_url"] = _to_media_url(j.get("qa_sheet_path"))
@@ -154,6 +178,10 @@ def _decorate_job(j: dict[str, Any]) -> dict[str, Any]:
         p["video_url"] = f"/api/parts/{p['id']}/stream" if has_local else None
         fid = p.get("gdrive_file_id")
         p["drive_embed_url"] = f"https://drive.google.com/file/d/{fid}/preview" if fid else None
+        pct, stage, active = _get_sync_progress(j["id"], int(p.get("part_index") or 1), has_local)
+        p["sync_pct"] = pct
+        p["sync_stage"] = stage
+        p["sync_active"] = active
     return j
 
 
@@ -551,8 +579,20 @@ class WorkerCompleteReq(BaseModel):
     parts: list[dict[str, Any]] = []
 
 
+class SyncProgressReq(BaseModel):
+    pct: int = 0
+    stage: str = "Đang đồng bộ preview..."
+
+
+@app.post("/api/worker/jobs/{job_id}/parts/{part_index}/sync-progress")
+def api_worker_sync_progress(job_id: str, part_index: int, req: SyncProgressReq):
+    _set_sync_progress(job_id, part_index, req.pct, req.stage)
+    return {"ok": True, "pct": req.pct, "stage": req.stage}
+
+
 @app.post("/api/worker/jobs/{job_id}/parts/{part_index}/video")
 async def api_worker_upload_part_video(
+    request: Request,
     job_id: str,
     part_index: int,
     file: UploadFile = File(...),
@@ -563,8 +603,29 @@ async def api_worker_upload_part_video(
     job_dir = STAGING_DIR / j["batch_id"] / job_id
     job_dir.mkdir(parents=True, exist_ok=True)
     dest = job_dir / f"part_{part_index}.mp4"
-    with dest.open("wb") as f:
-        shutil.copyfileobj(file.file, f)
+    tmp_dest = job_dir / f"part_{part_index}.mp4.tmp"
+
+    try:
+        total_bytes = int(request.headers.get("content-length") or 0)
+    except Exception:
+        total_bytes = 0
+    received = 0
+    _set_sync_progress(job_id, part_index, 25, "Đang tải video preview lên server...")
+
+    with tmp_dest.open("wb") as f:
+        while True:
+            chunk = await file.read(65536)
+            if not chunk:
+                break
+            f.write(chunk)
+            received += len(chunk)
+            if total_bytes > 0:
+                pct = min(98, 25 + int((received / total_bytes) * 73))
+                _set_sync_progress(job_id, part_index, pct, f"Đang tải preview ({pct}%)...")
+            else:
+                _set_sync_progress(job_id, part_index, 65, "Đang tải preview...")
+
+    tmp_dest.replace(dest)
     with db.get_conn() as conn:
         conn.execute(
             "UPDATE video_parts SET file_path = ? WHERE job_id = ? AND part_index = ?",
@@ -575,6 +636,7 @@ async def api_worker_upload_part_video(
             (job_id, part_index),
         ).fetchone()
     pid = row["id"] if row else ""
+    _set_sync_progress(job_id, part_index, 100, "Sẵn sàng")
     return {"ok": True, "part_id": pid, "video_url": f"/api/parts/{pid}/stream" if pid else None}
 
 

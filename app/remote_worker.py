@@ -380,6 +380,13 @@ def cmd_push(args: argparse.Namespace) -> None:
         for p in rr.get("parts") or []:
             src = Path(p.get("file_path") or "")
             if src.exists():
+                try:
+                    client.post(
+                        f"/api/worker/jobs/{args.job_id}/parts/{p['part_index']}/sync-progress",
+                        json={"pct": 15, "stage": "Đang nén bản preview mobile..."},
+                    )
+                except Exception:
+                    pass
                 prev = _make_mobile_preview(src, work_dir / f"preview_part_{p['part_index']}.mp4")
                 with prev.open("rb") as vf:
                     client.post(

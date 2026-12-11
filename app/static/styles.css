@@ -343,7 +343,7 @@ main {
 }
 .acc-scent.ok { background: var(--ok-soft); color: var(--ok); }
 
-/* Graceful Video Fallback inside 9:16 Stage */
+/* Graceful Video Fallback + Live Sync Progress inside 9:16 Stage */
 .video-fallback {
   height: 100%;
   display: flex;
@@ -351,10 +351,39 @@ main {
   align-items: center;
   justify-content: center;
   gap: 12px;
-  padding: 20px;
+  padding: 22px;
   text-align: center;
   color: #e4e4e7;
   background: radial-gradient(circle at 50% 35%, #18181f 0%, #070709 100%);
+}
+.sync-pct-big {
+  font-family: var(--font-mono);
+  font-size: 32px;
+  font-weight: 700;
+  color: #ffffff;
+  line-height: 1;
+}
+.sync-track {
+  width: 78%;
+  max-width: 240px;
+  height: 7px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+.sync-fill {
+  height: 100%;
+  border-radius: 99px;
+  background: linear-gradient(90deg, var(--brand), #f59e0b);
+  transition: width 0.35s ease;
+}
+.sync-fill.indeterminate {
+  width: 38% !important;
+  animation: vg-indet 1.4s ease-in-out infinite;
+}
+@keyframes vg-indet {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(280%); }
 }
 .btn svg { width: 15px; height: 15px; flex-shrink: 0; }
 

@@ -322,12 +322,30 @@ def _sync_missing_previews(client: httpx.Client) -> None:
                     continue
                 cand = work_dir / f"preview_part_{pidx}.mp4"
                 if not cand.exists():
-                    cand = work_dir / f"part_{pidx}.mp4"
+                    raw_mp4 = work_dir / f"part_{pidx}.mp4"
+                    if raw_mp4.exists():
+                        try:
+                            client.post(
+                                f"/api/worker/jobs/{jid}/parts/{pidx}/sync-progress",
+                                json={"pct": 15, "stage": "PC đang nén bản preview mobile..."},
+                            )
+                        except Exception:
+                            pass
+                        from app.remote_worker import _make_mobile_preview
+                        cand = _make_mobile_preview(raw_mp4, cand)
                 if cand.exists():
+                    try:
+                        client.post(
+                            f"/api/worker/jobs/{jid}/parts/{pidx}/sync-progress",
+                            json={"pct": 25, "stage": "PC đang đẩy preview lên server..."},
+                        )
+                    except Exception:
+                        pass
                     with open(cand, "rb") as fp:
                         up = client.post(
                             f"/api/worker/jobs/{jid}/parts/{pidx}/video",
                             files={"file": (cand.name, fp, "video/mp4")},
+                            timeout=90.0,
                         )
                     if up.status_code == 200:
                         print(f"[AgentDaemon] Auto-restored preview for {jid} part {pidx}", flush=True)
@@ -380,7 +398,7 @@ def run_daemon(
         while True:
             try:
                 now_ts = time.time()
-                if not (active_desktop_conv or active_cli) and (now_ts - last_preview_sync > 300.0):
+                if not (active_desktop_conv or active_cli) and (now_ts - last_preview_sync > 12.0):
                     _sync_missing_previews(client)
                     last_preview_sync = now_ts
                 # 1. Check whether active Desktop worker finished
