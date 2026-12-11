@@ -3,7 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>VideoGen Studio</title>
+  <title>HusVeo</title>
+  <link rel="icon" type="image/png" href="/static/favicon.png" />
+  <link rel="apple-touch-icon" href="/static/husveo-icon.png" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -11,10 +13,8 @@
   <header class="topbar">
     <div class="topbar-inner">
       <a class="brand" href="#ideas" onclick="switchView('ideas'); return false;">
-        <span class="brand-dot">
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
-        </span>
-        <span class="brand-name">VideoGen</span>
+        <img class="brand-logo" src="/static/husveo-icon.png" alt="HusVeo" />
+        <span class="brand-name">HusVeo</span>
       </a>
 
       <nav class="desktop-tabs" aria-label="Điều hướng chính">
@@ -55,28 +55,28 @@
     <section id="view-ideas" class="view active">
       <div class="ideas-toolbar">
         <div class="control-pair">
-          <select id="batch-select" class="ctrl-select" onchange="selectBatch(this.value)" aria-label="Chọn batch"></select>
+          <select id="batch-select" class="ctrl-select" onchange="selectBatch(this.value)" aria-label="Lọc theo batch"></select>
           <button type="button" class="icon-btn ctrl-square" onclick="openNewBatchModal()" title="Tạo batch mới" aria-label="Tạo batch mới">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14M5 12h14"/></svg>
           </button>
         </div>
 
-        <div class="control-pair">
-          <select id="run-agent-select" class="ctrl-select" onchange="updateRunButtonState()" aria-label="Chọn Agent chạy"></select>
+        <div class="control-pair" id="pc-run-pair">
+          <select id="run-agent-select" class="ctrl-select" onchange="updateRunButtonState()" aria-label="Chọn máy PC chạy ngay"></select>
           <button type="button" id="btn-run-batch" class="btn btn-primary ctrl-run" onclick="runSelectedBatch()">
             <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
-            <span id="btn-run-batch-lbl">Chạy</span>
-          </button>
-          <button type="button" id="btn-run-cloud" class="btn ctrl-cloud" onclick="runSelectedBatch('cloud')" title="Đặt chạy Cloud 1 lần (tự xóa sau khi xong)">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
-            <span id="btn-run-cloud-lbl">Cloud</span>
+            <span id="btn-run-batch-lbl">Chạy PC</span>
           </button>
         </div>
       </div>
 
-      <div id="cloud-dispatch-banner" style="display:none;align-items:center;justify-content:space-between;gap:10px;padding:9px 12px;margin-bottom:8px;border-radius:10px;background:var(--brand-soft);border:1px solid var(--brand-line);font-size:12.5px;color:var(--ink);">
-        <span id="cloud-dispatch-text">☁ Đã đặt chạy Cloud 1 lần — tự quét và tự xóa lệnh sau khi xong.</span>
-        <button type="button" class="text-link" onclick="cancelCloudDispatch()">Hủy</button>
+      <!-- Live Top-of-the-Hour Cloud Countdown Strip -->
+      <div id="hourly-countdown-bar" class="hourly-strip">
+        <div class="hourly-strip-left">
+          <span class="hourly-dot"></span>
+          <span id="hourly-countdown-txt">☁ Lượt tự render giờ chẵn tiếp theo...</span>
+        </div>
+        <span id="hourly-countdown-pill" class="pill mono">--p</span>
       </div>
 
       <!-- Mobile Trigger for Collapsible Composer (Hidden on Desktop) -->
@@ -99,14 +99,19 @@
               </div>
               <div class="composer-opts-row">
                 <div>
-                  <label class="field-label" for="job-source-provider">Nguồn render</label>
-                  <select id="job-source-provider"></select>
+                  <label class="field-label" for="composer-batch-select">Thuộc Batch</label>
+                  <select id="composer-batch-select"></select>
                 </div>
                 <div>
                   <label class="field-label" for="job-max-part">Max (s)</label>
                   <input id="job-max-part" type="number" min="15" max="90" value="45" />
                 </div>
               </div>
+            </div>
+
+            <div style="margin-top:8px;display:none;" id="composer-source-wrap">
+              <label class="field-label" for="job-source-provider">Nguồn render</label>
+              <select id="job-source-provider"></select>
             </div>
 
             <div style="margin-top:10px;">
@@ -126,7 +131,7 @@
                 <input id="job-images" type="file" accept="image/*" multiple style="display:none;" />
               </div>
 
-              <button type="submit" id="btn-submit-job" class="btn btn-ink composer-submit">Thêm vào batch</button>
+              <button type="submit" id="btn-submit-job" class="btn btn-ink composer-submit">Thêm vào hàng chờ</button>
             </div>
 
             <div id="image-previews" class="thumb-strip"></div>
@@ -612,6 +617,52 @@
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
         <button type="button" class="btn btn-ghost" onclick="closeModal('memory-rule-modal')">Hủy</button>
         <button type="button" id="btn-save-mem-rule" class="btn btn-primary" onclick="saveMemoryRule(this)">Lưu quy tắc</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: EDIT IDEA IN BATCH -->
+  <div id="edit-job-modal" class="modal-bg" onclick="if(event.target===this) closeModal('edit-job-modal')">
+    <div class="modal">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <h3 style="margin:0;">Sửa ý tưởng</h3>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="closeModal('edit-job-modal')">Đóng</button>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        <div>
+          <label class="field-label" for="edit-job-title">Tên ý tưởng game</label>
+          <input id="edit-job-title" type="text" required />
+        </div>
+        <div class="field-row-2">
+          <div>
+            <label class="field-label" for="edit-job-batch">Thuộc Batch</label>
+            <select id="edit-job-batch"></select>
+          </div>
+          <div>
+            <label class="field-label" for="edit-job-max-part">Max (s)</label>
+            <input id="edit-job-max-part" type="number" min="15" max="90" value="45" />
+          </div>
+        </div>
+        <div>
+          <label class="field-label" for="edit-job-brief">Kịch bản</label>
+          <textarea id="edit-job-brief" style="min-height:96px;"></textarea>
+        </div>
+        <div>
+          <label class="field-label">Ảnh minh họa tham chiếu</label>
+          <div id="edit-job-thumbs" class="thumb-strip" style="margin-top:4px;"></div>
+          <div style="margin-top:6px;">
+            <button type="button" class="btn btn-sm" onclick="document.getElementById('edit-job-images').click()">+ Thêm ảnh mới</button>
+            <input id="edit-job-images" type="file" accept="image/*" multiple style="display:none;" onchange="addEditFiles(this.files); this.value='';" />
+          </div>
+        </div>
+        <label style="display:inline-flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;">
+          <input id="edit-job-requeue" type="checkbox" />
+          <span>Đưa lại vào hàng chờ render (QUEUED)</span>
+        </label>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">
+        <button type="button" class="btn btn-ghost" onclick="closeModal('edit-job-modal')">Hủy</button>
+        <button type="button" id="btn-save-edit-job" class="btn btn-primary" onclick="confirmEditJob(this)">Lưu thay đổi</button>
       </div>
     </div>
   </div>

@@ -509,6 +509,28 @@ def get_batch(batch_id: str) -> dict[str, Any] | None:
         return conn.fetchone("SELECT * FROM batches WHERE id = ?", (batch_id,))
 
 
+def rename_batch(batch_id: str, name: str) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        conn.execute("UPDATE batches SET name = ? WHERE id = ?", (name.strip(), batch_id))
+        return conn.fetchone("SELECT * FROM batches WHERE id = ?", (batch_id,))
+
+
+def delete_batch(batch_id: str) -> bool:
+    with get_conn() as conn:
+        row = conn.fetchone("SELECT id FROM batches WHERE id = ?", (batch_id,))
+        if not row:
+            return False
+        jrows = conn.fetchall("SELECT id FROM jobs WHERE batch_id = ?", (batch_id,))
+        for jr in jrows:
+            jid = jr["id"]
+            conn.execute("DELETE FROM publish_tasks WHERE job_id = ?", (jid,))
+            conn.execute("DELETE FROM video_parts WHERE job_id = ?", (jid,))
+            conn.execute("DELETE FROM media_blobs WHERE job_id = ?", (jid,))
+        conn.execute("DELETE FROM jobs WHERE batch_id = ?", (batch_id,))
+        conn.execute("DELETE FROM batches WHERE id = ?", (batch_id,))
+        return True
+
+
 def update_batch_status(
     batch_id: str,
     status: str,
@@ -774,11 +796,27 @@ def update_job(job_id: str, **kwargs: Any) -> None:
         kwargs["qa_report_json"] = json.dumps(kwargs.pop("qa_report"), ensure_ascii=False)
     if "target_account_ids" in kwargs:
         kwargs["target_account_ids_json"] = json.dumps(kwargs.pop("target_account_ids"))
+    if "image_paths" in kwargs:
+        kwargs["image_paths_json"] = json.dumps(kwargs.pop("image_paths"))
     kwargs["updated_at"] = utc_now()
     cols = [f"{k} = ?" for k in kwargs]
     vals = list(kwargs.values()) + [job_id]
     with get_conn() as conn:
         conn.execute(f"UPDATE jobs SET {', '.join(cols)} WHERE id = ?", vals)
+
+
+def delete_job(job_id: str) -> str | None:
+    """Delete a job and all its associated parts, publish tasks, and media blobs. Returns batch_id if found."""
+    with get_conn() as conn:
+        row = conn.fetchone("SELECT batch_id FROM jobs WHERE id = ?", (job_id,))
+        if not row:
+            return None
+        bid = row["batch_id"]
+        conn.execute("DELETE FROM publish_tasks WHERE job_id = ?", (job_id,))
+        conn.execute("DELETE FROM video_parts WHERE job_id = ?", (job_id,))
+        conn.execute("DELETE FROM media_blobs WHERE job_id = ?", (job_id,))
+        conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+        return bid
 
 
 def replace_video_parts(job_id: str, parts: list[dict[str, Any]]) -> list[dict[str, Any]]:

@@ -10,7 +10,7 @@ let state = {
   cloudRunning: [],
   selectedChannelIds: new Set(),
   settings: {},
-  selectedBatchId: null,
+  selectedBatchId: "__ALL__",
   activePartByJob: {},
   safeZoneByJob: {},
   openLogByJob: {},
@@ -20,6 +20,9 @@ let state = {
   memoryFeedbacks: [],
   memoryStats: {},
   editingMemoryRuleId: null,
+  editingJobId: null,
+  editKeepPaths: [],
+  editNewFiles: [],
   stagedFiles: [],
   regenJobId: null,
   settingsLoaded: false,
@@ -213,8 +216,10 @@ async function refreshAll() {
     state.memoryFeedbacks = memRes.feedbacks || [];
     state.memoryStats = memRes.stats || {};
 
-    if (!state.selectedBatchId && state.batches.length) {
-      state.selectedBatchId = state.batches[0].id;
+    if (!state.selectedBatchId) {
+      state.selectedBatchId = "__ALL__";
+    } else if (state.selectedBatchId !== "__ALL__" && !state.batches.some(b => b.id === state.selectedBatchId)) {
+      state.selectedBatchId = "__ALL__";
     }
     if (!state.settingsLoaded) {
       populateSettings();
@@ -261,8 +266,10 @@ function getAgentQuotaSummary(a) {
 
 function renderCounts() {
   const pending = state.jobs.filter(j => j.status === "PENDING_APPROVAL").length;
-  const batchJobs = state.jobs.filter(j => j.batch_id === state.selectedBatchId).length;
-  document.getElementById("tab-cnt-ideas").textContent = batchJobs;
+  const shownJobs = state.selectedBatchId === "__ALL__"
+    ? state.jobs.length
+    : state.jobs.filter(j => j.batch_id === state.selectedBatchId).length;
+  document.getElementById("tab-cnt-ideas").textContent = shownJobs;
   document.getElementById("tab-cnt-review").textContent = pending;
   document.getElementById("tab-cnt-schedule").textContent = state.publishTasks.length;
 
@@ -382,48 +389,71 @@ function isLocalAgentAvailable(selectedAgentId) {
   return state.agents.some(a => a.live_status !== "OFFLINE" && a.kind !== "antigravity_cloud");
 }
 
+function updateHourlyCountdown() {
+  const bar = document.getElementById("hourly-countdown-bar");
+  const txt = document.getElementById("hourly-countdown-txt");
+  const pill = document.getElementById("hourly-countdown-pill");
+  if (!bar || !txt || !pill) return;
+
+  // Next exact top-of-the-hour (:00) in Vietnam UTC+7 (matches Antigravity Cloud Every hour cadence)
+  const now = new Date();
+  const vnMs = now.getTime() + (now.getTimezoneOffset() + 420) * 60000;
+  const vnNow = new Date(vnMs);
+  const minsLeft = Math.max(1, 60 - vnNow.getMinutes());
+  const nextHour = (vnNow.getHours() + 1) % 24;
+  const nextHH = String(nextHour).padStart(2, "0") + ":00";
+
+  const queuedCnt = state.jobs.filter(j =>
+    (j.source_mode || "auto_code") === "auto_code" &&
+    ["QUEUED", "FAILED", "QA_FAILED", "REPAIRING"].includes(j.status)
+  ).length;
+  const cloudAuto = state.settings.cloud_auto_pick_queued !== false;
+  const cloudRunning = (state.cloudRunning || []).length > 0;
+  const cloudOnline = state.agents.filter(a => a.kind === "antigravity_cloud" && a.live_status !== "OFFLINE").length;
+
+  if (cloudRunning) {
+    bar.classList.add("is-active");
+    txt.innerHTML = `<strong>☁ Cloud đang render</strong> · còn <strong>${queuedCnt}</strong> video trong hàng chờ`;
+    pill.textContent = "Đang chạy";
+    pill.className = "pill brand mono";
+  } else if (!cloudAuto) {
+    bar.classList.remove("is-active");
+    txt.innerHTML = `☁ Tự render giờ chẵn đang tắt · <strong>${queuedCnt}</strong> video chờ (bật trong Cài đặt)`;
+    pill.textContent = "Đang tắt";
+    pill.className = "pill mono";
+  } else if (queuedCnt > 0) {
+    bar.classList.add("is-active");
+    const cNote = cloudOnline > 0 ? `${cloudOnline} Cloud` : "Cloud";
+    txt.innerHTML = `☁ <strong>${cNote}</strong> tự chạy lúc <strong>${nextHH}</strong> · <strong>${queuedCnt}</strong> video trong hàng chờ`;
+    pill.textContent = `Còn ${minsLeft}p`;
+    pill.className = "pill brand mono";
+  } else {
+    bar.classList.remove("is-active");
+    txt.innerHTML = `☁ Quét hàng chờ giờ chẵn tiếp theo lúc <strong>${nextHH}</strong> · Hàng chờ trống`;
+    pill.textContent = `Còn ${minsLeft}p`;
+    pill.className = "pill ok mono";
+  }
+}
+
 function updateRunButtonState() {
   const sel = document.getElementById("run-agent-select");
   const btn = document.getElementById("btn-run-batch");
   const lbl = document.getElementById("btn-run-batch-lbl");
-  const cBtn = document.getElementById("btn-run-cloud");
-  const cLbl = document.getElementById("btn-run-cloud-lbl");
-  const banner = document.getElementById("cloud-dispatch-banner");
-  const bannerTxt = document.getElementById("cloud-dispatch-text");
+  const pair = document.getElementById("pc-run-pair");
+  updateHourlyCountdown();
   if (!btn) return;
 
   const val = sel ? sel.value : "any";
   const localOk = isLocalAgentAvailable(val);
 
+  if (pair) {
+    pair.style.display = localOk ? "flex" : "none";
+  }
   if (localOk) {
     btn.disabled = false;
     btn.classList.add("btn-primary");
-    btn.title = "Gửi lệnh chạy ngay xuống PC / Agent đang online";
-    if (lbl) lbl.textContent = "Chạy";
-  } else {
-    btn.disabled = true;
-    btn.classList.remove("btn-primary");
-    btn.title = "Không có PC / Agent online — dùng nút Cloud bên cạnh";
-    if (lbl) lbl.textContent = "PC tắt";
-  }
-
-  if (cBtn) {
-    cBtn.disabled = false;
-    // Highlight Cloud button as primary terracotta when no local PC is online!
-    cBtn.classList.toggle("btn-primary", !localOk);
-    if (cLbl) cLbl.textContent = state.cloudPending.length ? "Chờ Cloud" : "Cloud";
-  }
-
-  if (banner) {
-    if (state.cloudRunning.length) {
-      banner.style.display = "flex";
-      if (bannerTxt) bannerTxt.textContent = `☁ Antigravity Cloud đang xử lý ${state.cloudRunning.length} lệnh...`;
-    } else if (state.cloudPending.length) {
-      banner.style.display = "flex";
-      if (bannerTxt) bannerTxt.textContent = `☁ Đã đặt chạy Cloud 1 lần (${state.cloudPending.length}) — tự quét và tự xóa sau khi xong.`;
-    } else {
-      banner.style.display = "none";
-    }
+    btn.title = "Gửi lệnh chạy ngay trên máy PC đang online (không cần đợi giờ chẵn)";
+    if (lbl) lbl.textContent = "Chạy PC";
   }
 }
 
@@ -493,8 +523,8 @@ function renderAgents() {
           </div>
           <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;">
             ${isCloud
-              ? `<button type="button" class="btn btn-primary btn-sm" onclick="runSelectedBatch('cloud')">Chạy Cloud</button>`
-              : `<button type="button" class="btn btn-primary btn-sm" ${a.live_status === "OFFLINE" ? 'disabled title="Agent đang offline"' : ""} onclick="triggerAgentNow('${esc(a.id)}', this)">${a.live_status === "OFFLINE" ? "Offline" : "Chạy"}</button>`}
+              ? `<span class="pill mono">Giờ chẵn</span>`
+              : `<button type="button" class="btn btn-primary btn-sm" ${a.live_status === "OFFLINE" ? 'disabled title="Agent đang offline"' : ""} onclick="triggerAgentNow('${esc(a.id)}', this)">${a.live_status === "OFFLINE" ? "Offline" : "Chạy PC"}</button>`}
             ${a.live_status === "OFFLINE" ? `<button type="button" class="btn btn-danger-ghost btn-sm" onclick="deleteAgent('${esc(a.id)}')">Xóa</button>` : ""}
           </div>
         </div>
@@ -613,113 +643,179 @@ function toggleChannel(accId) {
 
 function renderBatchSelect() {
   const sel = document.getElementById("batch-select");
+  const compSel = document.getElementById("composer-batch-select");
+  const totalJobs = state.jobs.length;
   if (!state.batches.length) {
-    sel.innerHTML = `<option value="">Chưa có batch</option>`;
+    if (sel) sel.innerHTML = `<option value="__ALL__">Chưa có batch</option>`;
+    if (compSel) compSel.innerHTML = `<option value="">Tự tạo batch mới</option>`;
     return;
   }
-  sel.innerHTML = state.batches.map(b =>
-    `<option value="${b.id}" ${b.id === state.selectedBatchId ? "selected" : ""}>${esc(b.name)} (${b.job_count || 0})</option>`
-  ).join("");
+  if (sel) {
+    sel.innerHTML = [
+      `<option value="__ALL__" ${state.selectedBatchId === "__ALL__" ? "selected" : ""}>Tất cả Batch · gom nhóm (${totalJobs})</option>`,
+      ...state.batches.map(b =>
+        `<option value="${b.id}" ${b.id === state.selectedBatchId ? "selected" : ""}>${esc(b.name)} (${b.job_count || 0})</option>`
+      ),
+    ].join("");
+  }
+  if (compSel) {
+    const curVal = compSel.value;
+    const preferred = (state.selectedBatchId && state.selectedBatchId !== "__ALL__")
+      ? state.selectedBatchId
+      : (state.batches.some(b => b.id === curVal) ? curVal : state.batches[0].id);
+    compSel.innerHTML = state.batches.map(b =>
+      `<option value="${b.id}" ${b.id === preferred ? "selected" : ""}>${esc(b.name)}</option>`
+    ).join("");
+  }
 }
 
 function selectBatch(id) {
-  state.selectedBatchId = id;
+  state.selectedBatchId = id || "__ALL__";
   renderCounts();
+  renderBatchSelect();
   renderJobsList();
+}
+
+function renderSingleJobRow(j) {
+  const thumb = j.image_urls && j.image_urls.length
+    ? `<img src="${j.image_urls[0]}" alt="" />`
+    : esc((j.title || "H")[0].toUpperCase());
+  const isDropin = j.source_mode === "external_dropin";
+  const isRunning = ["CODING", "RENDERING", "QA_REVIEW", "REPAIRING", "UPLOADING_GDRIVE"].includes(j.status);
+  const lastLog = j.logs && j.logs.length ? j.logs[j.logs.length - 1] : null;
+  const logOpen = !!state.openLogByJob[j.id];
+
+  const selAgent = document.getElementById("run-agent-select")?.value || "any";
+  const localOk = isLocalAgentAvailable(selAgent);
+  let actionHtml = "";
+  if (j.status === "PENDING_APPROVAL") {
+    actionHtml = `<button class="btn btn-primary btn-sm" onclick="switchView('review')">Duyệt →</button>`;
+  } else if (j.status === "QUEUED") {
+    actionHtml = localOk
+      ? `<button class="btn btn-sm" onclick="rerunJob('${j.id}', this)">Chạy PC</button>`
+      : `<span class="pill">Chờ giờ chẵn</span>`;
+  } else if (j.status === "FAILED" || j.status === "QA_FAILED" || j.status === "REJECTED") {
+    actionHtml = `<button class="btn btn-sm" onclick="requeueJob('${j.id}', this)">Đưa hàng chờ</button>`;
+  } else if (j.status === "APPROVED" && j.gdrive_folder_url) {
+    actionHtml = `<a class="btn btn-sm" href="${esc(j.gdrive_folder_url)}" target="_blank">Drive ↗</a>`;
+  }
+
+  return `
+    <div class="list-row">
+      <div class="list-row-main">
+        <div class="row-thumb">${thumb}</div>
+        <div style="min-width:0;flex:1;">
+          <div class="row-head-line">
+            <span class="row-title-text">${esc(j.title)}</span>
+            ${pillHtml(j.status)}
+          </div>
+          <p class="row-brief">${esc(j.brief)}</p>
+          <div class="row-meta">
+            <span class="mono">${j.num_parts ? `${j.num_parts}p · ${j.total_duration}s` : `Max ${j.max_part_sec}s`}</span>
+            ${j.qa_score != null ? `<span class="mono" style="color:var(--ok);font-weight:700;">· ${j.qa_score}/100</span>` : ""}
+            ${j.winner ? `<span>· <strong>${esc(j.winner)}</strong></span>` : ""}
+            ${j.logs && j.logs.length ? `<button type="button" class="log-toggle" onclick="toggleLog('${j.id}')">${logOpen ? "Ẩn log" : "Log"}</button>` : ""}
+            <span class="row-crud-links">
+              <button type="button" class="text-link" onclick="openEditJob('${j.id}')">Sửa</button>
+              <button type="button" class="text-link" style="color:var(--danger);" onclick="deleteJob('${j.id}', this)">Xóa</button>
+            </span>
+          </div>
+
+          ${isRunning && lastLog ? `<div class="mini-progress">${esc(lastLog.msg)}</div>` : ""}
+          ${j.feedback_history && j.feedback_history.length ? `
+            <div class="fb-inline-box">
+              <div class="fb-history-title">Feedback tích lũy (${j.feedback_history.length})</div>
+              ${j.feedback_history.slice(-3).map(f => `<div class="fb-item"><span class="fb-ver">v${esc(f.attempt || 1)}</span><span>${esc(f.text)}</span></div>`).join("")}
+            </div>` : ""}
+          ${j.error_message ? `<div class="row-err">${esc(j.error_message)}</div>` : ""}
+
+          ${j.logs && j.logs.length ? `
+            <div class="log-drawer ${logOpen ? "open" : ""}">
+              ${j.logs.slice(-8).map(l => `<div>[${esc(l.stage)}] ${esc(l.msg)}</div>`).join("")}
+            </div>` : ""}
+
+          ${isDropin && j.status === "AWAITING_VIDEO" ? `
+            <details class="mini-acc" style="margin-top:8px;border-top:none;padding-top:0;">
+              <summary style="min-height:28px;font-size:12.5px;"><span>Nạp file .mp4 từ Flow / Muse</span><span class="chev">▾</span></summary>
+              <div class="dropin-strip" style="margin-top:6px;">
+                <div class="dropin-links">
+                  <button type="button" class="text-link" onclick="copyText(${JSON.stringify(j.external_prompt || "")})">Copy prompt EN</button>
+                  <span style="color:var(--line-strong);">·</span>
+                  <a class="text-link" href="https://labs.google/fx/tools/flow" target="_blank">Flow ↗</a>
+                  <span style="color:var(--line-strong);">·</span>
+                  <a class="text-link" href="https://muse.ai" target="_blank">Muse ↗</a>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                  <input id="win-${j.id}" type="text" placeholder="Bên thắng (EN)" style="flex:1;min-width:120px;" />
+                  <input id="raw-${j.id}" type="file" accept="video/mp4,video/quicktime,video/webm" style="flex:1.4;min-width:160px;padding:7px;" />
+                  <button type="button" class="btn btn-ink btn-sm" onclick="uploadRawVideo('${j.id}')">Xử lý .mp4</button>
+                </div>
+              </div>
+            </details>` : ""}
+        </div>
+      </div>
+      ${actionHtml ? `<div class="row-actions">${actionHtml}</div>` : ""}
+    </div>
+  `;
 }
 
 function renderJobsList() {
   const wrap = document.getElementById("jobs-list");
   const eyebrow = document.getElementById("queue-eyebrow");
-  const jobs = state.jobs.filter(j => j.batch_id === state.selectedBatchId);
-  eyebrow.textContent = `Trong batch này (${jobs.length})`;
+  const showAll = state.selectedBatchId === "__ALL__";
 
-  if (!jobs.length) {
-    wrap.innerHTML = `
-      <div class="empty">
-        <h3>Chưa có ý tưởng nào</h3>
-        <p>Nhập tên game, mô tả kịch bản và ảnh minh họa ở trên để bắt đầu.</p>
-      </div>`;
+  if (showAll) {
+    eyebrow.textContent = `Hàng đợi gom theo Batch (${state.jobs.length} ý tưởng · ${state.batches.length} batch)`;
+    if (!state.batches.length) {
+      wrap.innerHTML = `
+        <div class="empty">
+          <h3>Chưa có ý tưởng nào</h3>
+          <p>Nhập tên game, mô tả kịch bản và ảnh minh họa ở trên để thêm vào hàng chờ.</p>
+        </div>`;
+      return;
+    }
+    const selAgent = document.getElementById("run-agent-select")?.value || "any";
+    const localOk = isLocalAgentAvailable(selAgent);
+    wrap.innerHTML = state.batches.map(b => {
+      const bJobs = state.jobs.filter(j => j.batch_id === b.id);
+      const qCnt = bJobs.filter(j => ["QUEUED", "FAILED", "QA_FAILED", "REPAIRING"].includes(j.status)).length;
+      const pCnt = bJobs.filter(j => j.status === "PENDING_APPROVAL").length;
+      return `
+        <details class="batch-group" open>
+          <summary>
+            <div class="batch-group-title">
+              <span>${esc(b.name)}</span>
+              ${qCnt > 0 ? `<span class="pill brand">${qCnt} chờ</span>` : ""}
+              ${pCnt > 0 ? `<span class="pill ok">${pCnt} duyệt</span>` : ""}
+              <span class="muted-sm mono">${bJobs.length} video</span>
+            </div>
+            <div class="batch-group-actions" onclick="event.stopPropagation()">
+              ${localOk && qCnt > 0 ? `<button type="button" class="text-link" onclick="runBatchById('${b.id}', this)">Chạy PC</button>` : ""}
+              <button type="button" class="text-link" onclick="renameBatchPrompt('${b.id}', ${JSON.stringify(b.name)})">Đổi tên</button>
+              <button type="button" class="text-link" style="color:var(--danger);" onclick="deleteBatchConfirm('${b.id}', ${JSON.stringify(b.name)}, ${bJobs.length})">Xóa</button>
+            </div>
+          </summary>
+          <div class="batch-group-body">
+            ${bJobs.length ? bJobs.map(renderSingleJobRow).join("") : `<div class="muted-sm" style="padding:12px 0;">Batch trống — chọn batch này khi thêm ý tưởng mới.</div>`}
+          </div>
+        </details>
+      `;
+    }).join("");
     return;
   }
 
-  wrap.innerHTML = jobs.map(j => {
-    const thumb = j.image_urls && j.image_urls.length
-      ? `<img src="${j.image_urls[0]}" alt="" />`
-      : esc((j.title || "G")[0].toUpperCase());
-    const isDropin = j.source_mode === "external_dropin";
-    const isRunning = ["CODING", "RENDERING", "QA_REVIEW", "REPAIRING", "UPLOADING_GDRIVE"].includes(j.status);
-    const lastLog = j.logs && j.logs.length ? j.logs[j.logs.length - 1] : null;
-    const logOpen = !!state.openLogByJob[j.id];
-
-    const selAgent = document.getElementById("run-agent-select")?.value || "any";
-    const localOk = isLocalAgentAvailable(selAgent);
-    const runLabel = localOk ? "Chạy ngay" : "Chạy Cloud";
-    let actionHtml = "";
-    if (j.status === "PENDING_APPROVAL") {
-      actionHtml = `<button class="btn btn-primary btn-sm" onclick="switchView('review')">Xem &amp; Duyệt →</button>`;
-    } else if (j.status === "QUEUED") {
-      actionHtml = `<button class="btn btn-sm" onclick="rerunJob('${j.id}', this)">${runLabel}</button>`;
-    } else if (j.status === "FAILED" || j.status === "QA_FAILED") {
-      actionHtml = `<button class="btn btn-sm" onclick="rerunJob('${j.id}', this)">${localOk ? "Chạy lại" : "Chạy Cloud"}</button>`;
-    } else if (j.status === "APPROVED" && j.gdrive_folder_url) {
-      actionHtml = `<a class="btn btn-sm" href="${esc(j.gdrive_folder_url)}" target="_blank">Drive ↗</a>`;
-    }
-
-    return `
-      <div class="list-row">
-        <div class="list-row-main">
-          <div class="row-thumb">${thumb}</div>
-          <div style="min-width:0;flex:1;">
-            <div class="row-head-line">
-              <span class="row-title-text">${esc(j.title)}</span>
-              ${pillHtml(j.status)}
-            </div>
-            <p class="row-brief">${esc(j.brief)}</p>
-            <div class="row-meta">
-              <span class="mono">${j.num_parts ? `${j.num_parts}p · ${j.total_duration}s` : `Max ${j.max_part_sec}s`}</span>
-              ${j.qa_score != null ? `<span class="mono" style="color:var(--ok);font-weight:700;">· ${j.qa_score}/100</span>` : ""}
-              ${j.winner ? `<span>· <strong>${esc(j.winner)}</strong></span>` : ""}
-              ${j.logs && j.logs.length ? `<button type="button" class="log-toggle" onclick="toggleLog('${j.id}')">${logOpen ? "Ẩn log" : "Log"}</button>` : ""}
-            </div>
-
-            ${isRunning && lastLog ? `<div class="mini-progress">${esc(lastLog.msg)}</div>` : ""}
-            ${j.feedback_history && j.feedback_history.length ? `
-              <div class="fb-inline-box">
-                <div class="fb-history-title">Feedback tích lũy (${j.feedback_history.length})</div>
-                ${j.feedback_history.slice(-3).map(f => `<div class="fb-item"><span class="fb-ver">v${esc(f.attempt || 1)}</span><span>${esc(f.text)}</span></div>`).join("")}
-              </div>` : ""}
-            ${j.error_message ? `<div class="row-err">${esc(j.error_message)}</div>` : ""}
-
-            ${j.logs && j.logs.length ? `
-              <div class="log-drawer ${logOpen ? "open" : ""}">
-                ${j.logs.slice(-8).map(l => `<div>[${esc(l.stage)}] ${esc(l.msg)}</div>`).join("")}
-              </div>` : ""}
-
-            ${isDropin && j.status === "AWAITING_VIDEO" ? `
-              <details class="mini-acc" style="margin-top:8px;border-top:none;padding-top:0;">
-                <summary style="min-height:28px;font-size:12.5px;"><span>Nạp file .mp4 từ Flow / Muse</span><span class="chev">▾</span></summary>
-                <div class="dropin-strip" style="margin-top:6px;">
-                  <div class="dropin-links">
-                    <button type="button" class="text-link" onclick="copyText(${JSON.stringify(j.external_prompt || "")})">Copy prompt EN</button>
-                    <span style="color:var(--line-strong);">·</span>
-                    <a class="text-link" href="https://labs.google/fx/tools/flow" target="_blank">Flow ↗</a>
-                    <span style="color:var(--line-strong);">·</span>
-                    <a class="text-link" href="https://muse.ai" target="_blank">Muse ↗</a>
-                  </div>
-                  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-                    <input id="win-${j.id}" type="text" placeholder="Bên thắng (EN)" style="flex:1;min-width:120px;" />
-                    <input id="raw-${j.id}" type="file" accept="video/mp4,video/quicktime,video/webm" style="flex:1.4;min-width:160px;padding:7px;" />
-                    <button type="button" class="btn btn-ink btn-sm" onclick="uploadRawVideo('${j.id}')">Xử lý .mp4</button>
-                  </div>
-                </div>
-              </details>` : ""}
-          </div>
-        </div>
-        ${actionHtml ? `<div class="row-actions">${actionHtml}</div>` : ""}
-      </div>
-    `;
-  }).join("");
+  const jobs = state.jobs.filter(j => j.batch_id === state.selectedBatchId);
+  const curBatch = state.batches.find(b => b.id === state.selectedBatchId);
+  eyebrow.textContent = `${curBatch ? curBatch.name : "Batch"} (${jobs.length})`;
+  if (!jobs.length) {
+    wrap.innerHTML = `
+      <div class="empty">
+        <h3>Chưa có ý tưởng nào trong batch này</h3>
+        <p>Nhập tên game, mô tả kịch bản và ảnh minh họa ở trên để thêm vào hàng chờ.</p>
+      </div>`;
+    return;
+  }
+  wrap.innerHTML = jobs.map(renderSingleJobRow).join("");
 }
 
 function toggleLog(jobId) {
@@ -1013,20 +1109,27 @@ async function submitJob(ev) {
   ev.preventDefault();
   const btn = document.getElementById("btn-submit-job");
   await withActionLock("submit-job", btn, "Đang thêm...", async () => {
-    if (!state.selectedBatchId) {
+    let targetBatchId = document.getElementById("composer-batch-select")?.value || "";
+    if (!targetBatchId && state.selectedBatchId && state.selectedBatchId !== "__ALL__") {
+      targetBatchId = state.selectedBatchId;
+    }
+    if (!targetBatchId && state.batches.length) {
+      targetBatchId = state.batches[0].id;
+    }
+    if (!targetBatchId) {
       const b = await api("/api/batches", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name: `Batch ${new Date().toLocaleDateString("vi-VN")}` }),
       });
-      state.selectedBatchId = b.id;
+      targetBatchId = b.id;
     }
-    const providerId = document.getElementById("job-source-provider").value || "src_antigravity";
+    const providerId = document.getElementById("job-source-provider")?.value || "src_antigravity";
     const srcObj = state.videoSources.find(s => s.id === providerId);
     const mode = (srcObj && srcObj.kind === "flow_dropin") ? "external_dropin" : "auto_code";
     const plats = state.settings.default_platforms || ["youtube_shorts", "tiktok"];
     const fd = new FormData();
-    fd.append("batch_id", state.selectedBatchId);
+    fd.append("batch_id", targetBatchId);
     fd.append("title", document.getElementById("job-title").value);
     fd.append("brief", document.getElementById("job-brief").value);
     fd.append("max_part_sec", document.getElementById("job-max-part").value);
@@ -1043,29 +1146,173 @@ async function submitJob(ev) {
       state.stagedFiles = [];
       renderThumbs();
       toggleComposer(false);
-      toast("Đã thêm vào batch");
+      toast("Đã thêm vào hàng chờ — Cloud sẽ tự render ở giờ chẵn tiếp theo.");
       await refreshAll();
     } catch (e) { toast(e.message); }
   });
 }
 
-async function runSelectedBatch(forceAgentId) {
-  if (!state.selectedBatchId) return toast("Tạo hoặc chọn 1 batch trước.");
-  const isCloud = forceAgentId === "cloud";
-  const btn = document.getElementById(isCloud ? "btn-run-cloud" : "btn-run-batch");
-  const agentId = isCloud ? "cloud" : (document.getElementById("run-agent-select")?.value || "any");
-  await withActionLock(isCloud ? "run-cloud" : "run-batch", btn, "Đang gửi...", async () => {
+async function runBatchById(batchId, btnEl) {
+  const agentId = document.getElementById("run-agent-select")?.value || "any";
+  await withActionLock(`run-batch:${batchId}`, btnEl, "Đang gửi...", async () => {
     try {
-      const r = await api(`/api/batches/${state.selectedBatchId}/run`, {
+      const r = await api(`/api/batches/${batchId}/run`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ agent_id: agentId }),
       });
       if (r.started_jobs === 0) toast("Không có ý tưởng nào đang chờ chạy.");
-      else if (r.mode === "cloud_dispatch") toast(r.message || "Đã đặt chạy Cloud 1 lần (xong sẽ tự xóa lệnh).");
-      else if (r.mode === "agent_command") toast(`Đã gửi lệnh chạy ngay ${r.started_jobs} ý tưởng tới ${r.target_agent}.`);
-      else if (r.mode === "antigravity_native") toast(`Đang chạy ${r.started_jobs} ý tưởng bằng Antigravity (0 API key).`);
+      else if (r.mode === "agent_command") toast(`Đã gửi chạy ngay ${r.started_jobs} ý tưởng tới ${r.target_agent}.`);
       else toast(r.message || `Đã bắt đầu ${r.started_jobs} ý tưởng.`);
+      await refreshAll();
+    } catch (e) { toast(e.message); }
+  });
+}
+
+async function runSelectedBatch() {
+  let targetId = state.selectedBatchId;
+  if (!targetId || targetId === "__ALL__") {
+    const withQueued = state.batches.find(b => state.jobs.some(j => j.batch_id === b.id && ["QUEUED", "FAILED", "QA_FAILED"].includes(j.status)));
+    targetId = withQueued ? withQueued.id : (state.batches[0]?.id || "");
+  }
+  if (!targetId) return toast("Chưa có batch nào.");
+  return runBatchById(targetId, document.getElementById("btn-run-batch"));
+}
+
+async function requeueJob(jobId, btnEl) {
+  await withActionLock(`requeue:${jobId}`, btnEl, "Đang đưa vào chờ...", async () => {
+    try {
+      await api(`/api/jobs/${jobId}/requeue`, { method: "POST" });
+      toast("Đã đưa lại vào hàng chờ — sẽ tự render ở lượt giờ chẵn tiếp theo.");
+      await refreshAll();
+    } catch (e) { toast(e.message); }
+  });
+}
+
+async function deleteJob(jobId, btnEl) {
+  const job = state.jobs.find(j => j.id === jobId);
+  if (!confirm(`Xóa ý tưởng "${job?.title || jobId}" khỏi batch?`)) return;
+  await withActionLock(`del-job:${jobId}`, btnEl, "Đang xóa...", async () => {
+    try {
+      await api(`/api/jobs/${jobId}`, { method: "DELETE" });
+      toast("Đã xóa ý tưởng.");
+      await refreshAll();
+    } catch (e) { toast(e.message); }
+  });
+}
+
+async function renameBatchPrompt(batchId, currentName) {
+  const next = prompt("Đổi tên batch:", currentName || "");
+  if (!next || !next.trim() || next.trim() === currentName) return;
+  try {
+    await api(`/api/batches/${batchId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: next.trim() }),
+    });
+    toast("Đã đổi tên batch.");
+    await refreshAll();
+  } catch (e) { toast(e.message); }
+}
+
+async function deleteBatchConfirm(batchId, batchName, jobCount) {
+  const warn = jobCount > 0 ? ` (sẽ xóa luôn ${jobCount} ý tưởng bên trong)` : "";
+  if (!confirm(`Xóa batch "${batchName}"${warn}?`)) return;
+  try {
+    await api(`/api/batches/${batchId}`, { method: "DELETE" });
+    if (state.selectedBatchId === batchId) state.selectedBatchId = "__ALL__";
+    toast("Đã xóa batch.");
+    await refreshAll();
+  } catch (e) { toast(e.message); }
+}
+
+function openEditJob(jobId) {
+  const job = state.jobs.find(j => j.id === jobId);
+  if (!job) return;
+  state.editingJobId = jobId;
+  state.editKeepPaths = [...(job.image_paths || [])];
+  state.editNewFiles = [];
+  document.getElementById("edit-job-title").value = job.title || "";
+  document.getElementById("edit-job-brief").value = job.brief || "";
+  document.getElementById("edit-job-max-part").value = job.max_part_sec || 45;
+  document.getElementById("edit-job-requeue").checked = ["FAILED", "QA_FAILED", "REJECTED"].includes(job.status);
+  const bSel = document.getElementById("edit-job-batch");
+  if (bSel) {
+    bSel.innerHTML = state.batches.map(b =>
+      `<option value="${b.id}" ${b.id === job.batch_id ? "selected" : ""}>${esc(b.name)}</option>`
+    ).join("");
+  }
+  renderEditThumbs(job);
+  openModal("edit-job-modal");
+}
+
+function addEditFiles(files) {
+  for (const f of files) {
+    if (f.type.startsWith("image/")) state.editNewFiles.push(f);
+  }
+  const job = state.jobs.find(j => j.id === state.editingJobId);
+  renderEditThumbs(job);
+}
+
+function removeEditKeepPath(idx) {
+  state.editKeepPaths.splice(idx, 1);
+  const job = state.jobs.find(j => j.id === state.editingJobId);
+  renderEditThumbs(job);
+}
+
+function removeEditNewFile(idx) {
+  state.editNewFiles.splice(idx, 1);
+  const job = state.jobs.find(j => j.id === state.editingJobId);
+  renderEditThumbs(job);
+}
+
+function renderEditThumbs(job) {
+  const wrap = document.getElementById("edit-job-thumbs");
+  if (!wrap) return;
+  const origPaths = job?.image_paths || [];
+  const origUrls = job?.image_urls || [];
+  const urlByPath = {};
+  origPaths.forEach((p, i) => { urlByPath[p] = origUrls[i] || ""; });
+
+  const existingHtml = state.editKeepPaths.map((p, i) => {
+    const u = urlByPath[p] || (p.startsWith("db://") ? `/api/media/${p.slice(5)}` : "");
+    return `
+      <div class="thumb">
+        <img src="${esc(u)}" alt="" />
+        <button type="button" onclick="removeEditKeepPath(${i})" aria-label="Xóa ảnh">×</button>
+      </div>`;
+  }).join("");
+
+  const newHtml = state.editNewFiles.map((f, i) => `
+    <div class="thumb">
+      <img src="${URL.createObjectURL(f)}" alt="${esc(f.name)}" />
+      <button type="button" onclick="removeEditNewFile(${i})" aria-label="Xóa ảnh">×</button>
+    </div>`).join("");
+
+  wrap.innerHTML = existingHtml + newHtml || `<div class="muted-sm">Chưa có ảnh minh họa.</div>`;
+}
+
+async function confirmEditJob(btnEl) {
+  const jobId = state.editingJobId;
+  if (!jobId) return;
+  const title = document.getElementById("edit-job-title").value.trim();
+  const brief = document.getElementById("edit-job-brief").value.trim();
+  if (!title || !brief) return toast("Tên và kịch bản không được để trống.");
+
+  await withActionLock(`edit-job:${jobId}`, btnEl, "Đang lưu...", async () => {
+    const fd = new FormData();
+    fd.append("title", title);
+    fd.append("brief", brief);
+    fd.append("batch_id", document.getElementById("edit-job-batch").value);
+    fd.append("max_part_sec", document.getElementById("edit-job-max-part").value);
+    fd.append("keep_image_paths_json", JSON.stringify(state.editKeepPaths));
+    fd.append("requeue", document.getElementById("edit-job-requeue").checked ? "true" : "false");
+    for (const f of state.editNewFiles) fd.append("images", f);
+
+    try {
+      await api(`/api/jobs/${jobId}/edit`, { method: "POST", body: fd });
+      closeModal("edit-job-modal");
+      toast("Đã lưu chỉnh sửa ý tưởng.");
       await refreshAll();
     } catch (e) { toast(e.message); }
   });
@@ -1650,3 +1897,4 @@ if (["ideas", "review", "memory", "schedule", "settings"].includes(initHash)) {
 renderInitialSkeletons();
 refreshAll();
 adjustPollCadence();
+setInterval(updateHourlyCountdown, 15000);

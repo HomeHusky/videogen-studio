@@ -49,7 +49,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="VideoGen Studio — Autonomous Short-Video Pipeline", lifespan=lifespan)
+app = FastAPI(title="HusVeo — Autonomous Short-Video Studio", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 app.mount("/media", StaticFiles(directory=str(DATA_DIR)), name="media")
 
@@ -257,6 +257,23 @@ def api_create_batch(req: BatchCreateReq):
     return db.create_batch(req.name.strip())
 
 
+@app.patch("/api/batches/{batch_id}")
+def api_rename_batch(batch_id: str, req: BatchCreateReq):
+    if not req.name.strip():
+        raise HTTPException(400, "Tên batch không được để trống")
+    updated = db.rename_batch(batch_id, req.name.strip())
+    if not updated:
+        raise HTTPException(404, "Batch not found")
+    return updated
+
+
+@app.delete("/api/batches/{batch_id}")
+def api_delete_batch(batch_id: str):
+    if not db.delete_batch(batch_id):
+        raise HTTPException(404, "Batch not found")
+    return {"ok": True, "batch_id": batch_id}
+
+
 class RunBatchReq(BaseModel):
     agent_id: str = "any"
 
@@ -439,6 +456,113 @@ def api_request_revision(job_id: str, req: RevisionReq):
         "requeued": True,
         "dispatch": dispatch_res,
     }
+
+
+@app.post("/api/jobs/{job_id}/edit")
+async def api_edit_job(
+    job_id: str,
+    title: str = Form(...),
+    brief: str = Form(...),
+    batch_id: str | None = Form(None),
+    max_part_sec: int = Form(45),
+    source_provider: str | None = Form(None),
+    keep_image_paths_json: str | None = Form(None),
+    requeue: bool = Form(False),
+    images: list[UploadFile] = File(default=[]),
+):
+    job = db.get_job(job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    if not title.strip() or not brief.strip():
+        raise HTTPException(400, "Tên và kịch bản không được để trống")
+
+    old_batch_id = job["batch_id"]
+    new_batch_id = (batch_id or "").strip() or old_batch_id
+    if new_batch_id != old_batch_id and not db.get_batch(new_batch_id):
+        raise HTTPException(404, "Batch mới không tồn tại")
+
+    if keep_image_paths_json is not None:
+        try:
+            kept = json.loads(keep_image_paths_json)
+            if not isinstance(kept, list):
+                kept = list(job.get("image_paths") or [])
+        except Exception:
+            kept = list(job.get("image_paths") or [])
+    else:
+        kept = list(job.get("image_paths") or [])
+
+    # Only keep paths that already belonged to this job
+    existing_set = set(job.get("image_paths") or [])
+    final_paths = [p for p in kept if p in existing_set]
+
+    for idx, up in enumerate(images):
+        if not up.filename:
+            continue
+        raw = await up.read()
+        if not raw:
+            continue
+        final_paths.append(
+            _persist_image_bytes(
+                raw,
+                filename=up.filename or f"ref_edit_{idx + 1}.jpg",
+                kind="ref_image",
+                job_id=job_id,
+            )
+        )
+
+    patch: dict[str, Any] = {
+        "title": title.strip(),
+        "brief": brief.strip(),
+        "batch_id": new_batch_id,
+        "max_part_sec": max(15, min(90, int(max_part_sec))),
+        "image_paths": final_paths,
+        "external_prompt": build_external_video_prompt(title.strip(), brief.strip(), int(max_part_sec)),
+    }
+    if source_provider:
+        patch["source_provider"] = source_provider
+        src = db.get_video_source(source_provider)
+        patch["source_mode"] = "external_dropin" if (src and src.get("kind") == "flow_dropin") else "auto_code"
+    if requeue:
+        patch["status"] = "QUEUED"
+        patch["claimed_by"] = None
+        patch["lease_until"] = None
+        patch["error_message"] = None
+
+    db.update_job(job_id, **patch)
+    db.append_job_log(job_id, "EDIT", f"Cập nhật ý tưởng '{title.strip()}'" + (" & đưa lại hàng chờ" if requeue else ""))
+    pipeline._refresh_batch_status(new_batch_id)
+    if new_batch_id != old_batch_id:
+        pipeline._refresh_batch_status(old_batch_id)
+    fresh = db.get_job(job_id)
+    assert fresh is not None
+    return _decorate_job(fresh)
+
+
+@app.post("/api/jobs/{job_id}/requeue")
+def api_requeue_job(job_id: str):
+    job = db.get_job(job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    db.update_job(
+        job_id,
+        status="QUEUED",
+        claimed_by=None,
+        lease_until=None,
+        error_message=None,
+    )
+    db.append_job_log(job_id, "QUEUE", "Đưa vào hàng chờ render tự động lượt giờ chẵn tiếp theo.")
+    pipeline._refresh_batch_status(job["batch_id"])
+    fresh = db.get_job(job_id)
+    return {"ok": True, "job": _decorate_job(fresh) if fresh else None}
+
+
+@app.delete("/api/jobs/{job_id}")
+def api_delete_job(job_id: str):
+    bid = db.delete_job(job_id)
+    if not bid:
+        raise HTTPException(404, "Job not found")
+    pipeline._refresh_batch_status(bid)
+    return {"ok": True, "job_id": job_id}
 
 
 @app.post("/api/jobs/{job_id}/reject")
@@ -1108,8 +1232,8 @@ async def api_messenger_webhook(request: Request):
                     send_messenger_message(
                         token,
                         str(sender_id),
-                        f"VideoGen Studio đã kết nối Messenger (PSID: {sender_id}). Hiện có {pending} video đang chờ duyệt.",
-                        buttons=[{"type": "web_url", "url": f"{PUBLIC_APP_URL}/", "title": "Mở VideoGen Studio"}],
+                        f"HusVeo đã kết nối Messenger (PSID: {sender_id}). Hiện có {pending} video đang chờ duyệt.",
+                        buttons=[{"type": "web_url", "url": f"{PUBLIC_APP_URL}/", "title": "Mở HusVeo"}],
                     )
     return {"ok": True}
 
