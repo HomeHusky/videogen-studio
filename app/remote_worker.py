@@ -225,6 +225,33 @@ def _make_mobile_preview(src_mp4: Path, out_mp4: Path) -> Path:
     return out_mp4
 
 
+def cmd_cloud_check(args: argparse.Namespace) -> None:
+    """
+    One-shot Cloud Automation check: claims 1 pending cloud_dispatch trigger if present.
+    If `should_run` is false, the 15-min Cloud Automation exits immediately.
+    """
+    base_url = _get_base_url(args.url)
+    with _build_client(base_url, args.token, args.username, args.password) as client:
+        r = client.post(
+            "/api/worker/cloud-dispatch/claim",
+            json={"worker_id": args.worker_id},
+        )
+        r.raise_for_status()
+        print(json.dumps(r.json(), indent=2, ensure_ascii=False))
+
+
+def cmd_cloud_done(args: argparse.Namespace) -> None:
+    """Auto-clear the one-shot Cloud Dispatch trigger after finishing."""
+    base_url = _get_base_url(args.url)
+    with _build_client(base_url, args.token, args.username, args.password) as client:
+        r = client.post(
+            f"/api/worker/cloud-dispatch/{args.command_id}/complete",
+            json={"status": args.status, "result_msg": args.msg},
+        )
+        r.raise_for_status()
+        print(json.dumps(r.json(), indent=2, ensure_ascii=False))
+
+
 def cmd_push(args: argparse.Namespace) -> None:
     base_url = _get_base_url(args.url)
     work_dir = REMOTE_WORK_DIR / args.job_id
@@ -311,6 +338,16 @@ def main() -> None:
     parser.add_argument("--password", default=None, help="Web App login password")
 
     sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_cc = sub.add_parser("cloud-check", help="Check and claim one-shot Cloud Dispatch trigger")
+    p_cc.add_argument("--worker-id", default="cloud-agy")
+    p_cc.set_defaults(func=cmd_cloud_check)
+
+    p_cd = sub.add_parser("cloud-done", help="Mark one-shot Cloud Dispatch trigger DONE (auto-clear)")
+    p_cd.add_argument("command_id")
+    p_cd.add_argument("--status", default="DONE")
+    p_cd.add_argument("--msg", default="Cloud one-shot dispatch finished.")
+    p_cd.set_defaults(func=cmd_cloud_done)
 
     p_pull = sub.add_parser("pull")
     p_pull.add_argument("--batch-id", default=None)

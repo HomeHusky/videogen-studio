@@ -21,6 +21,20 @@ Use this skill whenever asked to process queued game video batches in this repos
 
 ## Remote Render Cloud Procedure (Recommended for Cloud `/automation` & Multi-Account)
 
+### Mode A: One-Shot Cloud Poll (`/automation` every 15 min — runs ONLY when user clicked "Chạy Cloud" on Web App!)
+When triggered by the 15-minute Cloud Poll Automation, **ALWAYS run this check FIRST**:
+```bash
+uv run python -m app.remote_worker cloud-check --worker-id "${WORKER_ID:-cloud-agy}"
+```
+- If `should_run == false`: **STOP IMMEDIATELY** and reply `"Idle — no cloud run requested."` (zero wasted work/quota).
+- If `should_run == true`: note `command_id` (and optional `job_id` or `batch_id`), execute Steps 1–5 below for the target job/batch, and when finished **ALWAYS auto-clear the one-shot trigger**:
+```bash
+uv run python -m app.remote_worker cloud-done <command_id> --status DONE --msg "Processed requested cloud batch"
+```
+
+### Mode B: Fixed Daily Schedule (`/automation` at 06:00) or Manual Run
+Skip `cloud-check` and go directly to Step 1 below.
+
 ### Step 1: Atomically claim next QUEUED job (never touches PENDING_APPROVAL / APPROVED / REJECTED)
 ```bash
 uv run python -m app.remote_worker claim --worker-id "${WORKER_ID:-cloud-agy}"

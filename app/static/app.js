@@ -6,6 +6,8 @@ let state = {
   videoSources: [],
   socialAccounts: [],
   agents: [],
+  cloudPending: [],
+  cloudRunning: [],
   selectedChannelIds: new Set(),
   settings: {},
   selectedBatchId: null,
@@ -155,6 +157,8 @@ async function refreshAll() {
     state.videoSources = vsRes.sources || [];
     state.socialAccounts = saRes.accounts || [];
     state.agents = agRes.agents || [];
+    state.cloudPending = agRes.cloud_pending || [];
+    state.cloudRunning = agRes.cloud_running || [];
 
     if (!state.selectedBatchId && state.batches.length) {
       state.selectedBatchId = state.batches[0].id;
@@ -244,9 +248,10 @@ function renderCounts() {
   }
 }
 
-function isRunAvailable(selectedAgentId) {
+function isLocalAgentAvailable(selectedAgentId) {
   const bridge = state.settings.antigravity_bridge || {};
-  if (bridge.connected) return true;
+  if (selectedAgentId === "cloud") return false;
+  if (bridge.connected && (!selectedAgentId || selectedAgentId === "any")) return true;
   if (selectedAgentId && selectedAgentId !== "any") {
     const ag = state.agents.find(a => a.id === selectedAgentId);
     return !!(ag && ag.live_status !== "OFFLINE");
@@ -258,22 +263,63 @@ function updateRunButtonState() {
   const sel = document.getElementById("run-agent-select");
   const btn = document.getElementById("btn-run-batch");
   const lbl = document.getElementById("btn-run-batch-lbl");
+  const banner = document.getElementById("cloud-dispatch-banner");
+  const bannerTxt = document.getElementById("cloud-dispatch-text");
   if (!btn) return;
-  const ok = isRunAvailable(sel ? sel.value : "any");
-  btn.disabled = !ok;
-  btn.title = ok ? "Gửi lệnh chạy ngay xuống Agent đang online" : "Không có Agent online (PC đang tắt)";
-  if (lbl) lbl.textContent = ok ? "Chạy" : "Không khả dụng";
+
+  const val = sel ? sel.value : "any";
+  const localOk = isLocalAgentAvailable(val);
+  const useCloud = val === "cloud" || (!localOk && val === "any");
+
+  if (useCloud) {
+    btn.disabled = false;
+    btn.title = "Đặt cờ chạy Cloud 1 lần (Cloud Automation tự quét, render và tự xóa cờ khi xong)";
+    if (lbl) lbl.textContent = state.cloudPending.length ? "Chờ Cloud" : "Chạy Cloud";
+  } else if (localOk) {
+    btn.disabled = false;
+    btn.title = "Gửi lệnh chạy ngay xuống Agent đang online";
+    if (lbl) lbl.textContent = "Chạy";
+  } else {
+    btn.disabled = true;
+    btn.title = "Agent được chọn đang offline — chọn Antigravity Cloud để chạy khi PC tắt";
+    if (lbl) lbl.textContent = "Offline";
+  }
+
+  if (banner) {
+    if (state.cloudRunning.length) {
+      banner.style.display = "flex";
+      if (bannerTxt) bannerTxt.textContent = `☁ Antigravity Cloud đang xử lý ${state.cloudRunning.length} lệnh...`;
+    } else if (state.cloudPending.length) {
+      banner.style.display = "flex";
+      if (bannerTxt) bannerTxt.textContent = `☁ Đã đặt chạy Cloud 1 lần (${state.cloudPending.length}) — tự quét và tự xóa sau khi xong.`;
+    } else {
+      banner.style.display = "none";
+    }
+  }
+}
+
+async function cancelCloudDispatch() {
+  try {
+    await api("/api/worker/cloud-dispatch", { method: "DELETE" });
+    toast("Đã hủy lệnh chạy Cloud đang chờ.");
+    await refreshAll();
+  } catch (e) { toast(e.message); }
 }
 
 function renderAgents() {
   const sel = document.getElementById("run-agent-select");
   if (sel) {
-    const prev = sel.value || "any";
+    const prev = sel.value || "";
     const onlineCnt = state.agents.filter(a => a.live_status !== "OFFLINE").length;
-    const opts = [`<option value="any">${onlineCnt > 0 ? `Agent tự chọn (${onlineCnt} online)` : "Không có Agent online"}</option>`];
+    const defaultVal = prev || (onlineCnt > 0 ? "any" : "cloud");
+    const opts = [];
+    if (onlineCnt > 0) {
+      opts.push(`<option value="any" ${defaultVal === "any" ? "selected" : ""}>Agent tự chọn (${onlineCnt} online)</option>`);
+    }
+    opts.push(`<option value="cloud" ${defaultVal === "cloud" ? "selected" : ""}>☁ Antigravity Cloud (1 lần)</option>`);
     for (const a of state.agents) {
       const icon = a.live_status === "AVAILABLE" ? "●" : (a.live_status === "BUSY" ? "◐" : "○");
-      opts.push(`<option value="${esc(a.id)}" ${a.id === prev ? "selected" : ""}>${icon} ${esc(a.name)} (${a.live_status})</option>`);
+      opts.push(`<option value="${esc(a.id)}" ${a.id === defaultVal ? "selected" : ""}>${icon} ${esc(a.name)} (${a.live_status})</option>`);
     }
     sel.innerHTML = opts.join("");
   }
@@ -457,14 +503,16 @@ function renderJobsList() {
     const lastLog = j.logs && j.logs.length ? j.logs[j.logs.length - 1] : null;
     const logOpen = !!state.openLogByJob[j.id];
 
-    const canRunNow = isRunAvailable(document.getElementById("run-agent-select")?.value || "any");
+    const selAgent = document.getElementById("run-agent-select")?.value || "any";
+    const localOk = isLocalAgentAvailable(selAgent);
+    const runLabel = localOk ? "Chạy ngay" : "Chạy Cloud";
     let actionHtml = "";
     if (j.status === "PENDING_APPROVAL") {
       actionHtml = `<button class="btn btn-primary btn-sm" onclick="switchView('review')">Xem &amp; Duyệt →</button>`;
     } else if (j.status === "QUEUED") {
-      actionHtml = `<button class="btn btn-sm" ${canRunNow ? "" : 'disabled title="Không có Agent online"'} onclick="rerunJob('${j.id}')">${canRunNow ? "Chạy ngay" : "Chờ Agent"}</button>`;
+      actionHtml = `<button class="btn btn-sm" onclick="rerunJob('${j.id}')">${runLabel}</button>`;
     } else if (j.status === "FAILED" || j.status === "QA_FAILED") {
-      actionHtml = `<button class="btn btn-sm" ${canRunNow ? "" : 'disabled title="Không có Agent online"'} onclick="rerunJob('${j.id}')">${canRunNow ? "Chạy lại" : "Chờ Agent"}</button>`;
+      actionHtml = `<button class="btn btn-sm" onclick="rerunJob('${j.id}')">${localOk ? "Chạy lại" : "Chạy Cloud"}</button>`;
     } else if (j.status === "APPROVED" && j.gdrive_folder_url) {
       actionHtml = `<a class="btn btn-sm" href="${esc(j.gdrive_folder_url)}" target="_blank">Drive ↗</a>`;
     }
@@ -763,6 +811,7 @@ async function runSelectedBatch() {
       body: JSON.stringify({ agent_id: agentId }),
     });
     if (r.started_jobs === 0) toast("Không có ý tưởng nào đang chờ chạy.");
+    else if (r.mode === "cloud_dispatch") toast(r.message || "Đã đặt chạy Cloud 1 lần (xong sẽ tự xóa lệnh).");
     else if (r.mode === "agent_command") toast(`Đã gửi lệnh chạy ngay ${r.started_jobs} ý tưởng tới ${r.target_agent}.`);
     else if (r.mode === "antigravity_native") toast(`Đang chạy ${r.started_jobs} ý tưởng bằng Antigravity (0 API key).`);
     else toast(r.message || `Đã bắt đầu ${r.started_jobs} ý tưởng.`);
@@ -778,7 +827,11 @@ async function rerunJob(jobId) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ agent_id: agentId }),
     });
-    toast(r.mode === "agent_command" ? `Đã gửi lệnh chạy ngay tới ${r.target_agent}!` : (r.message || "Đã đẩy chạy ngay."));
+    toast(
+      r.mode === "cloud_dispatch"
+        ? (r.message || "Đã đặt chạy Cloud 1 lần (xong sẽ tự xóa lệnh).")
+        : (r.mode === "agent_command" ? `Đã gửi lệnh chạy ngay tới ${r.target_agent}!` : (r.message || "Đã đẩy chạy ngay."))
+    );
     await refreshAll();
   } catch (e) { toast(e.message); }
 }

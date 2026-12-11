@@ -637,10 +637,74 @@ def api_worker_active():
 
 @app.get("/api/agents")
 def api_list_agents():
+    cloud_cmds = db.list_pending_cloud_commands()
     return {
         "agents": db.list_agents(),
         "commands": db.list_agent_commands(limit=15),
+        "cloud_pending": [c for c in cloud_cmds if c["status"] == "PENDING"],
+        "cloud_running": [c for c in cloud_cmds if c["status"] == "RUNNING"],
     }
+
+
+class CloudClaimReq(BaseModel):
+    worker_id: str = "cloud-agy"
+
+
+class CloudCompleteReq(BaseModel):
+    status: str = "DONE"
+    result_msg: str | None = None
+
+
+@app.get("/api/worker/cloud-dispatch")
+def api_cloud_dispatch_peek():
+    """Lightweight check for Antigravity Cloud Automation (returns should_run=false if idle)."""
+    cloud_cmds = db.list_pending_cloud_commands()
+    pending = [c for c in cloud_cmds if c["status"] == "PENDING"]
+    running = [c for c in cloud_cmds if c["status"] == "RUNNING"]
+    queued_jobs = db.list_jobs(status="QUEUED")
+    return {
+        "should_run": bool(pending and queued_jobs),
+        "pending_count": len(pending),
+        "running_count": len(running),
+        "queued_jobs": len(queued_jobs),
+        "pending_commands": pending,
+    }
+
+
+@app.post("/api/worker/cloud-dispatch/claim")
+def api_cloud_dispatch_claim(req: CloudClaimReq | None = None):
+    """
+    Atomically claim 1 one-shot Cloud Dispatch trigger.
+    If no pending cloud trigger exists, returns should_run=False so the 15-min Cloud Automation exits in 1s.
+    """
+    wid = req.worker_id if req else "cloud-agy"
+    cmd = db.claim_cloud_dispatch(worker_id=wid)
+    if not cmd:
+        return {"should_run": False, "command": None}
+    return {
+        "should_run": True,
+        "command_id": cmd["id"],
+        "command": cmd["command"],
+        "batch_id": cmd.get("batch_id"),
+        "job_id": cmd.get("job_id"),
+        "note": cmd.get("note"),
+        "trigger_source": cmd.get("trigger_source"),
+    }
+
+
+@app.post("/api/worker/cloud-dispatch/{cmd_id}/complete")
+def api_cloud_dispatch_complete(cmd_id: str, req: CloudCompleteReq | None = None):
+    """Clear the one-shot Cloud Dispatch trigger once Cloud Automation finishes."""
+    st = req.status if req else "DONE"
+    msg = (req.result_msg if req else None) or "Cloud one-shot dispatch finished and auto-cleared."
+    db.complete_agent_command(cmd_id, status=st, result_msg=msg)
+    return {"ok": True, "command_id": cmd_id, "status": st}
+
+
+@app.delete("/api/worker/cloud-dispatch")
+def api_cloud_dispatch_cancel():
+    canceled = db.cancel_pending_cloud_commands()
+    return {"ok": True, "canceled": canceled}
 
 
 class AgentPollReq(BaseModel):

@@ -63,6 +63,11 @@
         </div>
       </div>
 
+      <div id="cloud-dispatch-banner" style="display:none;align-items:center;justify-content:space-between;gap:10px;padding:9px 12px;margin-bottom:8px;border-radius:10px;background:var(--brand-soft);border:1px solid var(--brand-line);font-size:12.5px;color:var(--ink);">
+        <span id="cloud-dispatch-text">☁ Đã đặt chạy Cloud 1 lần — tự quét và tự xóa lệnh sau khi xong.</span>
+        <button type="button" class="text-link" onclick="cancelCloudDispatch()">Hủy</button>
+      </div>
+
       <!-- Mobile Trigger for Collapsible Composer (Hidden on Desktop) -->
       <button type="button" id="composer-toggle-btn" class="composer-trigger" onclick="toggleComposer()">
         <span class="composer-trigger-left">
@@ -190,9 +195,14 @@
           <summary><span>Kết nối thêm máy / Agent mới (0 API key)</span><span class="chev">▾</span></summary>
           <div class="mini-acc-body">
             <div>
-              <label class="field-label">Cloud Automation trên antigravity.google.com (chạy khi tắt PC)</label>
+              <label class="field-label">1. Cloud Poll 15 phút (nhận nút "Chạy Cloud" khi PC tắt — tự thoát sau 1s nếu rỗi, chạy xong tự xóa lệnh)</label>
+              <div class="code-snippet">/automation every 15 minutes Asia/Ho_Chi_Minh, run Mode A (One-Shot Cloud Poll) in .agents/skills/run-video-batch/SKILL.md: call `uv run python -m app.remote_worker cloud-check`, stop immediately if should_run is false, otherwise process the batch and call `cloud-done` to auto-clear</div>
+              <button type="button" class="text-link" onclick="copyText('/automation every 15 minutes Asia/Ho_Chi_Minh, run Mode A (One-Shot Cloud Poll) in .agents/skills/run-video-batch/SKILL.md: call `uv run python -m app.remote_worker cloud-check`, stop immediately if should_run is false, otherwise process the batch and call `cloud-done` to auto-clear')">Copy lệnh Cloud Poll 15p</button>
+            </div>
+            <div>
+              <label class="field-label">2. Lịch Cloud cố định mỗi sáng 06:00 trên antigravity.google.com (chạy khi tắt PC)</label>
               <div class="code-snippet">/automation every day at 06:00 Asia/Ho_Chi_Minh, read and follow .agents/skills/run-video-batch/SKILL.md in Remote Render Cloud mode to claim and process all queued VideoGen jobs</div>
-              <button type="button" class="text-link" onclick="copyText('/automation every day at 06:00 Asia/Ho_Chi_Minh, read and follow .agents/skills/run-video-batch/SKILL.md in Remote Render Cloud mode to claim and process all queued VideoGen jobs')">Copy lệnh Cloud /automation</button>
+              <button type="button" class="text-link" onclick="copyText('/automation every day at 06:00 Asia/Ho_Chi_Minh, read and follow .agents/skills/run-video-batch/SKILL.md in Remote Render Cloud mode to claim and process all queued VideoGen jobs')">Copy lệnh Cloud 06:00</button>
             </div>
             <div>
               <label class="field-label">Chạy daemon trong Antigravity Desktop (PC chính)</label>

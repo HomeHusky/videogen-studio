@@ -986,3 +986,88 @@ def list_agent_commands(limit: int = 20) -> list[dict[str, Any]]:
         return conn.fetchall(
             "SELECT * FROM agent_commands ORDER BY created_at DESC LIMIT ?", (limit,)
         )
+
+
+def enqueue_cloud_dispatch(
+    command: str = "run_batch",
+    batch_id: str | None = None,
+    job_id: str | None = None,
+    note: str | None = None,
+    trigger_source: str = "cloud_button",
+) -> dict[str, Any]:
+    """
+    Enqueue a one-shot Cloud Dispatch trigger (deduplicated if an identical PENDING cloud trigger exists).
+    """
+    with get_conn() as conn:
+        existing = conn.fetchone(
+            """
+            SELECT * FROM agent_commands
+            WHERE target_agent_id = 'cloud' AND status = 'PENDING'
+              AND COALESCE(batch_id, '') = COALESCE(?, '')
+              AND COALESCE(job_id, '') = COALESCE(?, '')
+            ORDER BY created_at DESC LIMIT 1
+            """,
+            (batch_id, job_id),
+        )
+        if existing:
+            return existing
+    return enqueue_agent_command(
+        target_agent_id="cloud",
+        command=command,
+        batch_id=batch_id,
+        job_id=job_id,
+        note=note,
+        trigger_source=trigger_source,
+    )
+
+
+def list_pending_cloud_commands() -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        return conn.fetchall(
+            """
+            SELECT * FROM agent_commands
+            WHERE target_agent_id = 'cloud' AND status IN ('PENDING', 'RUNNING')
+            ORDER BY created_at ASC
+            """
+        )
+
+
+def claim_cloud_dispatch(worker_id: str = "cloud-agy") -> dict[str, Any] | None:
+    """
+    Atomically claim 1 PENDING one-shot cloud trigger (or orphaned 'any' trigger when no local PC is online).
+    """
+    now = utc_now()
+    with get_conn(immediate=True) as conn:
+        lock_sql = " FOR UPDATE SKIP LOCKED" if conn.is_pg else ""
+        row = conn.fetchone(
+            f"""
+            SELECT * FROM agent_commands
+            WHERE status = 'PENDING' AND target_agent_id IN ('cloud', 'any')
+            ORDER BY CASE WHEN target_agent_id = 'cloud' THEN 0 ELSE 1 END, created_at ASC
+            LIMIT 1{lock_sql}
+            """
+        )
+        if not row:
+            return None
+        conn.execute(
+            "UPDATE agent_commands SET status = 'RUNNING', claimed_agent_id = ?, started_at = ? WHERE id = ?",
+            (worker_id, now, row["id"]),
+        )
+        updated = conn.fetchone("SELECT * FROM agent_commands WHERE id = ?", (row["id"],))
+    return updated
+
+
+def cancel_pending_cloud_commands() -> int:
+    now = utc_now()
+    with get_conn() as conn:
+        pending = conn.fetchall(
+            "SELECT id FROM agent_commands WHERE target_agent_id = 'cloud' AND status = 'PENDING'"
+        )
+        if not pending:
+            return 0
+        conn.execute(
+            "UPDATE agent_commands SET status = 'CANCELED', finished_at = ?, result_msg = 'Canceled by user' "
+            "WHERE target_agent_id = 'cloud' AND status = 'PENDING'",
+            (now,),
+        )
+    return len(pending)

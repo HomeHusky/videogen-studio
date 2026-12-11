@@ -226,10 +226,26 @@ def run_batch_async(batch_id: str, agent_id: str = "any") -> dict[str, Any]:
         for j in code_jobs:
             db.update_job(j["id"], status="QUEUED", error_message=None)
 
-        # Prefer connected remote Agent Daemons (works from Render Cloud & multi-PC!)
+        # Explicit Cloud one-shot dispatch OR no local PC agent online -> queue one-shot Cloud trigger
         agents = db.list_agents()
         online_agents = [a for a in agents if a["live_status"] in ("AVAILABLE", "BUSY")]
-        if online_agents or (agent_id and agent_id != "any"):
+        if agent_id == "cloud":
+            cmd = db.enqueue_cloud_dispatch(
+                command="run_batch",
+                batch_id=batch_id,
+                trigger_source="cloud_button",
+            )
+            msg = "Đã đặt chạy Cloud 1 lần (Cloud Automation sẽ tự quét, render và tự xóa lệnh sau khi xong)."
+            for j in code_jobs:
+                _log(j["id"], "CLOUD_DISPATCH", f"{msg} ({cmd['id']})")
+            return {
+                "started_jobs": len(target_jobs),
+                "mode": "cloud_dispatch",
+                "command_id": cmd["id"],
+                "message": msg,
+            }
+
+        if online_agents or (agent_id and agent_id not in ("any", "cloud")):
             cmd = db.enqueue_agent_command(
                 target_agent_id=agent_id or "any",
                 command="run_batch",
@@ -262,19 +278,18 @@ def run_batch_async(batch_id: str, agent_id: str = "any") -> dict[str, Any]:
                 "conversation_id": cid,
             }
 
-        # Still enqueue PENDING command so the next Agent to connect picks it up!
-        cmd = db.enqueue_agent_command(
-            target_agent_id=agent_id or "any",
+        # No local PC online -> automatically enqueue one-shot Cloud Dispatch!
+        cmd = db.enqueue_cloud_dispatch(
             command="run_batch",
             batch_id=batch_id,
-            trigger_source="manual_button",
+            trigger_source="cloud_button",
         )
-        msg = "Đã xếp lệnh chờ Agent online (chạy `uv run python -m app.agent_daemon` trên PC để tự nhận lệnh)."
+        msg = "PC đang tắt — đã đặt chạy Cloud 1 lần (Cloud Automation sẽ tự quét và tự xóa lệnh khi xong)."
         for j in code_jobs:
-            _log(j["id"], "QUEUE", msg)
+            _log(j["id"], "CLOUD_DISPATCH", f"{msg} ({cmd['id']})")
         return {
             "started_jobs": len(target_jobs),
-            "mode": "agent_command_queued",
+            "mode": "cloud_dispatch",
             "command_id": cmd["id"],
             "message": msg,
         }
@@ -301,7 +316,19 @@ def run_job_async(job_id: str, note: str | None = None, agent_id: str = "any") -
     if mode != "api_key":
         agents = db.list_agents()
         online_agents = [a for a in agents if a["live_status"] in ("AVAILABLE", "BUSY")]
-        if online_agents or (agent_id and agent_id != "any"):
+        if agent_id == "cloud":
+            cmd = db.enqueue_cloud_dispatch(
+                command="run_job",
+                batch_id=job["batch_id"] if job else None,
+                job_id=job_id,
+                note=note,
+                trigger_source="cloud_button",
+            )
+            msg = "Đã đặt chạy Cloud 1 lần cho video này (xong sẽ tự xóa lệnh)."
+            _log(job_id, "CLOUD_DISPATCH", f"{msg} ({cmd['id']})")
+            return {"ok": True, "mode": "cloud_dispatch", "command_id": cmd["id"], "message": msg}
+
+        if online_agents or (agent_id and agent_id not in ("any", "cloud")):
             cmd = db.enqueue_agent_command(
                 target_agent_id=agent_id or "any",
                 command="run_job",
@@ -324,17 +351,16 @@ def run_job_async(job_id: str, note: str | None = None, agent_id: str = "any") -
             _log(job_id, "ANTIGRAVITY", f"Worker spawned (conversation {cid}).")
             return {"ok": True, "mode": "antigravity_native", "conversation_id": cid}
 
-        cmd = db.enqueue_agent_command(
-            target_agent_id=agent_id or "any",
+        cmd = db.enqueue_cloud_dispatch(
             command="run_job",
             batch_id=job["batch_id"] if job else None,
             job_id=job_id,
             note=note,
-            trigger_source="manual_button",
+            trigger_source="cloud_button",
         )
-        msg = "Đã xếp lệnh chờ Agent online."
-        _log(job_id, "QUEUE", msg)
-        return {"ok": True, "mode": "agent_command_queued", "command_id": cmd["id"], "message": msg}
+        msg = "PC đang tắt — đã đặt chạy Cloud 1 lần (xong sẽ tự xóa lệnh)."
+        _log(job_id, "CLOUD_DISPATCH", f"{msg} ({cmd['id']})")
+        return {"ok": True, "mode": "cloud_dispatch", "command_id": cmd["id"], "message": msg}
 
     _executor.submit(process_single_job, job_id, note)
     return {"ok": True, "mode": "api_key"}
