@@ -191,6 +191,10 @@
 
         <div id="agents-list"></div>
 
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-primary btn-sm" onclick="openCloudWizard()">+ Thêm tài khoản Google Pro (Cloud)</button>
+        </div>
+
         <div class="settings-inline-row">
           <label class="field-label" for="set-agy-model" style="margin:0;">Model Antigravity ưu tiên</label>
           <select id="set-agy-model" class="compact-select">
@@ -578,6 +582,66 @@
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">
         <button class="btn btn-ghost" onclick="closeModal('account-modal')">Hủy</button>
         <button class="btn btn-primary" onclick="confirmAddAccount()">Lưu kênh</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: ADD GOOGLE PRO CLOUD ENGINE WIZARD -->
+  <div id="cloud-wizard-modal" class="modal-bg" onclick="if(event.target===this) closeModal('cloud-wizard-modal')">
+    <div class="modal">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+        <h3 style="margin:0;">Thêm tài khoản Google Pro (Cloud)</h3>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="closeModal('cloud-wizard-modal')">Đóng</button>
+      </div>
+      <p class="muted-sm" style="margin-bottom:12px;">Làm 4 bước trong ~2 phút. Sau khi bật, tài khoản Cloud sẽ <strong>tự hiện ☁ Online</strong> ngay trên Web App và chạy ngay cả khi tắt PC.</p>
+
+      <div class="wizard-steps">
+        <div class="w-step">
+          <div class="w-num">1</div>
+          <div class="w-body">
+            <div class="w-title">Đặt tên Engine &amp; mở Antigravity bằng account Google mới</div>
+            <div style="display:flex;gap:8px;align-items:center;margin-top:6px;">
+              <input id="cw-name" type="text" value="Cloud-Acc-2" oninput="refreshCloudWizardPrompt()" placeholder="VD: Cloud-Acc-2" />
+              <a class="btn btn-sm" href="https://antigravity.google.com" target="_blank">Mở Web ↗</a>
+            </div>
+            <div class="muted-sm">Mở trên Profile Chrome khác / trình duyệt ẩn danh rồi đăng nhập Google Pro mới.</div>
+          </div>
+        </div>
+
+        <div class="w-step">
+          <div class="w-num">2</div>
+          <div class="w-body">
+            <div class="w-title">Bấm New Project → gắn GitHub repo này</div>
+            <div style="display:flex;gap:8px;align-items:center;margin-top:6px;">
+              <div id="cw-repo" class="code-snippet" style="flex:1;padding:7px 9px;">https://github.com/HomeHusky/videogen-studio</div>
+              <button type="button" class="btn btn-sm" onclick="copyText(document.getElementById('cw-repo').textContent)">Copy</button>
+            </div>
+            <div class="muted-sm">Repo đã gắn sẵn toàn bộ Skills 3D, WebGL &amp; luật video.</div>
+          </div>
+        </div>
+
+        <div class="w-step">
+          <div class="w-num">3</div>
+          <div class="w-body">
+            <div class="w-title">Project Settings → Environment → dán 2 biến Env</div>
+            <div style="display:flex;gap:8px;align-items:center;margin-top:6px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-primary btn-sm" onclick="copyCloudEnv()">Copy 2 biến Env (.env)</button>
+              <span class="muted-sm">Dán 1 phát là tự tách đủ 2 biến; nhớ bật thêm plugin <strong>gdrive</strong>.</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="w-step">
+          <div class="w-num">4</div>
+          <div class="w-body">
+            <div class="w-title">Dán lệnh này vào chat của Project → bật Active</div>
+            <div id="cw-cmd" class="code-snippet" style="margin-top:6px;max-height:84px;overflow:auto;"></div>
+            <div style="display:flex;gap:8px;align-items:center;margin-top:6px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-ink btn-sm" onclick="copyText(document.getElementById('cw-cmd').textContent)">Copy lệnh /automation</button>
+              <span class="muted-sm">Lượt quét đầu xong sẽ tự hiện <strong>☁ Online</strong> trong Agents.</span>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   </div>

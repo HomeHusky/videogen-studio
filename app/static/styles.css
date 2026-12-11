@@ -1104,6 +1104,38 @@ select:focus, input:focus, textarea:focus {
 .quota-bar.warn > span { background: var(--warn); }
 .quota-bar.danger > span { background: var(--danger); }
 
+/* 4-Step Cloud Connect Wizard */
+.wizard-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.w-step {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 10px;
+  border-radius: 11px;
+  background: var(--bg-band);
+  border: 1px solid var(--line);
+}
+.w-num {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--brand);
+  color: #fff;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+.w-body { min-width: 0; flex: 1; }
+.w-title { font-weight: 700; font-size: 13.5px; color: var(--ink); }
+
 .settings-inline-row {
   display: flex;
   align-items: center;

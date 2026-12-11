@@ -441,6 +441,8 @@ def api_get_settings():
     s["active_workers"] = db.list_active_workers()
     s["public_app_url"] = PUBLIC_APP_URL
     s["messenger_webhook_url"] = f"{PUBLIC_APP_URL}/api/webhooks/messenger"
+    s["cloud_repo_url"] = "https://github.com/HomeHusky/videogen-studio"
+    s["cloud_env_block"] = f"REMOTE_APP_URL={PUBLIC_APP_URL}\nWORKER_API_TOKEN={WORKER_API_TOKEN}"
     s["intake_endpoint_url"] = f"{PUBLIC_APP_URL}/api/intake/ideas"
     s["intake_openapi_url"] = f"{PUBLIC_APP_URL}/api/intake/openapi.json"
     effective_intake_key = (s.get("intake_api_key") or "").strip() or WORKER_API_TOKEN
@@ -783,11 +785,13 @@ def api_list_agents():
 
 class CloudClaimReq(BaseModel):
     worker_id: str = "cloud-agy"
+    name: str | None = None
 
 
 class CloudCompleteReq(BaseModel):
     status: str = "DONE"
     result_msg: str | None = None
+    worker_id: str | None = None
 
 
 @app.get("/api/worker/cloud-dispatch")
@@ -809,13 +813,23 @@ def api_cloud_dispatch_peek():
 @app.post("/api/worker/cloud-dispatch/claim")
 def api_cloud_dispatch_claim(req: CloudClaimReq | None = None):
     """
-    Atomically claim 1 one-shot Cloud Dispatch trigger.
-    If no pending cloud trigger exists, returns should_run=False so the 15-min Cloud Automation exits in 1s.
+    Atomically claim 1 one-shot Cloud Dispatch trigger AND auto-register/heartbeat this
+    Antigravity Cloud account in the Agents registry so it appears LIVE in the Web App!
     """
-    wid = req.worker_id if req else "cloud-agy"
+    wid = (req.worker_id if req else "cloud-agy").strip() or "cloud-agy"
+    wname = (req.name if req and req.name else wid).strip()
     cmd = db.claim_cloud_dispatch(worker_id=wid)
+    agent = db.upsert_agent_heartbeat(
+        agent_id=wid,
+        name=wname,
+        kind="antigravity_cloud",
+        hostname="Antigravity Cloud (15p poll)",
+        capabilities=["antigravity_code", "webgl_3d", "ffmpeg_9x16", "gdrive", "cloud"],
+        state="BUSY" if cmd else "AVAILABLE",
+        current_job_id=cmd.get("job_id") if cmd else None,
+    )
     if not cmd:
-        return {"should_run": False, "command": None}
+        return {"should_run": False, "command": None, "agent_registered": agent["id"]}
     return {
         "should_run": True,
         "command_id": cmd["id"],
@@ -824,15 +838,28 @@ def api_cloud_dispatch_claim(req: CloudClaimReq | None = None):
         "job_id": cmd.get("job_id"),
         "note": cmd.get("note"),
         "trigger_source": cmd.get("trigger_source"),
+        "agent_registered": agent["id"],
     }
 
 
 @app.post("/api/worker/cloud-dispatch/{cmd_id}/complete")
 def api_cloud_dispatch_complete(cmd_id: str, req: CloudCompleteReq | None = None):
-    """Clear the one-shot Cloud Dispatch trigger once Cloud Automation finishes."""
+    """Clear the one-shot Cloud Dispatch trigger and mark Cloud Agent AVAILABLE again."""
     st = req.status if req else "DONE"
     msg = (req.result_msg if req else None) or "Cloud one-shot dispatch finished and auto-cleared."
     db.complete_agent_command(cmd_id, status=st, result_msg=msg)
+    if req and req.worker_id:
+        ag = db.get_agent(req.worker_id)
+        if ag:
+            db.upsert_agent_heartbeat(
+                agent_id=ag["id"],
+                name=ag["name"],
+                kind=ag.get("kind") or "antigravity_cloud",
+                hostname=ag.get("hostname") or "Antigravity Cloud (15p poll)",
+                capabilities=ag.get("capabilities") or ["antigravity_code", "cloud"],
+                state="AVAILABLE",
+                current_job_id=None,
+            )
     return {"ok": True, "command_id": cmd_id, "status": st}
 
 

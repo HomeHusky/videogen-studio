@@ -913,7 +913,8 @@ def _hydrate_agent(row: dict[str, Any]) -> dict[str, Any]:
     except Exception:
         age_sec = 9999
     d["seconds_since_seen"] = age_sec
-    if age_sec > 45:
+    offline_after = 2100 if d.get("kind") == "antigravity_cloud" else 45
+    if age_sec > offline_after:
         d["live_status"] = "OFFLINE"
     elif d.get("state") == "BUSY":
         d["live_status"] = "BUSY"

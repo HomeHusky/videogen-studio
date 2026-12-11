@@ -270,19 +270,23 @@ function renderCounts() {
   const ep = document.getElementById("engine-pill");
   const ept = document.getElementById("engine-pill-txt");
   const sAgy = document.getElementById("set-agy-status");
-  const availAgents = state.agents.filter(a => a.live_status === "AVAILABLE").length;
-  const busyAgents = state.agents.filter(a => a.live_status === "BUSY").length;
+  const localOnline = state.agents.filter(a => a.live_status !== "OFFLINE" && a.kind !== "antigravity_cloud");
+  const cloudOnline = state.agents.filter(a => a.live_status !== "OFFLINE" && a.kind === "antigravity_cloud");
   const onlineAgents = state.agents.filter(a => a.live_status !== "OFFLINE");
-  const primaryQuota = onlineAgents.map(getAgentQuotaSummary).find(Boolean) || state.agents.map(getAgentQuotaSummary).find(Boolean);
+  const availAgents = onlineAgents.filter(a => a.live_status === "AVAILABLE").length;
+  const busyAgents = onlineAgents.filter(a => a.live_status === "BUSY").length;
+  const primaryQuota = localOnline.map(getAgentQuotaSummary).find(Boolean) || state.agents.map(getAgentQuotaSummary).find(Boolean);
 
-  if (primaryQuota && primaryQuota.exhausted && onlineAgents.length > 0) {
+  if (primaryQuota && primaryQuota.exhausted && localOnline.length > 0 && cloudOnline.length === 0) {
     ep.className = "pill danger";
     ept.textContent = primaryQuota.reset ? `Hết quota · ${primaryQuota.reset}` : "Hết quota";
   } else if (availAgents > 0) {
-    ep.className = primaryQuota && primaryQuota.cls === "warn" ? "pill warn" : "pill ok";
-    ept.textContent = primaryQuota ? `${availAgents} sẵn sàng · ${primaryQuota.eff}%` : `${availAgents} sẵn sàng`;
+    ep.className = primaryQuota && primaryQuota.cls === "warn" && cloudOnline.length === 0 ? "pill warn" : "pill ok";
+    const cTag = cloudOnline.length > 0 ? ` · ${cloudOnline.length}☁` : "";
+    const qTag = primaryQuota ? ` · ${primaryQuota.eff}%` : "";
+    ept.textContent = `${availAgents} sẵn sàng${cTag}${qTag}`;
   } else if (busyAgents > 0) {
-    ep.className = primaryQuota && primaryQuota.cls === "warn" ? "pill warn" : "pill brand";
+    ep.className = "pill brand";
     ept.textContent = primaryQuota ? `${busyAgents} chạy · ${primaryQuota.eff}%` : `${busyAgents} đang chạy`;
   } else if (bridge.connected) {
     ep.className = "pill ok";
@@ -353,9 +357,9 @@ function isLocalAgentAvailable(selectedAgentId) {
   if (bridge.connected && (!selectedAgentId || selectedAgentId === "any")) return true;
   if (selectedAgentId && selectedAgentId !== "any") {
     const ag = state.agents.find(a => a.id === selectedAgentId);
-    return !!(ag && ag.live_status !== "OFFLINE");
+    return !!(ag && ag.live_status !== "OFFLINE" && ag.kind !== "antigravity_cloud");
   }
-  return state.agents.some(a => a.live_status !== "OFFLINE");
+  return state.agents.some(a => a.live_status !== "OFFLINE" && a.kind !== "antigravity_cloud");
 }
 
 function updateRunButtonState() {
@@ -415,12 +419,13 @@ function renderAgents() {
   const sel = document.getElementById("run-agent-select");
   if (sel) {
     const prev = sel.value || "";
-    const onlineCnt = state.agents.filter(a => a.live_status !== "OFFLINE").length;
+    const pcAgents = state.agents.filter(a => a.kind !== "antigravity_cloud");
+    const onlineCnt = pcAgents.filter(a => a.live_status !== "OFFLINE").length;
     const defaultVal = prev && prev !== "cloud" ? prev : "any";
     const opts = [
       `<option value="any" ${defaultVal === "any" ? "selected" : ""}>${onlineCnt > 0 ? `PC tự chọn (${onlineCnt} online)` : "PC đang tắt (0 online)"}</option>`
     ];
-    for (const a of state.agents) {
+    for (const a of pcAgents) {
       const icon = a.live_status === "AVAILABLE" ? "●" : (a.live_status === "BUSY" ? "◐" : "○");
       const qs = getAgentQuotaSummary(a);
       const qTag = qs ? (qs.exhausted ? " · Hết quota" : ` · ${qs.eff}%`) : "";
@@ -442,8 +447,9 @@ function renderAgents() {
   listEl.dataset.sig = sig;
 
   listEl.innerHTML = state.agents.map(a => {
+    const isCloud = a.kind === "antigravity_cloud";
     const cls = a.live_status === "AVAILABLE" ? "ok" : (a.live_status === "BUSY" ? "brand" : "");
-    const label = a.live_status === "AVAILABLE" ? "Sẵn sàng" : (a.live_status === "BUSY" ? "Đang chạy" : "Offline");
+    const label = a.live_status === "AVAILABLE" ? (isCloud ? "☁ Cloud Online" : "Sẵn sàng") : (a.live_status === "BUSY" ? "Đang chạy" : "Offline");
     const seen = a.seconds_since_seen < 60 ? `${a.seconds_since_seen}s` : `${Math.round(a.seconds_since_seen / 60)}p`;
     const qs = getAgentQuotaSummary(a);
     const quotaHtml = qs ? `
@@ -458,7 +464,7 @@ function renderAgents() {
         <div class="agent-top">
           <div style="min-width:0;">
             <div style="font-weight:700;font-size:14px;display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
-              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(a.name)}</span>
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${isCloud ? "☁ " : ""}${esc(a.name)}</span>
               <span class="pill ${cls}"><span class="dot"></span>${label}</span>
             </div>
             <div class="mono" style="font-size:11px;color:var(--quiet);margin-top:2px;">
@@ -466,11 +472,14 @@ function renderAgents() {
             </div>
           </div>
           <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;">
-            <button type="button" class="btn btn-primary btn-sm" ${a.live_status === "OFFLINE" ? 'disabled title="Agent đang offline"' : ""} onclick="triggerAgentNow('${esc(a.id)}', this)">${a.live_status === "OFFLINE" ? "Offline" : "Chạy"}</button>
+            ${isCloud
+              ? `<button type="button" class="btn btn-primary btn-sm" onclick="runSelectedBatch('cloud')">Chạy Cloud</button>`
+              : `<button type="button" class="btn btn-primary btn-sm" ${a.live_status === "OFFLINE" ? 'disabled title="Agent đang offline"' : ""} onclick="triggerAgentNow('${esc(a.id)}', this)">${a.live_status === "OFFLINE" ? "Offline" : "Chạy"}</button>`}
             ${a.live_status === "OFFLINE" ? `<button type="button" class="btn btn-danger-ghost btn-sm" onclick="deleteAgent('${esc(a.id)}')">Xóa</button>` : ""}
           </div>
         </div>
         ${quotaHtml}
+        ${isCloud ? "" : `
         <div class="agent-sched">
           <span style="font-size:12.5px;font-weight:600;color:var(--muted);">Hẹn giờ VN</span>
           <div style="display:flex;align-items:center;gap:10px;">
@@ -480,7 +489,7 @@ function renderAgents() {
               <span class="slider"></span>
             </label>
           </div>
-        </div>
+        </div>`}
       </div>
     `;
   }).join("");
@@ -1167,6 +1176,29 @@ async function copyText(txt) {
   try { await navigator.clipboard.writeText(txt); toast("Đã copy."); }
   catch { toast("Không copy được tự động."); }
 }
+function openCloudWizard() {
+  const cloudCount = state.agents.filter(a => a.kind === "antigravity_cloud").length;
+  const inp = document.getElementById("cw-name");
+  if (inp) inp.value = `Cloud-Acc-${cloudCount + 1}`;
+  const repoEl = document.getElementById("cw-repo");
+  if (repoEl && state.settings.cloud_repo_url) repoEl.textContent = state.settings.cloud_repo_url;
+  refreshCloudWizardPrompt();
+  openModal("cloud-wizard-modal");
+}
+
+function refreshCloudWizardPrompt() {
+  const raw = (document.getElementById("cw-name")?.value || "Cloud-Acc-1").trim() || "Cloud-Acc-1";
+  const slug = raw.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "cloud-acc-1";
+  const cmd = `/automation every 15 minutes Asia/Ho_Chi_Minh, run Mode A (One-Shot Cloud Poll) in .agents/skills/run-video-batch/SKILL.md: call \`uv run python -m app.remote_worker cloud-check --worker-id ${slug} --name "${raw}"\`, stop immediately if should_run is false, otherwise process queued jobs and call \`uv run python -m app.remote_worker cloud-done <command_id> --worker-id ${slug}\``;
+  const el = document.getElementById("cw-cmd");
+  if (el) el.textContent = cmd;
+}
+
+function copyCloudEnv() {
+  const block = state.settings.cloud_env_block || `REMOTE_APP_URL=${window.location.origin}\nWORKER_API_TOKEN=`;
+  copyText(block);
+}
+
 function copySchedulePrompt() {
   if (state.settings.schedule_prompt) copyText(state.settings.schedule_prompt);
 }
