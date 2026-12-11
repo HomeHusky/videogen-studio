@@ -226,6 +226,41 @@
       <details class="settings-acc">
         <summary>
           <div>
+            <div class="acc-title">Cổng mở AI Intake (Đẩy kịch bản &amp; ảnh từ AI khác)</div>
+            <div class="acc-sub">Kết nối ChatGPT, Claude, Gemini, Antigravity, n8n để đẩy thẳng ý tưởng vào lịch</div>
+          </div>
+          <span class="chev">▾</span>
+        </summary>
+        <div class="acc-body">
+          <div>
+            <label class="field-label">Endpoint nhận kịch bản + ảnh (POST JSON)</label>
+            <div id="intake-endpoint-box" class="code-snippet"></div>
+          </div>
+
+          <div>
+            <label class="field-label">OpenAPI Schema URL (dán thẳng vào ChatGPT Custom GPT / n8n)</label>
+            <div id="intake-openapi-box" class="code-snippet"></div>
+          </div>
+
+          <div>
+            <label class="field-label" for="set-intake-key">API Key cổng mở (để trống dùng chung Worker Token)</label>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <input id="set-intake-key" type="password" placeholder="Tự dùng Worker Token mặc định" />
+              <button type="button" class="btn btn-sm" onclick="genIntakeKey()">Tạo mới</button>
+            </div>
+          </div>
+
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <button type="button" class="btn btn-primary btn-sm" onclick="copyIntakePrompt()">Copy Prompt hướng dẫn cho AI</button>
+            <button type="button" class="btn btn-sm" onclick="copyIntakeKey()">Copy API Key</button>
+            <button type="button" class="text-link" onclick="copyText(document.getElementById('intake-openapi-box').textContent)">Copy OpenAPI URL</button>
+          </div>
+        </div>
+      </details>
+
+      <details class="settings-acc">
+        <summary>
+          <div>
             <div class="acc-title">Luật video &amp; QA</div>
             <div class="acc-sub">Giới hạn Part, điểm QA tối thiểu &amp; câu CTA tiếng Anh</div>
           </div>

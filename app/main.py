@@ -1,11 +1,18 @@
 from __future__ import annotations
 
+import base64
+import ipaddress
 import json
+import mimetypes
 import shutil
+import socket
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
+import httpx
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -14,7 +21,16 @@ from pydantic import BaseModel
 from app import auth, db, pipeline
 from app.agents.antigravity_bridge import get_antigravity_bridge_status
 from app.agents.coder import build_external_video_prompt
-from app.config import APP_AUTH_ENABLED, CREDENTIALS_DIR, DATA_DIR, INBOX_DIR, PUBLIC_APP_URL, RAW_IMPORTS_DIR, STAGING_DIR
+from app.config import (
+    APP_AUTH_ENABLED,
+    CREDENTIALS_DIR,
+    DATA_DIR,
+    INBOX_DIR,
+    PUBLIC_APP_URL,
+    RAW_IMPORTS_DIR,
+    STAGING_DIR,
+    WORKER_API_TOKEN,
+)
 from app.integrations.gdrive import authorize_gdrive_oauth, test_gdrive_connection
 from app.integrations.notifier import notify_job_ready, send_messenger_message, send_test_notification
 
@@ -37,7 +53,14 @@ app.mount("/media", StaticFiles(directory=str(DATA_DIR)), name="media")
 @app.middleware("http")
 async def auth_guard(request: Request, call_next):
     path = request.url.path
-    public_paths = ("/login", "/api/auth/login", "/api/auth/logout", "/api/health", "/api/webhooks/messenger")
+    public_paths = (
+        "/login",
+        "/api/auth/login",
+        "/api/auth/logout",
+        "/api/health",
+        "/api/webhooks/messenger",
+        "/api/intake/openapi.json",
+    )
     if path.startswith("/static/") or path in public_paths:
         return await call_next(request)
 
@@ -333,6 +356,20 @@ def api_get_settings():
     s["active_workers"] = db.list_active_workers()
     s["public_app_url"] = PUBLIC_APP_URL
     s["messenger_webhook_url"] = f"{PUBLIC_APP_URL}/api/webhooks/messenger"
+    s["intake_endpoint_url"] = f"{PUBLIC_APP_URL}/api/intake/ideas"
+    s["intake_openapi_url"] = f"{PUBLIC_APP_URL}/api/intake/openapi.json"
+    effective_intake_key = (s.get("intake_api_key") or "").strip() or WORKER_API_TOKEN
+    s["intake_effective_key"] = effective_intake_key
+    s["intake_ai_prompt"] = (
+        "Bạn là trợ lý lên chiến lược & kịch bản game short-video cho VideoGen Studio.\n"
+        "Khi tôi chốt ý tưởng game (kèm ảnh minh họa nếu có), hãy đẩy thẳng vào hàng chờ lịch chạy bằng HTTP POST:\n"
+        f"- Endpoint: POST {PUBLIC_APP_URL}/api/intake/ideas\n"
+        f"- Header: X-API-Key: {effective_intake_key} (hoặc Authorization: Bearer {effective_intake_key})\n"
+        "- Content-Type: application/json\n"
+        '- JSON mẫu: {"batch_name":"Batch AI","auto_run":false,"items":[{"title":"Tên game","brief":"Mô tả luật chơi tiếng Việt, đối kháng, có bên thắng, cao trào...","max_part_sec":45,"images":[{"url":"https://..."},{"filename":"concept.png","base64":"data:image/png;base64,..."}]}]}\n'
+        f"- Xem danh sách batch & trạng thái hiện tại: GET {PUBLIC_APP_URL}/api/intake/status\n"
+        "Quy tắc nội dung: brief viết tiếng Việt dễ hiểu, nhưng tên phe/chữ trong game thiết kế theo hướng xuất video 100% tiếng Anh và luôn có bên thắng rõ ràng."
+    )
     s["raw_imports_dir"] = str(RAW_IMPORTS_DIR)
     s["schedule_prompt"] = (
         "Đọc và chạy skill d:\\video_gen\\.agents\\skills\\run-video-batch\\SKILL.md "
@@ -846,3 +883,374 @@ def api_gdrive_test():
         return test_gdrive_connection(db.get_settings())
     except Exception as exc:
         raise HTTPException(400, str(exc))
+
+
+# --- Open AI Intake Gateway (Push strategies, scripts & reference images from any AI) ---
+
+def _is_safe_public_url(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            return False
+        host = parsed.hostname.strip().lower()
+        if host in ("localhost", "127.0.0.1", "0.0.0.0", "::1"):
+            return False
+        for info in socket.getaddrinfo(host, None):
+            ip = ipaddress.ip_address(info[4][0])
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+                return False
+        return True
+    except Exception:
+        return False
+
+
+def _save_intake_images(batch_id: str, raw_images: list[Any]) -> list[str]:
+    if not raw_images:
+        return []
+    saved: list[str] = []
+    job_inbox = INBOX_DIR / batch_id / db.new_id("assets")
+    job_inbox.mkdir(parents=True, exist_ok=True)
+    max_bytes = 15 * 1024 * 1024  # 15 MB per image
+
+    with httpx.Client(timeout=15.0, follow_redirects=True) as client:
+        for idx, item in enumerate(raw_images[:8]):
+            url = ""
+            b64_raw = ""
+            fname = ""
+            if isinstance(item, str):
+                s = item.strip()
+                if s.startswith("http://") or s.startswith("https://"):
+                    url = s
+                elif s.startswith("data:image/") or len(s) > 120:
+                    b64_raw = s
+            elif isinstance(item, dict):
+                url = str(item.get("url") or "").strip()
+                b64_raw = str(item.get("base64") or item.get("data") or "").strip()
+                fname = str(item.get("filename") or "").strip()
+
+            if b64_raw:
+                ext = Path(fname).suffix.lower() if fname else ""
+                if b64_raw.startswith("data:") and "," in b64_raw:
+                    hdr, b64_data = b64_raw.split(",", 1)
+                    if not ext:
+                        if "jpeg" in hdr or "jpg" in hdr:
+                            ext = ".jpg"
+                        elif "webp" in hdr:
+                            ext = ".webp"
+                        else:
+                            ext = ".png"
+                else:
+                    b64_data = b64_raw
+                ext = ext if ext in (".png", ".jpg", ".jpeg", ".webp", ".gif") else ".png"
+                try:
+                    raw = base64.b64decode(b64_data, validate=False)
+                except Exception:
+                    continue
+                if not raw or len(raw) > max_bytes:
+                    continue
+                dest = job_inbox / f"ref_{idx + 1}{ext}"
+                dest.write_bytes(raw)
+                saved.append(str(dest))
+            elif url and _is_safe_public_url(url):
+                try:
+                    resp = client.get(url)
+                    if resp.status_code != 200:
+                        continue
+                    content = resp.content
+                    if not content or len(content) > max_bytes:
+                        continue
+                    ctype = (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
+                    ext = Path(fname).suffix.lower() if fname else Path(urlparse(url).path).suffix.lower()
+                    if ext not in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
+                        ext = mimetypes.guess_extension(ctype) or ".png"
+                        if ext == ".jpe":
+                            ext = ".jpg"
+                    dest = job_inbox / f"ref_{idx + 1}{ext}"
+                    dest.write_bytes(content)
+                    saved.append(str(dest))
+                except Exception:
+                    continue
+    return saved
+
+
+def _resolve_intake_batch(batch_id: str | None, batch_name: str | None) -> dict[str, Any]:
+    if batch_id:
+        existing = db.get_batch(batch_id)
+        if existing:
+            return existing
+    if batch_name and batch_name.strip():
+        target = batch_name.strip()
+        for b in db.list_batches():
+            if (b.get("name") or "").strip().lower() == target.lower():
+                return b
+        return db.create_batch(target)
+    batches = db.list_batches()
+    if batches:
+        return batches[0]
+    vn_today = (datetime.now(timezone.utc) + timedelta(hours=7)).strftime("%d/%m")
+    return db.create_batch(f"AI Intake {vn_today}")
+
+
+@app.get("/api/intake/status")
+def api_intake_status():
+    batches = db.list_batches()
+    agents = db.list_agents()
+    jobs = db.list_jobs()
+    online_agents = [
+        {"id": a["id"], "name": a["name"], "status": a["live_status"]}
+        for a in agents
+        if a.get("live_status") != "OFFLINE"
+    ]
+    return {
+        "ok": True,
+        "app_url": PUBLIC_APP_URL,
+        "batches": [{"id": b["id"], "name": b["name"], "job_count": b.get("job_count", 0)} for b in batches[:10]],
+        "online_agents": online_agents,
+        "counts": {
+            "queued": sum(1 for j in jobs if j["status"] == "QUEUED"),
+            "pending_approval": sum(1 for j in jobs if j["status"] == "PENDING_APPROVAL"),
+            "approved": sum(1 for j in jobs if j["status"] == "APPROVED"),
+        },
+        "video_sources": [{"id": s["id"], "name": s["name"], "kind": s["kind"]} for s in db.list_video_sources()],
+    }
+
+
+@app.post("/api/intake/ideas")
+async def api_intake_ideas(request: Request):
+    """
+    Open AI Intake Endpoint: accepts either a single idea JSON object
+    `{title, brief, images?, ...}` OR `{batch_id?, batch_name?, auto_run?, agent_id?, items: [...]}`.
+    Images can be public URLs or base64 data URIs.
+    """
+    try:
+        payload = await request.json()
+    except Exception:
+        raise HTTPException(400, "Invalid JSON body")
+    if not isinstance(payload, dict):
+        raise HTTPException(400, "JSON body must be an object")
+
+    raw_items = payload.get("items")
+    if raw_items is None:
+        if payload.get("title") and payload.get("brief"):
+            raw_items = [payload]
+        else:
+            raise HTTPException(422, "Provide `items: [{title, brief, ...}]` or `{title, brief}`")
+    if not isinstance(raw_items, list) or not raw_items:
+        raise HTTPException(422, "`items` must be a non-empty list")
+
+    batch = _resolve_intake_batch(payload.get("batch_id"), payload.get("batch_name"))
+    settings = db.get_settings()
+    default_plats = settings.get("default_platforms") or ["youtube_shorts", "tiktok"]
+    default_max_sec = int(settings.get("max_part_seconds") or 45)
+
+    created_jobs: list[dict[str, Any]] = []
+    for item in raw_items[:20]:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "").strip()
+        brief = str(item.get("brief") or "").strip()
+        if not title or not brief:
+            continue
+        max_part = max(15, min(90, int(item.get("max_part_sec") or default_max_sec)))
+        source_provider = str(item.get("source_provider") or "src_antigravity").strip() or "src_antigravity"
+        src = db.get_video_source(source_provider)
+        mode = "external_dropin" if (src and src.get("kind") == "flow_dropin") else "auto_code"
+        plats = item.get("platforms") if isinstance(item.get("platforms"), list) and item.get("platforms") else default_plats
+        target_accs = item.get("target_account_ids") if isinstance(item.get("target_account_ids"), list) else []
+
+        img_list = item.get("images") or ([] if not item.get("image_url") else [item.get("image_url")])
+        saved_paths = _save_intake_images(batch["id"], img_list if isinstance(img_list, list) else [])
+
+        ext_prompt = build_external_video_prompt(title, brief, max_part)
+        job = db.create_job(
+            batch_id=batch["id"],
+            title=title,
+            brief=brief,
+            image_paths=saved_paths,
+            platforms=plats,
+            max_part_sec=max_part,
+            source_mode=mode,
+            source_provider=source_provider,
+            target_account_ids=target_accs,
+            external_prompt=ext_prompt,
+        )
+        db.append_job_log(job["id"], "INTAKE", f"Pushed via AI Intake API ({len(saved_paths)} image(s))")
+        dj = _decorate_job(job)
+        created_jobs.append({
+            "id": dj["id"],
+            "title": dj["title"],
+            "status": dj["status"],
+            "max_part_sec": dj["max_part_sec"],
+            "image_count": len(saved_paths),
+            "image_urls": dj["image_urls"],
+        })
+
+    if not created_jobs:
+        raise HTTPException(422, "No valid items with both `title` and `brief`")
+
+    dispatched_cmd = None
+    if payload.get("auto_run"):
+        target_agent = str(payload.get("agent_id") or "any")
+        online = [a for a in db.list_agents() if a.get("live_status") != "OFFLINE"]
+        if online:
+            dispatched_cmd = db.enqueue_agent_command(
+                target_agent_id=target_agent,
+                command="run_batch",
+                batch_id=batch["id"],
+                trigger_source="ai_intake",
+            )
+
+    return {
+        "ok": True,
+        "batch_id": batch["id"],
+        "batch_name": batch["name"],
+        "created_count": len(created_jobs),
+        "jobs": created_jobs,
+        "auto_run_dispatched": bool(dispatched_cmd),
+        "app_url": f"{PUBLIC_APP_URL}/#ideas",
+    }
+
+
+@app.post("/api/intake/upload")
+async def api_intake_upload(
+    title: str = Form(...),
+    brief: str = Form(...),
+    batch_id: str = Form(""),
+    batch_name: str = Form(""),
+    max_part_sec: int = Form(45),
+    source_provider: str = Form("src_antigravity"),
+    auto_run: bool = Form(False),
+    images: list[UploadFile] = File(default=[]),
+):
+    """Multipart alternative for AI/CLI tools pushing binary local image files directly."""
+    batch = _resolve_intake_batch(batch_id or None, batch_name or None)
+    saved_paths: list[str] = []
+    if images:
+        job_inbox = INBOX_DIR / batch["id"] / db.new_id("assets")
+        job_inbox.mkdir(parents=True, exist_ok=True)
+        for idx, up in enumerate(images[:8]):
+            if not up.filename:
+                continue
+            ext = Path(up.filename).suffix.lower() or ".png"
+            dest = job_inbox / f"ref_{idx + 1}{ext}"
+            with dest.open("wb") as f:
+                shutil.copyfileobj(up.file, f)
+            saved_paths.append(str(dest))
+
+    settings = db.get_settings()
+    plats = settings.get("default_platforms") or ["youtube_shorts", "tiktok"]
+    src = db.get_video_source(source_provider)
+    mode = "external_dropin" if (src and src.get("kind") == "flow_dropin") else "auto_code"
+    ext_prompt = build_external_video_prompt(title.strip(), brief.strip(), int(max_part_sec))
+    job = db.create_job(
+        batch_id=batch["id"],
+        title=title.strip(),
+        brief=brief.strip(),
+        image_paths=saved_paths,
+        platforms=plats,
+        max_part_sec=max(15, min(90, int(max_part_sec))),
+        source_mode=mode,
+        source_provider=source_provider,
+        external_prompt=ext_prompt,
+    )
+    db.append_job_log(job["id"], "INTAKE", f"Pushed via AI Intake Upload ({len(saved_paths)} image(s))")
+
+    dispatched = False
+    if auto_run and any(a.get("live_status") != "OFFLINE" for a in db.list_agents()):
+        db.enqueue_agent_command(
+            target_agent_id="any",
+            command="run_batch",
+            batch_id=batch["id"],
+            trigger_source="ai_intake",
+        )
+        dispatched = True
+
+    dj = _decorate_job(job)
+    return {
+        "ok": True,
+        "batch_id": batch["id"],
+        "batch_name": batch["name"],
+        "job": {
+            "id": dj["id"],
+            "title": dj["title"],
+            "status": dj["status"],
+            "image_count": len(saved_paths),
+            "image_urls": dj["image_urls"],
+        },
+        "auto_run_dispatched": dispatched,
+        "app_url": f"{PUBLIC_APP_URL}/#ideas",
+    }
+
+
+@app.get("/api/intake/openapi.json")
+def api_intake_openapi():
+    """Minimal OpenAPI 3.1 schema ready to import into ChatGPT Custom GPT Actions, Claude, or n8n."""
+    return {
+        "openapi": "3.1.0",
+        "info": {
+            "title": "VideoGen Studio AI Intake API",
+            "version": "1.0.0",
+            "description": "Push game video ideas, scripts, and reference images directly into VideoGen Studio scheduled batches.",
+        },
+        "servers": [{"url": PUBLIC_APP_URL}],
+        "components": {
+            "securitySchemes": {
+                "ApiKeyAuth": {"type": "apiKey", "in": "header", "name": "X-API-Key"},
+            }
+        },
+        "security": [{"ApiKeyAuth": []}],
+        "paths": {
+            "/api/intake/status": {
+                "get": {
+                    "operationId": "getIntakeStatus",
+                    "summary": "List active batches, queued counts, and online agents",
+                    "responses": {"200": {"description": "Current pipeline status"}},
+                }
+            },
+            "/api/intake/ideas": {
+                "post": {
+                    "operationId": "pushGameIdeas",
+                    "summary": "Push one or more game video scripts + reference images into a scheduled batch",
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "batch_id": {"type": "string", "description": "Optional existing batch ID"},
+                                        "batch_name": {"type": "string", "description": "Optional batch name (reused or created)"},
+                                        "auto_run": {"type": "boolean", "default": False, "description": "Dispatch immediately if an agent is online"},
+                                        "items": {
+                                            "type": "array",
+                                            "items": {
+                                                "type": "object",
+                                                "required": ["title", "brief"],
+                                                "properties": {
+                                                    "title": {"type": "string"},
+                                                    "brief": {"type": "string"},
+                                                    "max_part_sec": {"type": "integer", "default": 45},
+                                                    "images": {
+                                                        "type": "array",
+                                                        "items": {
+                                                            "type": "object",
+                                                            "properties": {
+                                                                "url": {"type": "string"},
+                                                                "filename": {"type": "string"},
+                                                                "base64": {"type": "string"},
+                                                            },
+                                                        },
+                                                    },
+                                                },
+                                            },
+                                        },
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    "responses": {"200": {"description": "Queued jobs created"}},
+                }
+            },
+        },
+    }

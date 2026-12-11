@@ -225,6 +225,10 @@ function renderCounts() {
   if (rp && state.settings.raw_imports_dir) rp.textContent = state.settings.raw_imports_dir;
   const whBox = document.getElementById("msg-webhook-box");
   if (whBox && state.settings.messenger_webhook_url) whBox.textContent = state.settings.messenger_webhook_url;
+  const inEnd = document.getElementById("intake-endpoint-box");
+  if (inEnd && state.settings.intake_endpoint_url) inEnd.textContent = state.settings.intake_endpoint_url;
+  const inOas = document.getElementById("intake-openapi-box");
+  if (inOas && state.settings.intake_openapi_url) inOas.textContent = state.settings.intake_openapi_url;
 
   const dbInfo = state.settings.db_info || {};
   const dbPill = document.getElementById("set-db-pill");
@@ -855,6 +859,25 @@ async function copyText(txt) {
 function copySchedulePrompt() {
   if (state.settings.schedule_prompt) copyText(state.settings.schedule_prompt);
 }
+function copyIntakePrompt() {
+  if (state.settings.intake_ai_prompt) copyText(state.settings.intake_ai_prompt);
+}
+function copyIntakeKey() {
+  const k = document.getElementById("set-intake-key")?.value.trim() || state.settings.intake_effective_key || "";
+  if (k) copyText(k);
+  else toast("Chưa có API Key.");
+}
+function genIntakeKey() {
+  const bytes = new Uint8Array(18);
+  crypto.getRandomValues(bytes);
+  const key = "vg_in_" + Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+  const el = document.getElementById("set-intake-key");
+  if (el) {
+    el.type = "text";
+    el.value = key;
+  }
+  toast("Đã tạo key mới — bấm Lưu để kích hoạt.");
+}
 
 async function confirmAddSource() {
   const name = document.getElementById("src-name").value.trim();
@@ -951,6 +974,8 @@ function populateSettings() {
   document.getElementById("set-tg-enabled").checked = !!s.telegram_enabled;
   document.getElementById("set-tg-token").value = s.telegram_bot_token || "";
   document.getElementById("set-tg-chat").value = s.telegram_chat_id || "";
+  const inKey = document.getElementById("set-intake-key");
+  if (inKey) inKey.value = s.intake_api_key || "";
   const defPlats = new Set(s.default_platforms || ["youtube_shorts", "tiktok"]);
   document.querySelectorAll('input[name="def-plat"]').forEach(c => { c.checked = defPlats.has(c.value); });
 }
@@ -976,6 +1001,7 @@ async function saveSettings() {
     telegram_enabled: document.getElementById("set-tg-enabled").checked,
     telegram_bot_token: document.getElementById("set-tg-token").value.trim(),
     telegram_chat_id: document.getElementById("set-tg-chat").value.trim(),
+    intake_api_key: (document.getElementById("set-intake-key")?.value || "").trim(),
     default_platforms: defPlats.length ? defPlats : ["youtube_shorts"],
   };
   try {
