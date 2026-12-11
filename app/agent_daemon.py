@@ -314,8 +314,8 @@ def _sync_missing_previews(client: httpx.Client) -> None:
                 needs_upload = not vurl
                 if vurl.startswith("/api/parts/"):
                     try:
-                        chk = client.head(vurl)
-                        needs_upload = chk.status_code != 200
+                        chk = client.get(vurl, headers={"Range": "bytes=0-0"})
+                        needs_upload = chk.status_code not in (200, 206)
                     except Exception:
                         needs_upload = False
                 if not needs_upload:
