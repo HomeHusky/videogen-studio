@@ -496,7 +496,11 @@ select:focus, input:focus, textarea:focus {
 }
 .ctrl-run {
   min-height: 40px;
-  padding: 0 16px;
+  padding: 0 14px;
+}
+.ctrl-cloud {
+  min-height: 40px;
+  padding: 0 13px;
 }
 
 /* Collapsible Composer Trigger (Mobile only) */
@@ -1357,7 +1361,11 @@ details[open] > summary .chev {
   }
   .ctrl-run {
     min-height: 42px;
-    padding: 0 16px;
+    padding: 0 12px;
+  }
+  .ctrl-cloud {
+    min-height: 42px;
+    padding: 0 11px;
   }
 
   /* Collapsible Composer on Mobile so Batch List is Immediately Visible */

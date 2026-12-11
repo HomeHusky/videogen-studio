@@ -362,26 +362,32 @@ function updateRunButtonState() {
   const sel = document.getElementById("run-agent-select");
   const btn = document.getElementById("btn-run-batch");
   const lbl = document.getElementById("btn-run-batch-lbl");
+  const cBtn = document.getElementById("btn-run-cloud");
+  const cLbl = document.getElementById("btn-run-cloud-lbl");
   const banner = document.getElementById("cloud-dispatch-banner");
   const bannerTxt = document.getElementById("cloud-dispatch-text");
   if (!btn) return;
 
   const val = sel ? sel.value : "any";
   const localOk = isLocalAgentAvailable(val);
-  const useCloud = val === "cloud" || (!localOk && val === "any");
 
-  if (useCloud) {
+  if (localOk) {
     btn.disabled = false;
-    btn.title = "Đặt cờ chạy Cloud 1 lần (Cloud Automation tự quét, render và tự xóa cờ khi xong)";
-    if (lbl) lbl.textContent = state.cloudPending.length ? "Chờ Cloud" : "Chạy Cloud";
-  } else if (localOk) {
-    btn.disabled = false;
-    btn.title = "Gửi lệnh chạy ngay xuống Agent đang online";
+    btn.classList.add("btn-primary");
+    btn.title = "Gửi lệnh chạy ngay xuống PC / Agent đang online";
     if (lbl) lbl.textContent = "Chạy";
   } else {
     btn.disabled = true;
-    btn.title = "Agent được chọn đang offline — chọn Antigravity Cloud để chạy khi PC tắt";
-    if (lbl) lbl.textContent = "Offline";
+    btn.classList.remove("btn-primary");
+    btn.title = "Không có PC / Agent online — dùng nút Cloud bên cạnh";
+    if (lbl) lbl.textContent = "PC tắt";
+  }
+
+  if (cBtn) {
+    cBtn.disabled = false;
+    // Highlight Cloud button as primary terracotta when no local PC is online!
+    cBtn.classList.toggle("btn-primary", !localOk);
+    if (cLbl) cLbl.textContent = state.cloudPending.length ? "Chờ Cloud" : "Cloud";
   }
 
   if (banner) {
@@ -410,12 +416,10 @@ function renderAgents() {
   if (sel) {
     const prev = sel.value || "";
     const onlineCnt = state.agents.filter(a => a.live_status !== "OFFLINE").length;
-    const defaultVal = prev || (onlineCnt > 0 ? "any" : "cloud");
-    const opts = [];
-    if (onlineCnt > 0) {
-      opts.push(`<option value="any" ${defaultVal === "any" ? "selected" : ""}>Agent tự chọn (${onlineCnt} online)</option>`);
-    }
-    opts.push(`<option value="cloud" ${defaultVal === "cloud" ? "selected" : ""}>☁ Antigravity Cloud (1 lần)</option>`);
+    const defaultVal = prev && prev !== "cloud" ? prev : "any";
+    const opts = [
+      `<option value="any" ${defaultVal === "any" ? "selected" : ""}>${onlineCnt > 0 ? `PC tự chọn (${onlineCnt} online)` : "PC đang tắt (0 online)"}</option>`
+    ];
     for (const a of state.agents) {
       const icon = a.live_status === "AVAILABLE" ? "●" : (a.live_status === "BUSY" ? "◐" : "○");
       const qs = getAgentQuotaSummary(a);
@@ -1015,11 +1019,12 @@ async function submitJob(ev) {
   });
 }
 
-async function runSelectedBatch() {
+async function runSelectedBatch(forceAgentId) {
   if (!state.selectedBatchId) return toast("Tạo hoặc chọn 1 batch trước.");
-  const btn = document.getElementById("btn-run-batch");
-  const agentId = document.getElementById("run-agent-select")?.value || "any";
-  await withActionLock("run-batch", btn, "Đang gửi...", async () => {
+  const isCloud = forceAgentId === "cloud";
+  const btn = document.getElementById(isCloud ? "btn-run-cloud" : "btn-run-batch");
+  const agentId = isCloud ? "cloud" : (document.getElementById("run-agent-select")?.value || "any");
+  await withActionLock(isCloud ? "run-cloud" : "run-batch", btn, "Đang gửi...", async () => {
     try {
       const r = await api(`/api/batches/${state.selectedBatchId}/run`, {
         method: "POST",
