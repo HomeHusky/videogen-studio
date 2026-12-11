@@ -13,6 +13,7 @@ from dotenv import load_dotenv
 
 from app.config import BASE_DIR, DATA_DIR
 from app.video_sdk.harness import run_simulation_harness
+from app.video_sdk.web_harness import run_web_simulation_harness
 
 load_dotenv(BASE_DIR / ".env")
 
@@ -175,28 +176,57 @@ def cmd_render(args: argparse.Namespace) -> None:
     if not meta_path.exists():
         raise SystemExit(f"Missing {meta_path}. Run `pull` first.")
     meta = json.loads(meta_path.read_text(encoding="utf-8-sig"))
-    sim_path = Path(args.sim_path) if args.sim_path else (work_dir / "sim.py")
-    if not sim_path.exists():
-        raise SystemExit(f"Missing sim.py at {sim_path}")
-
     settings = meta.get("settings") or {}
-    res = run_simulation_harness(
-        sim_path=sim_path,
-        output_dir=work_dir,
-        max_part_sec=int(meta.get("max_part_sec", 45)),
-        min_part_sec=14,
-        max_total_sec=135,
-        width=1080,
-        height=1920,
-        fps=int(args.fps or 30),
-        cta_pool=settings.get("cta_pool"),
-    )
+    img_paths = meta.get("image_paths") or []
+    ref_img = Path(img_paths[0]) if img_paths and Path(img_paths[0]).exists() else None
+
+    scene_html = Path(args.scene_html) if getattr(args, "scene_html", None) else (work_dir / "scene.html")
+    sim_path = Path(args.sim_path) if args.sim_path else (work_dir / "sim.py")
+
+    # Auto-choose WebGL/Three.js engine if scene.html is present (and explicitly requested or newer than sim.py)
+    use_web = False
+    if getattr(args, "scene_html", None):
+        use_web = True
+    elif scene_html.exists() and (not sim_path.exists() or scene_html.stat().st_mtime >= sim_path.stat().st_mtime):
+        use_web = True
+
+    if use_web:
+        if not scene_html.exists():
+            raise SystemExit(f"Missing scene.html at {scene_html}")
+        res = run_web_simulation_harness(
+            scene_html_path=scene_html,
+            output_dir=work_dir,
+            max_part_sec=int(meta.get("max_part_sec", 45)),
+            min_part_sec=14,
+            max_total_sec=135,
+            width=1080,
+            height=1920,
+            fps=int(args.fps or 30),
+            cta_pool=settings.get("cta_pool"),
+            ref_image_path=ref_img,
+        )
+    else:
+        if not sim_path.exists():
+            raise SystemExit(f"Missing sim.py or scene.html in {work_dir}")
+        res = run_simulation_harness(
+            sim_path=sim_path,
+            output_dir=work_dir,
+            max_part_sec=int(meta.get("max_part_sec", 45)),
+            min_part_sec=14,
+            max_total_sec=135,
+            width=1080,
+            height=1920,
+            fps=int(args.fps or 30),
+            cta_pool=settings.get("cta_pool"),
+            ref_image_path=ref_img,
+        )
     if not res.ok or not res.parts:
         print(json.dumps({"ok": False, "error": res.error}, indent=2, ensure_ascii=False))
         sys.exit(1)
 
     out = {
         "ok": True,
+        "engine": "webgl_threejs" if use_web else "python_sdk",
         "job_id": args.job_id,
         "winner": res.winner,
         "seed": res.seed,
@@ -290,7 +320,20 @@ def cmd_push(args: argparse.Namespace) -> None:
         })
 
     qa_score = int(qa_report.get("total_score", 85))
-    qa_passed = bool(qa_report.get("passed", qa_score >= 80 and not qa_report.get("hard_fails")))
+    scores = qa_report.get("scores") or {}
+    rules = qa_report.get("rules") or {}
+    # Hard Reference Fidelity Gate: block cheap/flat 2D drift from ever entering PENDING_APPROVAL!
+    ref_ok = True
+    if rules.get("matches_reference") is False:
+        ref_ok = False
+    if "ref_fidelity" in scores and int(scores["ref_fidelity"]) < 18:
+        ref_ok = False
+    if "visual_craft" in scores and int(scores["visual_craft"]) < 18:
+        ref_ok = False
+    qa_passed = bool(
+        ref_ok
+        and qa_report.get("passed", qa_score >= 80 and not qa_report.get("hard_fails"))
+    )
 
     with _build_client(base_url, args.token, args.username, args.password) as client:
         qa_sheet = rr.get("qa_sheet_path")
@@ -377,6 +420,7 @@ def main() -> None:
     p_ren = sub.add_parser("render")
     p_ren.add_argument("job_id")
     p_ren.add_argument("--sim-path", default=None)
+    p_ren.add_argument("--scene-html", default=None)
     p_ren.add_argument("--fps", type=int, default=30)
     p_ren.set_defaults(func=cmd_render)
 

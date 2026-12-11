@@ -65,6 +65,24 @@ def scan_code_for_vietnamese_strings(code: str) -> list[str]:
     return violations
 
 
+def scan_html_for_vietnamese_strings(html_src: str) -> list[str]:
+    """
+    Scan HTML/JS source (ignoring HTML & JS comments) to guarantee 0% Vietnamese text
+    leaks into WebGL / Three.js / Canvas2D rendered scenes.
+    """
+    cleaned = re.sub(r"<!--.*?-->", " ", html_src, flags=re.DOTALL)
+    cleaned = re.sub(r"/\*.*?\*/", " ", cleaned, flags=re.DOTALL)
+    violations: list[str] = []
+    for raw_line in cleaned.splitlines():
+        # Strip trailing // comments only when not inside http:// or https://
+        line = re.sub(r"(?<!:)//.*$", "", raw_line).strip()
+        if not line:
+            continue
+        if VIETNAMESE_CHAR_RE.search(line):
+            violations.append(line[:120])
+    return violations
+
+
 def render_cliffhanger_overlay(
     base_frame: Image.Image,
     cta_text: str,

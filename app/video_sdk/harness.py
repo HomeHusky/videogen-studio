@@ -193,31 +193,70 @@ def _pipe_frames_to_mp4(
         raise RuntimeError(f"FFmpeg failed ({ret}): {stderr_text[-800:]}")
 
 
+def _find_reference_image(output_dir: Path, explicit: Path | None = None) -> Path | None:
+    if explicit and explicit.exists():
+        return explicit
+    for name in ("ref_1.png", "ref_1.jpg", "ref_1.jpeg", "ref_1.webp"):
+        cand = output_dir / name
+        if cand.exists():
+            return cand
+    return None
+
+
 def _build_qa_contact_sheet(
     sample_frames: list[tuple[str, Image.Image]],
     output_path: Path,
+    ref_image_path: Path | None = None,
 ) -> Path:
-    """Create a labeled contact sheet of sampled frames + end frames for multimodal QA inspection."""
-    if not sample_frames:
+    """
+    Create a labeled contact sheet of sampled frames + end frames for multimodal QA inspection.
+    Prepends REFERENCE TARGET (ref_1) side-by-side in Slot 0 when available so QA can never
+    miss visual/3D/material drift from the user's reference image!
+    """
+    items: list[tuple[str, Image.Image, bool]] = []
+    if ref_image_path and ref_image_path.exists():
+        try:
+            ref_img = Image.open(ref_image_path).convert("RGB")
+            items.append(("REFERENCE TARGET (MUST MATCH)", ref_img, True))
+        except Exception:
+            pass
+    for label, img in sample_frames:
+        items.append((label, img, False))
+
+    if not items:
         return output_path
     thumb_w, thumb_h = 270, 480
-    cols = min(4, len(sample_frames))
-    rows = (len(sample_frames) + cols - 1) // cols
-    sheet = Image.new("RGB", (cols * thumb_w, rows * (thumb_h + 36)), (12, 14, 22))
+    cols = min(5, len(items))
+    rows = (len(items) + cols - 1) // cols
+    sheet = Image.new("RGB", (cols * thumb_w, rows * (thumb_h + 38)), (12, 14, 22))
     draw = ImageDraw.Draw(sheet)
 
-    for idx, (label, img) in enumerate(sample_frames):
+    for idx, (label, img, is_ref) in enumerate(items):
         r = idx // cols
         c = idx % cols
         x = c * thumb_w
-        y = r * (thumb_h + 36)
-        thumb = img.resize((thumb_w, thumb_h), Image.Resampling.BILINEAR)
-        sheet.paste(thumb, (x, y + 36))
-        draw.rectangle((x, y, x + thumb_w, y + 36), fill=(25, 30, 46))
-        draw.text((x + 8, y + 10), label[:34], fill=(230, 240, 255))
+        y = r * (thumb_h + 38)
+        # Preserve aspect ratio cleanly (letterbox on black for reference image)
+        if is_ref:
+            canvas = Image.new("RGB", (thumb_w, thumb_h), (6, 6, 8))
+            copy_img = img.copy()
+            copy_img.thumbnail((thumb_w, thumb_h), Image.Resampling.LANCZOS)
+            canvas.paste(copy_img, ((thumb_w - copy_img.width) // 2, (thumb_h - copy_img.height) // 2))
+            thumb = canvas
+            hdr_bg = (180, 92, 24)
+            hdr_fg = (255, 250, 240)
+        else:
+            thumb = img.resize((thumb_w, thumb_h), Image.Resampling.BILINEAR)
+            hdr_bg = (25, 30, 46)
+            hdr_fg = (230, 240, 255)
+        sheet.paste(thumb, (x, y + 38))
+        draw.rectangle((x, y, x + thumb_w, y + 38), fill=hdr_bg)
+        draw.text((x + 8, y + 11), label[:34], fill=hdr_fg)
+        if is_ref:
+            draw.rectangle((x, y, x + thumb_w - 1, y + thumb_h + 37), outline=(245, 166, 35), width=3)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    sheet.save(output_path, quality=88)
+    sheet.save(output_path, quality=90)
     return output_path
 
 
@@ -232,6 +271,7 @@ def run_simulation_harness(
     fps: int = 60,
     cta_pool: list[str] | None = None,
     log_cb: Callable[[str], None] | None = None,
+    ref_image_path: Path | None = None,
 ) -> HarnessResult:
     """
     Deterministic Rule-Enforcement Harness:
@@ -391,7 +431,11 @@ def run_simulation_harness(
                 }
             )
 
-        qa_sheet = _build_qa_contact_sheet(qa_samples, output_dir / "qa_sheet.jpg")
+        qa_sheet = _build_qa_contact_sheet(
+            qa_samples,
+            output_dir / "qa_sheet.jpg",
+            ref_image_path=_find_reference_image(output_dir, ref_image_path),
+        )
 
         events_payload = {
             "seed": seed,

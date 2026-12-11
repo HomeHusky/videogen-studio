@@ -13,14 +13,22 @@ Use this skill whenever asked to process queued game video batches in this repos
 - **Local Mode** (only when no `REMOTE_APP_URL` is configured):
   Use `uv run python -m app.worker_cli` (`list-queued`, `set-status`, `render-job`, `record-qa`, `record-gdrive`).
 
-## Visual Craft Standard (MANDATORY — No Cheap Flat 2D!)
-- **Match the reference image's exact dimensionality, lighting, and material craft** (`read_file` on every downloaded `ref_*.png/jpg` first!). Never fall back to flat MS-Paint 2D circles or flat top-down grids when the reference image is 3D, metallic, wooden, glowing, or cinematic.
-- **Use `app.video_sdk.gfx3d` for 3D tabletop / Xiangqi / board / perspective games**:
-  - `PerspectiveBoard`: true 3D perspective camera homography (`project_grid`, `project_uv(u, v, z)` with 3D Z-elevation for jumping arcs & debris).
-  - `bake_xiangqi_3d_board` / `render_walnut_wood_texture`: procedural PBR dark walnut wood grain, recessed engraved brass-gold lines, palace X, corner crosshairs, and beveled 3D wooden slab edge.
-  - `bake_3d_piece_sprite(radius_px, kind, theme, foreshorten)`: 4x supersampled 3D glossy cylindrical pieces (`soldier`, `cannon`, `chariot`, `horse`, `general`; themes `obsidian`, `crimson`, `gold`, `emerald`) with cast drop shadows, specular top shading, and crisp embossed icons.
-  - `BloomComposer` + `ShatterFX3D`: optical additive multi-pass bloom (`ImageChops.add`) for volumetric 3D laser arcs, muzzle bursts, tumbling 3D shattered ceramic shards, and golden spark streaks.
-- **Strict Visual QA Gate**: If `qa_sheet.jpg` looks like flat/cheap 2D shapes compared to the reference image, you MUST score `visual_craft < 15`, set `passed: false`, and rebuild `sim.py` using 3D perspective, PBR shading, shadows, and additive bloom before pushing.
+## Visual Craft Standard & Dual-Engine Selection (MANDATORY — No Cheap Flat 2D!)
+- **Always inspect `ref_1.*` via `read_file` FIRST** and match its exact dimensionality, camera angle, materials, lighting, and UI polish. Never draw flat MS-Paint circles/rectangles when the reference image is 3D, metallic, wooden, glossy, or cinematic.
+- **Choose the right rendering engine per genre (`app.remote_worker render <job_id>` auto-detects `scene.html` vs `sim.py`)**:
+  1. **Universal 3D / WebGL / Physics Engine — `<work_dir>/scene.html` (PREFERRED for 3D arenas, Marble Races, Beyblades, Boss fights, Physics/Ragdoll, Sci-Fi, Meme 3D, or ANY stylized 3D visual!)**:
+     - Load offline vendor scripts (served locally at `/vendor/` — zero internet needed!):
+       - `/vendor/three.min.js`, `/vendor/CopyShader.js`, `/vendor/LuminosityHighPassShader.js`, `/vendor/EffectComposer.js`, `/vendor/RenderPass.js`, `/vendor/ShaderPass.js`, `/vendor/UnrealBloomPass.js`
+       - `/vendor/matter.min.js` (rigid-body 2D physics)
+       - `/vendor/vg_web_sdk.js` (`VG.createStudio3D`, `VG.createRNG`, `VG.emitNote`, `VG.emitSfx`, `VG.emitVictoryFanfare`, `VG.createWoodTexture`, `VG.createRadialGlowTexture`)
+     - Export `window.VG_SIM = { reset(seed), step(dt), render(), getStatus() -> { winner, tension, scores } }`.
+     - Use real Three.js PBR `MeshStandardMaterial` / `MeshPhysicalMaterial`, shadows (`castShadow`/`receiveShadow`), `UnrealBloomPass` for glowing lasers/sparks, crisp HTML/CSS overlay typography inside the 9:16 safe-zone (`top >= 220px`, `bottom <= 1560px`).
+  2. **3D Tabletop / Xiangqi Fast Engine — `<work_dir>/sim.py` + `app.video_sdk.gfx3d`**:
+     - Best for Xiangqi / chess / tilted wooden board games (`PerspectiveBoard`, `bake_xiangqi_3d_board`, `bake_3d_piece_sprite`, `BloomComposer`, `ShatterFX3D`).
+- **Hard Side-by-Side Reference QA Gate (`qa_sheet.jpg`)**:
+  - The harness automatically places **`REFERENCE TARGET (MUST MATCH)`** in Slot 0 right beside your rendered frames in `qa_sheet.jpg`!
+  - In `review.json`, you MUST score `scores.visual_craft` (`/25`) and `scores.ref_fidelity` (`/25`) plus `rules.matches_reference` (`true/false`).
+  - **Automatic Rejection**: If `visual_craft < 18` OR `ref_fidelity < 18` OR `matches_reference == false`, you MUST treat the render as **FAILED**, rebuild `scene.html`/`sim.py` to truly match the reference art direction, and re-render before pushing! (`remote_worker push` enforces this gate in code.)
 
 ## Hard Video Rules (Non-Negotiable)
 1. **0% Vietnamese in video**: Every HUD label, title, team name, and winner name inside `sim.py` MUST be natural English.
