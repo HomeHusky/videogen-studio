@@ -55,10 +55,10 @@
         </div>
 
         <div class="control-pair">
-          <select id="run-agent-select" class="ctrl-select" aria-label="Chọn Agent chạy"></select>
-          <button type="button" class="btn btn-primary ctrl-run" onclick="runSelectedBatch()">
+          <select id="run-agent-select" class="ctrl-select" onchange="updateRunButtonState()" aria-label="Chọn Agent chạy"></select>
+          <button type="button" id="btn-run-batch" class="btn btn-primary ctrl-run" onclick="runSelectedBatch()">
             <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
-            <span>Chạy</span>
+            <span id="btn-run-batch-lbl">Chạy</span>
           </button>
         </div>
       </div>
@@ -189,6 +189,11 @@
         <details class="mini-acc">
           <summary><span>Kết nối thêm máy / Agent mới (0 API key)</span><span class="chev">▾</span></summary>
           <div class="mini-acc-body">
+            <div>
+              <label class="field-label">Cloud Automation trên antigravity.google.com (chạy khi tắt PC)</label>
+              <div class="code-snippet">/automation every day at 06:00 Asia/Ho_Chi_Minh, read and follow .agents/skills/run-video-batch/SKILL.md in Remote Render Cloud mode to claim and process all queued VideoGen jobs</div>
+              <button type="button" class="text-link" onclick="copyText('/automation every day at 06:00 Asia/Ho_Chi_Minh, read and follow .agents/skills/run-video-batch/SKILL.md in Remote Render Cloud mode to claim and process all queued VideoGen jobs')">Copy lệnh Cloud /automation</button>
+            </div>
             <div>
               <label class="field-label">Chạy daemon trong Antigravity Desktop (PC chính)</label>
               <div class="code-snippet">uv run python -m app.agent_daemon --name "PC-Chinh-Antigravity"</div>

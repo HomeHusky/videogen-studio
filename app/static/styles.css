@@ -262,6 +262,17 @@ main {
   flex-shrink: 0;
 }
 .btn:hover { background: var(--bg-band); }
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  background: var(--bg-subtle);
+  border-color: var(--line);
+  color: var(--quiet);
+}
+.btn:disabled:hover {
+  background: var(--bg-subtle);
+  border-color: var(--line);
+}
 .btn svg { width: 15px; height: 15px; flex-shrink: 0; }
 
 .btn-primary {

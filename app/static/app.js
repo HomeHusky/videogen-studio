@@ -240,18 +240,40 @@ function renderCounts() {
   }
 }
 
+function isRunAvailable(selectedAgentId) {
+  const bridge = state.settings.antigravity_bridge || {};
+  if (bridge.connected) return true;
+  if (selectedAgentId && selectedAgentId !== "any") {
+    const ag = state.agents.find(a => a.id === selectedAgentId);
+    return !!(ag && ag.live_status !== "OFFLINE");
+  }
+  return state.agents.some(a => a.live_status !== "OFFLINE");
+}
+
+function updateRunButtonState() {
+  const sel = document.getElementById("run-agent-select");
+  const btn = document.getElementById("btn-run-batch");
+  const lbl = document.getElementById("btn-run-batch-lbl");
+  if (!btn) return;
+  const ok = isRunAvailable(sel ? sel.value : "any");
+  btn.disabled = !ok;
+  btn.title = ok ? "Gửi lệnh chạy ngay xuống Agent đang online" : "Không có Agent online (PC đang tắt)";
+  if (lbl) lbl.textContent = ok ? "Chạy" : "Không khả dụng";
+}
+
 function renderAgents() {
   const sel = document.getElementById("run-agent-select");
   if (sel) {
     const prev = sel.value || "any";
     const onlineCnt = state.agents.filter(a => a.live_status !== "OFFLINE").length;
-    const opts = [`<option value="any">Agent tự chọn (${onlineCnt} online)</option>`];
+    const opts = [`<option value="any">${onlineCnt > 0 ? `Agent tự chọn (${onlineCnt} online)` : "Không có Agent online"}</option>`];
     for (const a of state.agents) {
       const icon = a.live_status === "AVAILABLE" ? "●" : (a.live_status === "BUSY" ? "◐" : "○");
       opts.push(`<option value="${esc(a.id)}" ${a.id === prev ? "selected" : ""}>${icon} ${esc(a.name)} (${a.live_status})</option>`);
     }
     sel.innerHTML = opts.join("");
   }
+  updateRunButtonState();
 
   const listEl = document.getElementById("agents-list");
   if (!listEl) return;
@@ -281,7 +303,7 @@ function renderAgents() {
             </div>
           </div>
           <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;">
-            <button type="button" class="btn btn-primary btn-sm" onclick="triggerAgentNow('${esc(a.id)}')">Chạy</button>
+            <button type="button" class="btn btn-primary btn-sm" ${a.live_status === "OFFLINE" ? 'disabled title="Agent đang offline"' : ""} onclick="triggerAgentNow('${esc(a.id)}')">${a.live_status === "OFFLINE" ? "Offline" : "Chạy"}</button>
             ${a.live_status === "OFFLINE" ? `<button type="button" class="btn btn-danger-ghost btn-sm" onclick="deleteAgent('${esc(a.id)}')">Xóa</button>` : ""}
           </div>
         </div>
@@ -431,13 +453,14 @@ function renderJobsList() {
     const lastLog = j.logs && j.logs.length ? j.logs[j.logs.length - 1] : null;
     const logOpen = !!state.openLogByJob[j.id];
 
+    const canRunNow = isRunAvailable(document.getElementById("run-agent-select")?.value || "any");
     let actionHtml = "";
     if (j.status === "PENDING_APPROVAL") {
       actionHtml = `<button class="btn btn-primary btn-sm" onclick="switchView('review')">Xem &amp; Duyệt →</button>`;
     } else if (j.status === "QUEUED") {
-      actionHtml = `<button class="btn btn-sm" onclick="rerunJob('${j.id}')">Chạy ngay</button>`;
+      actionHtml = `<button class="btn btn-sm" ${canRunNow ? "" : 'disabled title="Không có Agent online"'} onclick="rerunJob('${j.id}')">${canRunNow ? "Chạy ngay" : "Chờ Agent"}</button>`;
     } else if (j.status === "FAILED" || j.status === "QA_FAILED") {
-      actionHtml = `<button class="btn btn-sm" onclick="rerunJob('${j.id}')">Chạy lại</button>`;
+      actionHtml = `<button class="btn btn-sm" ${canRunNow ? "" : 'disabled title="Không có Agent online"'} onclick="rerunJob('${j.id}')">${canRunNow ? "Chạy lại" : "Chờ Agent"}</button>`;
     } else if (j.status === "APPROVED" && j.gdrive_folder_url) {
       actionHtml = `<a class="btn btn-sm" href="${esc(j.gdrive_folder_url)}" target="_blank">Drive ↗</a>`;
     }
