@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import ipaddress
 import json
@@ -66,7 +67,10 @@ async def auth_guard(request: Request, call_next):
         "/api/intake/openapi.json",
     )
     if path.startswith("/static/") or path in public_paths:
-        return await call_next(request)
+        resp = await call_next(request)
+        if path.startswith("/static/") and path.endswith((".js", ".css", ".html")):
+            resp.headers["Cache-Control"] = "no-cache, must-revalidate"
+        return resp
 
     ident = auth.get_request_identity(request)
     if ident is None:
@@ -338,9 +342,34 @@ def api_logout():
     return resp
 
 
+_STATIC_VER_CACHE: dict[str, tuple[int, int, str]] = {}
+
+
+def _static_ver(filename: str) -> str:
+    p = STATIC_DIR / filename
+    try:
+        st = p.stat()
+        cached = _STATIC_VER_CACHE.get(filename)
+        if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            return cached[2]
+        h = hashlib.sha256(p.read_bytes()).hexdigest()[:10]
+        _STATIC_VER_CACHE[filename] = (st.st_mtime_ns, st.st_size, h)
+        return h
+    except Exception:
+        return "1"
+
+
 @app.get("/", response_class=HTMLResponse)
 def index():
-    return (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    css_v = _static_ver("styles.css")
+    js_v = _static_ver("app.js")
+    html = html.replace('href="/static/styles.css"', f'href="/static/styles.css?v={css_v}"')
+    html = html.replace('src="/static/app.js"', f'src="/static/app.js?v={js_v}"')
+    return HTMLResponse(
+        content=html,
+        headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+    )
 
 
 # --- Batches ---
