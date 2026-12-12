@@ -1565,7 +1565,7 @@ def append_job_feedback(
         logs.append({
             "ts": now,
             "stage": "FEEDBACK",
-            "msg": f"Chưa đồng ý (v{cur_ver}) -> trả về hàng chờ: {txt or '(yêu cầu sửa lại)'}",
+            "msg": f"Chưa đồng ý (v{cur_ver}) -> trả về hàng chờ: {txt or '(render lại với bộ Memory mới nhất)'}",
         })
 
         if requeue:

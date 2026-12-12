@@ -738,7 +738,7 @@
         <h3 style="margin:0;">Chưa đồng ý · Gửi Feedback</h3>
         <span id="regen-ver-pill" class="pill">v1</span>
       </div>
-      <p class="muted-sm" style="margin:6px 0 10px;">Feedback sẽ được <strong>cộng dồn xuyên các version</strong> và tự lưu vào <strong>Memory</strong> để tổng hợp cho mọi lần render sau.</p>
+      <p class="muted-sm" style="margin:6px 0 10px;">Có thể <strong>để trống</strong> nếu chỉ muốn render lại theo bộ <strong>Memory</strong> đã cập nhật. Nếu nhập thêm, feedback sẽ được cộng dồn xuyên các version.</p>
 
       <div id="regen-history" class="fb-history-box" style="display:none;"></div>
 
@@ -749,7 +749,7 @@
         <button type="button" class="chip-btn" onclick="addRegenChip('Đoạn kết thúc cần tối giản, sạch và có bên thắng rõ ràng sau khi clear hết.')">+ Kết thúc sạch hơn</button>
         <button type="button" class="chip-btn" onclick="addRegenChip('Âm thanh va chạm chưa đã tai, tăng hiệu ứng hitstop và tiếng nổ.')">+ Âm thanh &amp; hitstop</button>
       </div>
-      <textarea id="regen-note" placeholder="Ghi rõ điểm nào đã tốt (giữ nguyên) và điểm nào sai / cần sửa ở version tiếp theo..."></textarea>
+      <textarea id="regen-note" placeholder="Tùy chọn: để trống để render lại với Memory mới nhất, hoặc ghi thêm điểm cần sửa..."></textarea>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;flex-wrap:wrap;">
         <button type="button" class="btn btn-ghost" onclick="closeModal('regen-modal')">Hủy</button>
         <button type="button" id="btn-regen-now" class="btn" onclick="confirmRevision(true, this)">

@@ -185,7 +185,55 @@ function toggleTheme() {
 }
 
 // View Navigation
+function pauseAllVideos(exceptEl = null) {
+  document.querySelectorAll("video").forEach(v => {
+    if (v !== exceptEl && !v.paused) {
+      try { v.pause(); } catch {}
+    }
+  });
+}
+
+let _videoScrollObserver = null;
+function _ensureVideoScrollObserver() {
+  if (_videoScrollObserver || typeof IntersectionObserver === "undefined") return _videoScrollObserver;
+  _videoScrollObserver = new IntersectionObserver(
+    entries => {
+      for (const entry of entries) {
+        const v = entry.target;
+        if (!v || v.paused) continue;
+        if (!entry.isIntersecting || entry.intersectionRatio < 0.35) {
+          try { v.pause(); } catch {}
+        }
+      }
+    },
+    { threshold: [0, 0.35] }
+  );
+  return _videoScrollObserver;
+}
+
+function observeAutoPauseVideos(root = document) {
+  const obs = _ensureVideoScrollObserver();
+  if (!obs || !root) return;
+  root.querySelectorAll("video").forEach(v => {
+    if (v.dataset.autoPauseBound) return;
+    v.dataset.autoPauseBound = "1";
+    obs.observe(v);
+  });
+}
+
+document.addEventListener("play", e => {
+  if (e.target && e.target.tagName === "VIDEO") {
+    pauseAllVideos(e.target);
+    observeAutoPauseVideos(e.target.parentElement || document);
+  }
+}, true);
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) pauseAllVideos();
+});
+
 function switchView(view) {
+  pauseAllVideos();
   state.view = view;
   document.querySelectorAll(".view").forEach(v => v.classList.toggle("active", v.id === "view-" + view));
   document.querySelectorAll(".tab-btn, .mnav-btn, #btn-settings").forEach(b => {
@@ -1217,6 +1265,7 @@ function renderReviewList() {
       </article>
     `;
   }).join("");
+  observeAutoPauseVideos(wrap);
 }
 
 function updateReviewSyncLive() {
@@ -1246,6 +1295,7 @@ function updateReviewSyncLive() {
       vid.src = part.video_url;
       vid.onerror = () => handleVideoFallback(vid, part.gdrive_web_link || "", j.qa_sheet_url || "");
       stageEl.prepend(vid);
+      observeAutoPauseVideos(stageEl);
       toast(`Video "${j.title}" đã đồng bộ 100% — bấm xem ngay!`);
     } else if (!part.video_url && syncBox) {
       const pct = Number(part.sync_pct || 0);
@@ -1288,6 +1338,7 @@ function metricBar(label, val) {
 }
 
 function switchPart(jobId, idx) {
+  pauseAllVideos();
   state.activePartByJob[jobId] = idx;
   renderReviewList();
 }
@@ -1756,6 +1807,7 @@ async function rejectJob(jobId, btnEl) {
 }
 
 function openRegen(jobId) {
+  pauseAllVideos();
   state.regenJobId = jobId;
   const job = state.jobs.find(j => j.id === jobId);
   document.getElementById("regen-note").value = "";
@@ -1783,10 +1835,6 @@ async function confirmRevision(runNow, btnEl) {
   const fb = document.getElementById("regen-note").value.trim();
   const jobId = state.regenJobId;
   if (!jobId) return;
-  if (!fb) {
-    toast("Nhập ít nhất 1 dòng feedback để version sau sửa đúng ý.");
-    return;
-  }
   await withActionLock(`rev:${jobId}`, btnEl, runNow ? "Đang gửi..." : "Đang trả hàng chờ...", async () => {
     try {
       const selAgent = document.getElementById("run-agent-select")?.value || "any";
@@ -1796,7 +1844,11 @@ async function confirmRevision(runNow, btnEl) {
         body: JSON.stringify({ feedback: fb, run_now: !!runNow, agent_id: selAgent }),
       });
       closeModal("regen-modal");
-      toast(runNow ? "Đã lưu feedback vào Memory & gửi chạy lại ngay." : "Đã lưu feedback vào Memory & trả video về hàng chờ render lượt tới.");
+      if (fb) {
+        toast(runNow ? "Đã lưu feedback vào Memory & gửi chạy lại ngay." : "Đã lưu feedback vào Memory & trả video về hàng chờ render lượt tới.");
+      } else {
+        toast(runNow ? "Đã gửi render lại ngay với bộ Memory mới nhất." : "Đã trả video về hàng chờ để render lại với bộ Memory mới nhất.");
+      }
       await refreshAll();
     } catch (e) { toast(e.message); }
   });
