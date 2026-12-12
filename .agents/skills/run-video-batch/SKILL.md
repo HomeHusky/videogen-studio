@@ -64,30 +64,48 @@ uv run python -m app.remote_worker claim --worker-id "${WORKER_ID:-cloud-agy}"
 - Loop Steps 1–5 until `claimed == false` so all queued jobs are processed without colliding with other parallel accounts/workers.
 - For a specific job ID requested by the user, use `uv run python -m app.remote_worker pull --job-id <job_id>` instead.
 
-### Step 2: Design & write bespoke `sim.py`
+### Step 2: Design & write bespoke `sim.py` / `scene.html`
 1. Push live status to Render so the user sees progress on their phone:
    ```bash
    uv run python -m app.remote_worker status <job_id> CODING --stage CODER --msg "Antigravity designing custom game simulation"
    ```
-2. Call `read_file` on EVERY downloaded image in `job.image_paths`. Read `job.brief`, `job.max_part_sec`, `job.feedback_history` (ALL cumulative feedbacks from `v1`, `v2`, ... — NEVER regress any prior version fix!), AND `memory` (`memory.do`, `memory.dont`, `memory.tune` — active distilled global Memory rules curated by the user).
-3. Write custom `scene.html` (3D WebGL/Three.js) or `sim.py` (`BaseGameSim` + `gfx3d`) into `<job.work_dir>/` obeying every active Memory rule and every accumulated feedback item, with pentatonic/SFX audio, 2s visual hook, escalating mechanics, and true full-clear winner.
+2. Call `read_file` on EVERY downloaded image in `job.image_paths`. Read `job.brief`, `job.max_part_sec`, `job.feedback_history` (ALL cumulative feedbacks from `v1`, `v2`, ... — NEVER regress any prior version fix!), AND EVERY item in `memory.rules` (`memory.do`, `memory.dont`, `memory.tune` — active distilled global Memory rules curated by the user). Read the actual user intent in each `rule_text` carefully (even if an older rule's auto-classified polarity tag looks unusual, follow the clear intent of `rule_text`).
+3. Write custom `scene.html` (3D WebGL/Three.js) or `sim.py` (`BaseGameSim` + `gfx3d`) into `<job.work_dir>/` obeying every applicable active Memory rule and every accumulated feedback item, with pentatonic/SFX audio, 2s visual hook, escalating mechanics, and true full-clear winner.
 
 ### Step 3: Render via Rule-Enforcement Harness (Self-debug up to 3 tries)
 ```bash
 uv run python -m app.remote_worker render <job_id> --fps 30
 ```
-If `ok: false`, inspect the error, fix `sim.py`, and re-run (max 3 tries). If still failing, report `FAILED` via `uv run python -m app.remote_worker status <job_id> FAILED --msg "..."` and continue to the next job.
+If `ok: false`, inspect the error, fix `sim.py`/`scene.html`, and re-run (max 3 tries). If still failing, report `FAILED` via `uv run python -m app.remote_worker status <job_id> FAILED --msg "..."` and continue to the next job.
 
-### Step 4: Multimodal QA Audit on `qa_sheet.jpg`
+### Step 4: Multimodal QA Audit on `qa_sheet.jpg` & Mandatory Active Memory Checklist
 1. Call `read_file` on `qa_sheet_path`.
-2. Verify all 4 hard rules (`no_vietnamese`, `has_winner`, `split_cta_ok`, `visual_sanity`) and score `/100` (`hook_2s`, `visual_craft`, `pacing_cliffhanger`, `safezone_english`).
-3. If failed or `< min_qa_score`, repair `sim.py` and re-render (up to `max_repair_rounds`).
-4. Save `<job.work_dir>/review.json` with `passed`, `total_score`, `hard_fails`, `rules`, `scores`, `summary_vi`.
+2. Verify all hard rules (`no_vietnamese`, `has_winner`, `split_cta_ok`, `visual_sanity`, `matches_reference`) and score `/100` (`hook_2s`, `visual_craft`, `ref_fidelity`, `pacing_cliffhanger`, `safezone_english`).
+3. **MANDATORY Active Memory Audit (HARD GATE)**:
+   - Inspect EVERY rule in `job_meta.json -> memory.rules` (all active rules) against `qa_sheet.jpg` and your simulation code.
+   - Include a `"memory_checks"` array inside `<job.work_dir>/review.json` containing ONE entry for EVERY active rule `id`:
+     ```json
+     "memory_checks": [
+       {
+         "id": "mem_xxxxxxxx",
+         "status": "APPLIED",
+         "note": "Concrete proof of how this video applied the rule"
+       },
+       {
+         "id": "mem_yyyyyyyy",
+         "status": "NOT_APPLICABLE",
+         "note": "Why this rule does not apply to this video's genre/mechanic (REQUIRED when NOT_APPLICABLE)"
+       }
+     ]
+     ```
+   - Valid `status` values: `"APPLIED"` (rule satisfied), `"NOT_APPLICABLE"` (genuinely unrelated game genre — MUST include a non-empty reason in `note`), or `"VIOLATED"` (rule not met).
+   - If ANY applicable active Memory rule is `"VIOLATED"` (or if QA failed / `< min_qa_score`), you MUST repair `scene.html`/`sim.py` and re-render (up to `max_repair_rounds`) until every applicable active Memory rule is `"APPLIED"`.
+4. Save `<job.work_dir>/review.json` with `passed`, `total_score`, `hard_fails`, `rules`, `scores`, `memory_checks`, `summary_vi`.
 
 ### Step 5: Upload 1080p MP4 parts to Google Drive (`gdrive` plugin) & Sync back to Render
 1. Push status `UPLOADING_GDRIVE`.
 2. If `gdrive` plugin is connected, upload all `part_*.mp4` and `qa_sheet.jpg` under `settings.gdrive_folder_id` (or `VideoGen_Pipeline`) -> `<batch_name>/<job_title>/`, and write `<job.work_dir>/gdrive_parts.json` as `[{"part_index":1,"file_id":"...","web_link":"..."}]`.
-3. Sync everything back to Render (automatically transcodes lightweight 540x960 mobile preview MP4 + uploads to Render + sends Messenger notification):
+3. Sync everything back to Render (automatically enforces the **Hard Memory Gate** — blocks push with exit code 2 if any active Memory rule is missing, violated, or marked `NOT_APPLICABLE` without reason — then transcodes lightweight 540x960 mobile preview MP4 + uploads to Render + sends Messenger notification):
    ```bash
    uv run python -m app.remote_worker push <job_id> --qa-file "<job.work_dir>/review.json" --gdrive-folder-url "<folder_url>" --gdrive-parts-file "<job.work_dir>/gdrive_parts.json"
    ```

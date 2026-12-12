@@ -815,6 +815,7 @@ function renderSingleJobRow(j) {
           <div class="row-meta">
             <span class="mono">${j.num_parts ? `${j.num_parts}p · ${j.total_duration}s` : `Max ${j.max_part_sec}s`}</span>
             ${j.qa_score != null ? `<span class="mono" style="color:var(--ok);font-weight:700;">· ${j.qa_score}/100</span>` : ""}
+            ${j.qa_report?.memory_audit?.total_active ? `<span class="mono" style="color:${j.qa_report.memory_audit.all_passed ? "var(--ok)" : "var(--danger)"};font-weight:700;">· Mem ${j.qa_report.memory_audit.applied}/${j.qa_report.memory_audit.total_active}</span>` : ""}
             ${j.winner ? `<span>· <strong>${esc(j.winner)}</strong></span>` : ""}
           </div>
 
@@ -949,7 +950,9 @@ function renderReviewList() {
   const sig = state.reviewBatchId + "::" + pending.map(j => {
     const idx = state.activePartByJob[j.id] || 0;
     const fbc = (j.feedback_history || []).length;
-    return `${j.id}:${idx}:${state.safeZoneByJob[j.id] ? 1 : 0}:${j.qa_score}:${j.attempt || 1}:${fbc}`;
+    const ma = (j.qa_report || {}).memory_audit;
+    const mas = ma ? `${ma.applied || 0}/${ma.total_active || 0}/${ma.all_passed ? 1 : 0}` : "";
+    return `${j.id}:${idx}:${state.safeZoneByJob[j.id] ? 1 : 0}:${j.qa_score}:${j.attempt || 1}:${fbc}:${mas}`;
   }).join("|");
   if (wrap.dataset.sig === sig) return;
   wrap.dataset.sig = sig;
@@ -961,6 +964,7 @@ function renderReviewList() {
     const qa = j.qa_report || {};
     const rules = qa.rules || {};
     const sc = qa.scores || {};
+    const ma = qa.memory_audit && Number(qa.memory_audit.total_active || 0) > 0 ? qa.memory_audit : null;
     const sz = !!state.safeZoneByJob[j.id];
     const syncPct = Number(part?.sync_pct ?? 0);
     const syncStage = part?.sync_stage || "Đang chờ PC đồng bộ preview...";
@@ -969,6 +973,36 @@ function renderReviewList() {
     const fbBg = posterUrl
       ? `style="background-image:linear-gradient(rgba(8,8,12,.72),rgba(8,8,12,.86)),url('${esc(posterUrl)}');background-size:cover;background-position:center;"`
       : "";
+
+    const memPill = ma
+      ? `<span class="pill ${ma.all_passed ? "ok" : "danger"}">${ma.all_passed ? "✓" : "✗"} Memory ${ma.applied}/${ma.total_active}${ma.not_applicable ? ` (+${ma.not_applicable} N/A)` : ""}</span>`
+      : "";
+
+    const memChecklistHtml = ma ? `
+      <details class="qa-details mem-audit-details">
+        <summary>
+          <span>Memory đã áp (${ma.applied}/${ma.total_active} đạt${ma.not_applicable ? ` · ${ma.not_applicable} N/A` : ""}${ma.violated ? ` · ${ma.violated} vi phạm` : ""}${ma.missing ? ` · thiếu ${ma.missing}` : ""})</span>
+          <span class="mono" style="font-size:11px;">Xem ▾</span>
+        </summary>
+        <div class="mem-audit-list">
+          ${(ma.items || []).map(it => {
+            const st = String(it.status || "").toUpperCase();
+            const isOk = st === "APPLIED";
+            const isNa = st === "NOT_APPLICABLE";
+            const cls = isOk ? "ok" : (isNa ? "na" : "fail");
+            const lbl = isOk ? "✓ Đạt" : (isNa ? "— Không áp dụng" : (st === "VIOLATED" ? "✗ Vi phạm" : (st === "MISSING_REASON" ? "✗ Thiếu lý do N/A" : "✗ Chưa kiểm")));
+            return `
+              <div class="mem-audit-row ${!isOk && !isNa ? "is-fail" : ""}">
+                <div class="mem-audit-head">
+                  <span class="mem-audit-st ${cls}">${lbl}</span>
+                  <span class="mem-audit-tag">${esc(it.polarity || "DO")} · ${esc(it.topic || "GENERAL")}</span>
+                </div>
+                <div class="mem-audit-rule">${esc(it.rule_text || it.id)}</div>
+                ${it.note ? `<div class="mem-audit-note">${esc(it.note)}</div>` : ""}
+              </div>`;
+          }).join("")}
+        </div>
+      </details>` : "";
 
     return `
       <article class="review-item" data-review-job="${esc(j.id)}">
@@ -1025,7 +1059,10 @@ function renderReviewList() {
             <span class="pill ${rules.no_vietnamese !== false ? "ok" : "danger"}">${rules.no_vietnamese !== false ? "✓" : "✗"} 0% VI</span>
             <span class="pill ${rules.has_winner !== false ? "ok" : "danger"}">${rules.has_winner !== false ? "✓" : "✗"} Có thắng</span>
             <span class="pill ${rules.split_cta_ok !== false ? "ok" : "danger"}">${rules.split_cta_ok !== false ? "✓" : "✗"} ${parts.length > 1 ? "Bio CTA" : "1 Part"}</span>
+            ${memPill}
           </div>
+
+          ${memChecklistHtml}
 
           <details class="qa-details">
             <summary>

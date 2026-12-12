@@ -963,7 +963,23 @@ def api_worker_complete(job_id: str, req: WorkerCompleteReq):
     if normalized_parts:
         db.replace_video_parts(job_id, normalized_parts)
 
-    new_status = "PENDING_APPROVAL" if req.qa_passed else "QA_FAILED"
+    qa_report = dict(req.qa_report) if isinstance(req.qa_report, dict) else None
+    qa_passed = bool(req.qa_passed)
+    mem_log_part = ""
+    if qa_report and isinstance(qa_report.get("memory_audit"), dict):
+        ma = qa_report["memory_audit"]
+        total_mem = int(ma.get("total_active") or 0)
+        if total_mem > 0:
+            applied_mem = int(ma.get("applied") or 0)
+            na_mem = int(ma.get("not_applicable") or 0)
+            mem_log_part = f", Memory={applied_mem}/{total_mem}" + (f" ({na_mem} N/A)" if na_mem else "")
+            if not ma.get("all_passed"):
+                qa_passed = False
+
+    hard_fails = (qa_report or {}).get("hard_fails") or []
+    fail_reason = "; ".join(str(x) for x in hard_fails if x)[:360] if hard_fails else "QA không đạt ngưỡng tối thiểu"
+
+    new_status = "PENDING_APPROVAL" if qa_passed else "QA_FAILED"
     db.update_job(
         job_id,
         status=new_status,
@@ -975,19 +991,19 @@ def api_worker_complete(job_id: str, req: WorkerCompleteReq):
         total_duration=req.total_duration,
         num_parts=len(normalized_parts),
         qa_score=req.qa_score,
-        qa_passed=1 if req.qa_passed else 0,
-        qa_report=req.qa_report,
+        qa_passed=1 if qa_passed else 0,
+        qa_report=qa_report,
         gdrive_folder_url=req.gdrive_folder_url,
-        error_message=None if req.qa_passed else "QA không đạt ngưỡng tối thiểu",
+        error_message=None if qa_passed else fail_reason,
     )
     db.append_job_log(
         job_id,
         "SYNC",
-        f"Remote worker synced: {len(normalized_parts)} part(s), Winner={req.winner}, QA={req.qa_score}/100, Drive={req.gdrive_folder_url or 'local'}",
+        f"Remote worker synced: {len(normalized_parts)} part(s), Winner={req.winner}, QA={req.qa_score}/100{mem_log_part}, Drive={req.gdrive_folder_url or 'local'}",
     )
     pipeline._refresh_batch_status(j["batch_id"])
     notify_res: dict[str, Any] = {}
-    if req.qa_passed:
+    if qa_passed:
         fresh = db.get_job(job_id)
         if fresh:
             notify_res = notify_job_ready(fresh, db.get_settings())

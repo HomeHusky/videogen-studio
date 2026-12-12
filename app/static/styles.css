@@ -2055,3 +2055,60 @@ details[open] > summary .chev {
   gap: 6px;
   flex-wrap: wrap;
 }
+
+/* Memory Audit Checklist on Review Cards */
+.mem-audit-details {
+  margin: 8px 0 10px;
+}
+.mem-audit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-bottom: 6px;
+}
+.mem-audit-row {
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--bg-band);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.mem-audit-row.is-fail {
+  border-color: rgba(239, 68, 68, 0.35);
+  background: var(--danger-soft);
+}
+.mem-audit-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.mem-audit-st {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+.mem-audit-st.ok { background: var(--ok-soft); color: var(--ok); }
+.mem-audit-st.na { background: var(--bg-subtle); color: var(--muted); }
+.mem-audit-st.fail { background: var(--danger-soft); color: var(--danger); }
+.mem-audit-tag {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--quiet);
+}
+.mem-audit-rule {
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--ink);
+  font-weight: 500;
+}
+.mem-audit-note {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
