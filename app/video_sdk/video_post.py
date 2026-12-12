@@ -12,7 +12,7 @@ from app.video_sdk.harness import HarnessResult, _build_qa_contact_sheet
 from app.video_sdk.rules import (
     render_cliffhanger_overlay,
     render_winner_overlay,
-    sanitize_english_cta,
+    sanitize_cta,
 )
 
 
@@ -110,23 +110,33 @@ def process_raw_video_dropin(
     height: int = 1920,
     fps: int = 30,
     cta_pool: list[str] | None = None,
+    language: str = "en",
     log_cb: Callable[[str], None] | None = None,
 ) -> HarnessResult:
     """
-    Post-processor for videos created directly via user's Google AI Pro / Ultra subscriptions
-    (Google Flow, Gemini Web, Muse AI) without any API key:
+    Post-processor for external/voiceover videos:
       1. Normalizes to crisp 9:16 1080x1920 + 44.1kHz stereo AAC audio.
       2. Splits automatically into Part 1..N when duration > max_part_sec.
-      3. Appends 2.2s English bio cliffhanger CTA card to Parts 1..N-1.
-      4. Optionally appends 2.4s English Winner card to Part N if winner_name is provided.
-      5. Generates qa_sheet.jpg + events.json for Stage 2 QA Reviewer.
+      3. Appends 2.2s language-matched bio cliffhanger CTA card to Parts 1..N-1.
+      4. Optionally appends 2.4s language-matched Winner/Outro card to Part N if winner_name is provided.
+      5. Generates qa_sheet.jpg + events.json for QA Review.
     """
     log = log_cb or (lambda _m: None)
-    cta_pool = cta_pool or [
-        "Part {next_part} in bio!",
-        "Check bio for the winner!",
-        "Watch Part {next_part} in bio to see who wins!",
-    ]
+    lang = "vi" if str(language or "en").lower().startswith("vi") else "en"
+    default_ctas = (
+        [
+            "Xem Phần {next_part} ở bio nhé!",
+            "Kết cục ra sao? Xem Phần {next_part} trong bio!",
+            "Theo dõi kênh để xem ngay Phần {next_part}!",
+        ]
+        if lang == "vi"
+        else [
+            "Part {next_part} in bio!",
+            "Check bio for the winner!",
+            "Watch Part {next_part} in bio to see who wins!",
+        ]
+    )
+    cta_pool = cta_pool or default_ctas
     output_dir.mkdir(parents=True, exist_ok=True)
     tmp_dir = output_dir / "_tmp"
     tmp_dir.mkdir(parents=True, exist_ok=True)
@@ -175,7 +185,7 @@ def process_raw_video_dropin(
             segments = [(i * seg_len, min(total_dur, (i + 1) * seg_len)) for i in range(n_parts)]
 
         total_parts = len(segments)
-        log(f"Splitting into {total_parts} part(s) (max {max_part_sec}s/part)...")
+        log(f"Splitting into {total_parts} part(s) (max {max_part_sec}s/part, lang={lang})...")
 
         parts_meta: list[dict[str, Any]] = []
         qa_samples: list[tuple[str, Image.Image]] = []
@@ -208,7 +218,7 @@ def process_raw_video_dropin(
             tail_mp4 = tmp_dir / f"tail_{part_num}.mp4"
 
             if not is_final:
-                cta_text = sanitize_english_cta(cta_pool[idx % len(cta_pool)], part_num + 1)
+                cta_text = sanitize_cta(cta_pool[idx % len(cta_pool)], part_num + 1, language=lang)
                 _encode_overlay_tail(
                     base_frame=f_last,
                     duration=2.2,
@@ -216,11 +226,11 @@ def process_raw_video_dropin(
                     width=width,
                     height=height,
                     out_mp4=tail_mp4,
-                    render_fn=lambda prog, _f=f_last, _c=cta_text, _pn=part_num, _tp=total_parts: render_cliffhanger_overlay(
-                        _f, _c, _pn, _tp, prog
+                    render_fn=lambda prog, _f=f_last, _c=cta_text, _pn=part_num, _tp=total_parts, _lg=lang: render_cliffhanger_overlay(
+                        _f, _c, _pn, _tp, prog, language=_lg
                     ),
                 )
-                qa_samples.append((f"P{part_num} END (CTA)", render_cliffhanger_overlay(f_last, cta_text, part_num, total_parts, 1.0)))
+                qa_samples.append((f"P{part_num} END (CTA)", render_cliffhanger_overlay(f_last, cta_text, part_num, total_parts, 1.0, language=lang)))
                 append_tail = True
             elif winner_name and winner_name.strip():
                 _encode_overlay_tail(
@@ -230,9 +240,9 @@ def process_raw_video_dropin(
                     width=width,
                     height=height,
                     out_mp4=tail_mp4,
-                    render_fn=lambda prog, _f=f_last, _w=winner_name: render_winner_overlay(_f, _w, prog),
+                    render_fn=lambda prog, _f=f_last, _w=winner_name, _lg=lang: render_winner_overlay(_f, _w, prog, language=_lg),
                 )
-                qa_samples.append((f"P{part_num} END (WINNER)", render_winner_overlay(f_last, winner_name, 1.0)))
+                qa_samples.append((f"P{part_num} END (OUTRO)", render_winner_overlay(f_last, winner_name, 1.0, language=lang)))
                 append_tail = True
             else:
                 qa_samples.append((f"P{part_num} END", f_last))

@@ -162,6 +162,10 @@ def init_db() -> None:
             status TEXT NOT NULL DEFAULT 'QUEUED',
             source_mode TEXT NOT NULL DEFAULT 'auto_code',
             source_provider TEXT NOT NULL DEFAULT 'src_antigravity',
+            video_type TEXT NOT NULL DEFAULT 'silent_game',
+            language TEXT NOT NULL DEFAULT 'en',
+            voice_script TEXT,
+            voice_config_json TEXT NOT NULL DEFAULT '{}',
             external_prompt TEXT,
             raw_video_path TEXT,
             claimed_by TEXT,
@@ -317,6 +321,10 @@ def init_db() -> None:
             ("lease_until", "TEXT"),
             ("target_account_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
             ("feedback_history_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("video_type", "TEXT NOT NULL DEFAULT 'silent_game'"),
+            ("language", "TEXT NOT NULL DEFAULT 'en'"),
+            ("voice_script", "TEXT"),
+            ("voice_config_json", "TEXT NOT NULL DEFAULT '{}'"),
         ]:
             if col_name not in job_cols:
                 conn.execute(f"ALTER TABLE jobs ADD COLUMN {col_name} {col_def}")
@@ -578,6 +586,12 @@ def _hydrate_job(conn: _DBSession, row: dict[str, Any]) -> dict[str, Any]:
         d["feedback_history"] = json.loads(d.pop("feedback_history_json", "[]") or "[]")
     except Exception:
         d["feedback_history"] = []
+    try:
+        d["voice_config"] = json.loads(d.pop("voice_config_json", "{}") or "{}")
+    except Exception:
+        d["voice_config"] = {}
+    d["video_type"] = d.get("video_type") or "silent_game"
+    d["language"] = d.get("language") or "en"
     qa_raw = d.pop("qa_report_json", None)
     d["qa_report"] = json.loads(qa_raw) if qa_raw else None
     d["parts"] = conn.fetchall(
@@ -598,18 +612,25 @@ def create_job(
     target_account_ids: list[str] | None = None,
     external_prompt: str | None = None,
     initial_status: str | None = None,
+    video_type: str = "silent_game",
+    language: str = "en",
+    voice_script: str | None = None,
+    voice_config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     jid = new_id("job")
     now = utc_now()
     status = initial_status or ("AWAITING_VIDEO" if source_mode == "external_dropin" else "QUEUED")
+    vtype = "voiceover" if str(video_type or "").lower() == "voiceover" else "silent_game"
+    lang = "vi" if str(language or "").lower().startswith("vi") else "en"
     with get_conn() as conn:
         conn.execute(
             """
             INSERT INTO jobs(
                 id, batch_id, title, brief, image_paths_json, platforms_json,
                 target_account_ids_json, max_part_sec, status, source_mode,
-                source_provider, external_prompt, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                source_provider, video_type, language, voice_script, voice_config_json,
+                external_prompt, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 jid,
@@ -623,6 +644,10 @@ def create_job(
                 status,
                 source_mode,
                 source_provider,
+                vtype,
+                lang,
+                voice_script,
+                json.dumps(voice_config or {}, ensure_ascii=False),
                 external_prompt,
                 now,
                 now,
@@ -818,6 +843,8 @@ def update_job(job_id: str, **kwargs: Any) -> None:
         kwargs["target_account_ids_json"] = json.dumps(kwargs.pop("target_account_ids"))
     if "image_paths" in kwargs:
         kwargs["image_paths_json"] = json.dumps(kwargs.pop("image_paths"))
+    if "voice_config" in kwargs:
+        kwargs["voice_config_json"] = json.dumps(kwargs.pop("voice_config"), ensure_ascii=False)
     kwargs["updated_at"] = utc_now()
     cols = [f"{k} = ?" for k in kwargs]
     vals = list(kwargs.values()) + [job_id]

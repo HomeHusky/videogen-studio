@@ -12,6 +12,11 @@ import httpx
 from dotenv import load_dotenv
 
 from app.config import BASE_DIR, DATA_DIR
+from app.integrations.tts import (
+    build_kenburns_video_from_images,
+    dub_video_with_voiceover,
+    synthesize_speech,
+)
 from app.integrations.video_sources import fetch_video_from_external_source
 from app.video_sdk.harness import run_simulation_harness
 from app.video_sdk.video_post import process_raw_video_dropin
@@ -82,6 +87,10 @@ def cmd_pull(args: argparse.Namespace) -> None:
                 "batch_name": j["batch_name"],
                 "title": j["title"],
                 "brief": j["brief"],
+                "video_type": j.get("video_type", "silent_game"),
+                "language": j.get("language", "en"),
+                "voice_script": j.get("voice_script") or "",
+                "voice_config": j.get("voice_config") or {},
                 "max_part_sec": j["max_part_sec"],
                 "source_provider": j.get("source_provider", "src_antigravity"),
                 "source_config": j.get("source_config"),
@@ -346,6 +355,131 @@ def cmd_render_external(args: argparse.Namespace) -> None:
     print(json.dumps(out, indent=2, ensure_ascii=False))
 
 
+def cmd_voice_dub(args: argparse.Namespace) -> None:
+    """
+    Synthesize voiceover (ElevenLabs API or Local TTS: Edge / HTTP / Offline),
+    mix onto a base video (or auto-build 9:16 Ken Burns video from ref images),
+    burn UTF-8 Safe-Zone subtitles, auto-split with VI/EN CTA & outro, and write render_result.json.
+    """
+    work_dir = REMOTE_WORK_DIR / args.job_id
+    meta_path = work_dir / "job_meta.json"
+    if not meta_path.exists():
+        raise SystemExit(f"Missing {meta_path}. Run `claim` or `pull` first.")
+    meta = json.loads(meta_path.read_text(encoding="utf-8-sig"))
+    settings = meta.get("settings") or {}
+    vc = dict(meta.get("voice_config") or {})
+
+    lang = "vi" if str(args.language or meta.get("language") or "vi").lower().startswith("vi") else "en"
+    script = ""
+    if args.script_file and Path(args.script_file).exists():
+        script = Path(args.script_file).read_text(encoding="utf-8-sig").strip()
+    elif args.script:
+        script = args.script.strip()
+    else:
+        script = (meta.get("voice_script") or meta.get("brief") or "").strip()
+    if not script:
+        raise SystemExit("Missing voiceover script (voice_script).")
+
+    tts_provider = str(args.tts_provider or vc.get("tts_provider") or settings.get("local_tts_mode") or "edge_tts")
+    voice_id = str(args.voice_id or vc.get("voice_id") or "")
+    speed = float(vc.get("speed") or 1.0)
+    stability = float(vc.get("stability") if vc.get("stability") is not None else 0.5)
+    similarity = float(vc.get("similarity_boost") if vc.get("similarity_boost") is not None else 0.75)
+    model_id = str(vc.get("model_id") or settings.get("elevenlabs_model_id") or "eleven_multilingual_v2")
+    burn_subs = bool(vc.get("burn_subtitles", True)) if not args.no_subtitles else False
+    bgm_vol = float(vc.get("bgm_volume") if vc.get("bgm_volume") is not None else 0.16)
+
+    tts_res = synthesize_speech(
+        text=script,
+        output_dir=work_dir,
+        language=lang,
+        tts_provider=tts_provider,
+        voice_id=voice_id,
+        settings=settings,
+        speed=speed,
+        stability=stability,
+        similarity_boost=similarity,
+        model_id=model_id,
+        filename_stem="voiceover",
+    )
+
+    base_video: Path | None = None
+    if args.base_video and Path(args.base_video).exists():
+        base_video = Path(args.base_video)
+    else:
+        rr_prev = work_dir / "render_result.json"
+        if rr_prev.exists():
+            try:
+                prev_data = json.loads(rr_prev.read_text(encoding="utf-8-sig"))
+                prev_parts = prev_data.get("parts") or []
+                if prev_parts and Path(prev_parts[0].get("file_path") or "").exists():
+                    base_video = Path(prev_parts[0]["file_path"])
+            except Exception:
+                pass
+    if base_video is None:
+        imgs = [p for p in (meta.get("image_paths") or []) if Path(p).exists()]
+        if not imgs:
+            raise SystemExit("No --base-video and no reference images found to build Ken Burns visuals.")
+        base_video = build_kenburns_video_from_images(
+            image_paths=imgs,
+            target_duration=tts_res.duration,
+            out_mp4=work_dir / "kenburns_base.mp4",
+            width=1080,
+            height=1920,
+            fps=int(args.fps or 30),
+            log_cb=lambda m: print(m, file=sys.stderr),
+        )
+
+    dubbed_mp4 = work_dir / "dubbed_master.mp4"
+    dub_video_with_voiceover(
+        base_video_path=base_video,
+        voice_audio_path=tts_res.audio_path,
+        out_mp4=dubbed_mp4,
+        srt_path=tts_res.srt_path,
+        burn_subtitles=burn_subs,
+        bgm_volume=bgm_vol,
+        width=1080,
+        height=1920,
+        fps=int(args.fps or 30),
+        log_cb=lambda m: print(m, file=sys.stderr),
+    )
+
+    cta_pool = settings.get("cta_pool_vi") if lang == "vi" else settings.get("cta_pool")
+    outro_title = (args.winner or vc.get("outro_text") or "").strip() or None
+    res = process_raw_video_dropin(
+        raw_video_path=dubbed_mp4,
+        output_dir=work_dir,
+        max_part_sec=int(meta.get("max_part_sec", 45)),
+        winner_name=outro_title,
+        width=1080,
+        height=1920,
+        fps=int(args.fps or 30),
+        cta_pool=cta_pool,
+        language=lang,
+        log_cb=lambda m: print(m, file=sys.stderr),
+    )
+    if not res.ok or not res.parts:
+        print(json.dumps({"ok": False, "error": res.error}, indent=2, ensure_ascii=False))
+        sys.exit(1)
+
+    out = {
+        "ok": True,
+        "engine": f"voiceover:{tts_res.provider}",
+        "job_id": args.job_id,
+        "language": lang,
+        "tts_provider": tts_res.provider,
+        "voice_id": tts_res.voice_id,
+        "voice_duration": tts_res.duration,
+        "winner": outro_title or ("Giọng Việt" if lang == "vi" else "EN Voice"),
+        "seed": res.seed,
+        "total_duration": res.total_duration,
+        "qa_sheet_path": res.qa_sheet_path,
+        "parts": res.parts,
+    }
+    (work_dir / "render_result.json").write_text(json.dumps(out, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(json.dumps(out, indent=2, ensure_ascii=False))
+
+
 def _make_mobile_preview(src_mp4: Path, out_mp4: Path) -> Path:
     """Transcode a crisp 540x960 faststart mobile preview (~1MB) for instant first-party HTML5 playback."""
     cmd = [
@@ -538,11 +672,13 @@ def cmd_push(args: argparse.Namespace) -> None:
     hard_fails: list[str] = list(qa_report.get("hard_fails") or [])
     meta_path = work_dir / "job_meta.json"
     min_req = 30
+    video_type = "silent_game"
     active_memory_rules: list[dict[str, Any]] = []
     if meta_path.exists():
         try:
             meta_obj = json.loads(meta_path.read_text(encoding="utf-8-sig"))
-            min_req = int((meta_obj.get("settings") or {}).get("min_part_seconds", 30))
+            video_type = str(meta_obj.get("video_type") or "silent_game")
+            min_req = 6 if video_type == "voiceover" else int((meta_obj.get("settings") or {}).get("min_part_seconds", 30))
             active_memory_rules = list((meta_obj.get("memory") or {}).get("rules") or [])
         except Exception:
             min_req = 30
@@ -597,7 +733,9 @@ def cmd_push(args: argparse.Namespace) -> None:
     # Hard Reference Fidelity + Minimum Duration + Non-Vacuous QA + Active Memory Gate!
     # Prevents vacuously true passes (empty parts, missing winner, empty scores dict, skipped memory rules)
     ref_ok = True
-    if not parts_payload or not (rr.get("winner") or "").strip():
+    if not parts_payload:
+        ref_ok = False
+    if video_type != "voiceover" and not (rr.get("winner") or "").strip():
         ref_ok = False
     if not scores:
         ref_ok = False
@@ -729,6 +867,19 @@ def main() -> None:
     p_ext.add_argument("--raw-mp4", default=None, help="Use an already-downloaded raw MP4 instead of calling API")
     p_ext.add_argument("--fps", type=int, default=30)
     p_ext.set_defaults(func=cmd_render_external)
+
+    p_vd = sub.add_parser("voice-dub", help="Synthesize VI/EN voiceover (ElevenLabs or Local TTS), dub video, burn subtitles & post-process")
+    p_vd.add_argument("job_id")
+    p_vd.add_argument("--base-video", default=None, help="Optional base MP4 path (defaults to prior render or Ken Burns from ref images)")
+    p_vd.add_argument("--language", default=None, help="vi | en")
+    p_vd.add_argument("--tts-provider", default=None, help="elevenlabs | edge_tts | local_http | local_offline")
+    p_vd.add_argument("--voice-id", default=None)
+    p_vd.add_argument("--script", default=None)
+    p_vd.add_argument("--script-file", default=None)
+    p_vd.add_argument("--winner", default=None, help="Optional outro title card text")
+    p_vd.add_argument("--no-subtitles", action="store_true")
+    p_vd.add_argument("--fps", type=int, default=30)
+    p_vd.set_defaults(func=cmd_voice_dub)
 
     p_push = sub.add_parser("push")
     p_push.add_argument("job_id")

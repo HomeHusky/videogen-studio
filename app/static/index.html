@@ -21,6 +21,9 @@
         <button class="tab-btn active" data-view="ideas" onclick="switchView('ideas')">
           Ý tưởng <span id="tab-cnt-ideas" class="count-dot">0</span>
         </button>
+        <button class="tab-btn" data-view="voice" onclick="switchView('voice')">
+          Giọng đọc <span id="tab-cnt-voice" class="count-dot">0</span>
+        </button>
         <button class="tab-btn" data-view="review" onclick="switchView('review')">
           Duyệt <span id="tab-cnt-review" class="count-dot">0</span>
         </button>
@@ -168,6 +171,230 @@
       </div>
     </section>
 
+    <!-- VIEW 1.5: STUDIO VIDEO GIỌNG ĐỌC (ELEVENLABS & LOCAL TTS · TIẾNG VIỆT / TIẾNG ANH) -->
+    <section id="view-voice" class="view">
+      <div class="section-bar compact-bar">
+        <div style="min-width:0;">
+          <h1 class="section-title">Studio Giọng đọc</h1>
+          <p class="section-sub hide-mobile">Quy trình tách riêng cho video có thuyết minh · hỗ trợ ElevenLabs API &amp; Local TTS (Edge Neural / Kokoro / Piper / Offline).</p>
+        </div>
+        <button type="button" class="btn btn-sm" onclick="openTtsSettings()">⚙ Cài đặt TTS</button>
+      </div>
+
+      <!-- Language Split Switcher -->
+      <div class="voice-lang-switch" role="tablist" aria-label="Chọn ngôn ngữ video">
+        <button type="button" id="vlang-btn-vi" class="voice-lang-btn active" onclick="setVoiceLanguage('vi')">
+          <div>
+            <div class="voice-lang-title">🇻🇳 Video Tiếng Việt</div>
+            <div class="voice-lang-sub">Giọng Việt · Phụ đề có dấu · CTA &amp; tiêu đề tiếng Việt</div>
+          </div>
+          <span class="pill brand">VI</span>
+        </button>
+        <button type="button" id="vlang-btn-en" class="voice-lang-btn" onclick="setVoiceLanguage('en')">
+          <div>
+            <div class="voice-lang-title">🇺🇸 Video Tiếng Anh</div>
+            <div class="voice-lang-sub">EN Voice · 0% Vietnamese · EN Subtitles &amp; Metadata</div>
+          </div>
+          <span class="pill">EN</span>
+        </button>
+      </div>
+
+      <!-- Dynamic Language Workflow Rule Banner -->
+      <div id="voice-rule-banner" class="voice-rule-banner">
+        <div id="voice-rule-desc">Luồng <strong>Tiếng Việt</strong>: cho phép chữ &amp; phụ đề tiếng Việt có dấu, tự thêm CTA cuối Part tiếng Việt và caption đăng bài tiếng Việt.</div>
+        <div id="voice-rule-chips" class="voice-rule-chips">
+          <span class="pill ok">✓ Phụ đề UTF-8 VI</span>
+          <span class="pill ok">✓ CTA Tiếng Việt</span>
+          <span class="pill">9:16 1080×1920</span>
+        </div>
+      </div>
+
+      <form id="voice-form" onsubmit="submitVoiceJob(event)">
+        <!-- STEP 1: VISUAL SOURCE & BATCH -->
+        <div class="voice-step-card">
+          <div class="voice-step-head">
+            <div class="voice-step-title">
+              <span class="voice-step-num">1</span>
+              <span>Nguồn hình ảnh &amp; Quy trình dựng</span>
+            </div>
+            <span class="muted-sm">Chọn cách tạo hình nền cho giọng đọc</span>
+          </div>
+
+          <div class="voice-mode-grid" id="voice-mode-grid">
+            <button type="button" class="voice-mode-btn active" data-vmode="kenburns" onclick="setVoiceVisualMode('kenburns')">
+              <div class="voice-mode-name">🖼 Ảnh → Ken Burns (Chạy ngay)</div>
+              <div class="voice-mode-desc">Tải 1–8 ảnh minh họa, hệ thống tự dựng video 9:16 khớp đúng độ dài giọng đọc</div>
+            </button>
+            <button type="button" class="voice-mode-btn" data-vmode="upload_video" onclick="setVoiceVisualMode('upload_video')">
+              <div class="voice-mode-name">🎬 Video .mp4 → Lồng tiếng (Chạy ngay)</div>
+              <div class="voice-mode-desc">Tải video có sẵn, tự hạ nhạc nền gốc, áp giọng đọc &amp; ghép phụ đề</div>
+            </button>
+            <button type="button" class="voice-mode-btn" data-vmode="cloud_agent" onclick="setVoiceVisualMode('cloud_agent')">
+              <div class="voice-mode-name">☁ Cloud Agent dựng hình + Lồng tiếng</div>
+              <div class="voice-mode-desc">Đưa vào hàng chờ để Antigravity / Codex / Claude dựng 3D rồi tự chạy voice-dub</div>
+            </button>
+            <button type="button" class="voice-mode-btn" data-vmode="external_api" onclick="setVoiceVisualMode('external_api')">
+              <div class="voice-mode-name">✨ Video API (Veo 3 / Muse) + Lồng tiếng</div>
+              <div class="voice-mode-desc">Gọi API nguồn video ngoài để sinh hình rồi tự áp giọng đọc ngay</div>
+            </button>
+          </div>
+
+          <div class="field-row-2">
+            <div>
+              <label class="field-label" for="voice-batch-select">Thuộc Batch</label>
+              <select id="voice-batch-select"></select>
+            </div>
+            <div>
+              <label class="field-label" for="voice-max-part">Max / Part (giây)</label>
+              <input id="voice-max-part" type="number" min="15" max="90" value="45" />
+            </div>
+          </div>
+
+          <div id="voice-source-wrap" style="margin-top:8px;display:none;">
+            <label class="field-label" for="voice-source-provider">Nguồn render hình ảnh</label>
+            <select id="voice-source-provider"></select>
+          </div>
+        </div>
+
+        <!-- STEP 2: SCRIPT & MEDIA -->
+        <div class="voice-step-card">
+          <div class="voice-step-head">
+            <div class="voice-step-title">
+              <span class="voice-step-num">2</span>
+              <span>Kịch bản lời thoại &amp; Tư liệu hình ảnh</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span id="voice-script-stats" class="pill mono">0 từ · ~0s</span>
+              <button type="button" class="btn btn-sm" onclick="fillVoiceSampleScript()">✨ Điền mẫu kịch bản</button>
+            </div>
+          </div>
+
+          <div class="field-row-2">
+            <div>
+              <label class="field-label" for="voice-title">Tiêu đề video</label>
+              <input id="voice-title" type="text" required placeholder="VD: 3 sự thật rùng mình dưới đáy rãnh Mariana" />
+            </div>
+            <div>
+              <label class="field-label" for="voice-outro">Thẻ kết cuối video (tùy chọn)</label>
+              <input id="voice-outro" type="text" placeholder="VD: Bạn chọn phương án nào?" />
+            </div>
+          </div>
+
+          <div style="margin-top:10px;">
+            <label class="field-label" id="voice-script-label" for="voice-script">Lời thoại giọng đọc (Tiếng Việt — AI đọc nguyên văn &amp; tự căn phụ đề)</label>
+            <textarea id="voice-script" required rows="5" oninput="updateVoiceScriptStats()" placeholder="Nhập lời thoại câu mở đầu cuốn hút (hook 2 giây), diễn biến chính và câu kết..."></textarea>
+          </div>
+
+          <div id="voice-brief-wrap" style="margin-top:10px;display:none;">
+            <label class="field-label" for="voice-brief">Mô tả hình ảnh / Prompt dựng cảnh (cho Cloud Agent hoặc Veo / Muse)</label>
+            <textarea id="voice-brief" rows="2" placeholder="Mô tả bối cảnh 3D/điện ảnh, góc máy, màu sắc để AI tạo video khớp lời thoại..."></textarea>
+          </div>
+
+          <!-- Upload images (Ken Burns / Reference) -->
+          <div id="voice-images-wrap" style="margin-top:10px;">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <div class="upload-trigger" onclick="document.getElementById('voice-images').click()">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+                <span id="voice-images-btn-lbl">Chọn ảnh minh họa (1–8 ảnh)</span>
+                <input id="voice-images" type="file" accept="image/*" multiple style="display:none;" onchange="addVoiceImages(this.files); this.value='';" />
+              </div>
+              <span class="muted-sm" id="voice-images-hint">Mỗi ảnh tự động chuyển cảnh Ken Burns mượt theo thời lượng giọng đọc.</span>
+            </div>
+            <div id="voice-image-previews" class="thumb-strip"></div>
+          </div>
+
+          <!-- Upload raw MP4 video -->
+          <div id="voice-video-wrap" style="margin-top:10px;display:none;">
+            <label class="field-label" for="voice-video-file">File video gốc (.mp4 / .mov — tỷ lệ 9:16 sẽ đẹp nhất)</label>
+            <input id="voice-video-file" type="file" accept="video/mp4,video/quicktime,video/*" />
+          </div>
+        </div>
+
+        <!-- STEP 3: VOICE ENGINE & AUDIO PREVIEW -->
+        <div class="voice-step-card">
+          <div class="voice-step-head">
+            <div class="voice-step-title">
+              <span class="voice-step-num">3</span>
+              <span>Chọn Engine Giọng đọc (ElevenLabs API / Local TTS)</span>
+            </div>
+            <span id="voice-el-key-pill" class="pill">Chưa có ElevenLabs Key</span>
+          </div>
+
+          <div class="field-row-2">
+            <div>
+              <label class="field-label" for="voice-tts-provider">Nguồn tạo giọng đọc (TTS)</label>
+              <select id="voice-tts-provider" onchange="onVoiceProviderChange()">
+                <option value="edge_tts">Local TTS · Edge Neural (Miễn phí · Giọng tự nhiên)</option>
+                <option value="elevenlabs">ElevenLabs API (Chất lượng Studio)</option>
+                <option value="local_http">Local TTS · Server nội bộ (Kokoro / Piper / F5-TTS)</option>
+                <option value="local_offline">Local TTS · Offline CLI (Piper / espeak-ng)</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="voice-voice-id">Giọng đọc (<span id="voice-lang-tag">Tiếng Việt</span>)</label>
+              <div style="display:flex;gap:6px;">
+                <select id="voice-voice-id" style="flex:1;min-width:0;"></select>
+                <button type="button" id="btn-fetch-el-voices" class="btn btn-sm" style="display:none;flex-shrink:0;" onclick="fetchElevenLabsVoices(this)" title="Tải danh sách giọng từ tài khoản ElevenLabs">↻ Tải giọng</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="voice-slider-row">
+            <div class="voice-slider-box">
+              <div class="voice-slider-head">
+                <span>Tốc độ đọc</span>
+                <strong class="mono" id="voice-speed-val">1.00x</strong>
+              </div>
+              <input id="voice-speed" type="range" min="0.80" max="1.25" step="0.05" value="1.00" oninput="document.getElementById('voice-speed-val').textContent = Number(this.value).toFixed(2) + 'x'; updateVoiceScriptStats();" />
+            </div>
+            <div class="voice-slider-box">
+              <div class="voice-slider-head">
+                <span>Âm lượng nhạc nền gốc (Ducking)</span>
+                <strong class="mono" id="voice-bgm-val">16%</strong>
+              </div>
+              <input id="voice-bgm" type="range" min="0" max="0.45" step="0.02" value="0.16" oninput="document.getElementById('voice-bgm-val').textContent = Math.round(Number(this.value) * 100) + '%'" />
+            </div>
+          </div>
+
+          <div class="toggle-line" style="margin-top:10px;">
+            <div>
+              <div style="font-weight:600;font-size:13.5px;">Tự động gắn phụ đề Safe-Zone vào video</div>
+              <div class="muted-sm" id="voice-subs-hint">Phụ đề font DejaVu Sans UTF-8 rõ dấu, né thanh công cụ TikTok / Shorts</div>
+            </div>
+            <label class="switch"><input id="voice-burn-subs" type="checkbox" checked /><span class="slider"></span></label>
+          </div>
+
+          <div class="voice-preview-bar">
+            <button type="button" id="btn-voice-preview" class="btn btn-sm" onclick="previewVoiceTTS(this)">🔊 Nghe thử giọng đọc</button>
+            <audio id="voice-preview-audio" controls style="display:none;"></audio>
+            <span id="voice-preview-meta" class="muted-sm mono"></span>
+          </div>
+        </div>
+
+        <!-- STEP 4: SUBMIT BAR -->
+        <div style="display:flex;gap:10px;justify-content:flex-end;align-items:center;flex-wrap:wrap;margin-bottom:18px;">
+          <span class="muted-sm" id="voice-submit-hint">Video xong sẽ tự chuyển sang mục Duyệt &amp; sẵn sàng lên lịch đăng.</span>
+          <button type="submit" id="btn-submit-voice" class="btn btn-primary">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+            <span id="btn-submit-voice-lbl">Tạo video &amp; Áp giọng ngay</span>
+          </button>
+        </div>
+      </form>
+
+      <!-- DEDICATED VOICEOVER JOBS QUEUE -->
+      <div class="list-section">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+          <div class="eyebrow" id="voice-queue-eyebrow" style="margin:0;">Danh sách video giọng đọc</div>
+          <div class="filter-bar" id="voice-lang-filters" style="margin:0;">
+            <button type="button" class="filter-pill active" onclick="setVoiceListFilter('ALL', this)">Tất cả</button>
+            <button type="button" class="filter-pill" onclick="setVoiceListFilter('vi', this)">🇻🇳 Tiếng Việt</button>
+            <button type="button" class="filter-pill" onclick="setVoiceListFilter('en', this)">🇺🇸 Tiếng Anh</button>
+          </div>
+        </div>
+        <div id="voice-jobs-list"></div>
+      </div>
+    </section>
+
     <!-- VIEW 2: DUYỆT VIDEO (APPROVAL STUDIO) -->
     <section id="view-review" class="view">
       <div class="section-bar compact-bar">
@@ -176,6 +403,12 @@
           <span id="review-count-pill" class="pill">0 video</span>
         </div>
         <select id="review-batch-select" class="compact-select batch-filter-select" onchange="setReviewBatchFilter(this.value)" aria-label="Lọc duyệt theo batch"></select>
+      </div>
+      <div class="filter-bar" id="review-type-filters">
+        <button type="button" class="filter-pill active" onclick="setReviewTypeFilter('ALL', this)">Tất cả</button>
+        <button type="button" class="filter-pill" onclick="setReviewTypeFilter('silent_game', this)">🎮 Không giọng</button>
+        <button type="button" class="filter-pill" onclick="setReviewTypeFilter('voice_vi', this)">🇻🇳 Giọng Việt</button>
+        <button type="button" class="filter-pill" onclick="setReviewTypeFilter('voice_en', this)">🇺🇸 Giọng Anh</button>
       </div>
       <div id="review-list"></div>
     </section>
@@ -496,6 +729,83 @@
         </div>
       </details>
 
+      <details class="settings-acc" id="acc-tts-settings">
+        <summary>
+          <div>
+            <div class="acc-title">Giọng đọc TTS (ElevenLabs &amp; Local TTS) <span id="scent-tts" class="acc-scent">Edge TTS</span></div>
+            <div class="acc-sub">API Key ElevenLabs, Server Local TTS (Kokoro / Piper / F5-TTS) &amp; CTA tiếng Việt</div>
+          </div>
+          <span class="chev">▾</span>
+        </summary>
+        <div class="acc-body">
+          <div class="field-row-2">
+            <div>
+              <label class="field-label" for="set-el-key">ElevenLabs API Key</label>
+              <input id="set-el-key" type="password" placeholder="sk_..." />
+            </div>
+            <div>
+              <label class="field-label" for="set-el-model">ElevenLabs Model</label>
+              <select id="set-el-model">
+                <option value="eleven_multilingual_v2">eleven_multilingual_v2 (Chuẩn VI &amp; EN)</option>
+                <option value="eleven_flash_v2_5">eleven_flash_v2_5 (Siêu nhanh · rẻ hơn)</option>
+                <option value="eleven_turbo_v2_5">eleven_turbo_v2_5 (Cân bằng)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field-row-2">
+            <div>
+              <label class="field-label" for="set-el-voice-vi">ElevenLabs Voice ID mặc định (Tiếng Việt)</label>
+              <input id="set-el-voice-vi" type="text" placeholder="EXAVITQu4vr4xnSDxMaL" />
+            </div>
+            <div>
+              <label class="field-label" for="set-el-voice-en">ElevenLabs Voice ID mặc định (Tiếng Anh)</label>
+              <input id="set-el-voice-en" type="text" placeholder="pNInz6obpgDQGcFmaJgB" />
+            </div>
+          </div>
+
+          <div class="sub-divider"></div>
+
+          <div class="field-row-2">
+            <div>
+              <label class="field-label" for="set-local-tts-mode">Chế độ Local TTS mặc định</label>
+              <select id="set-local-tts-mode">
+                <option value="edge_tts">Edge Neural TTS (Miễn phí · Tự nhiên)</option>
+                <option value="local_http">Server Local HTTP (Kokoro / Piper / F5-TTS)</option>
+                <option value="local_offline">Offline CLI (Piper / espeak-ng)</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="set-local-tts-url">Local TTS Server URL (OpenAI /v1/audio/speech)</label>
+              <input id="set-local-tts-url" type="text" placeholder="http://127.0.0.1:8880/v1/audio/speech" />
+            </div>
+          </div>
+
+          <div class="field-row-2">
+            <div>
+              <label class="field-label" for="set-local-tts-key">Local TTS API Key (nếu có)</label>
+              <input id="set-local-tts-key" type="password" placeholder="Tùy chọn" />
+            </div>
+            <div>
+              <label class="field-label" for="set-local-voice-vi">Giọng Local mặc định (VI)</label>
+              <input id="set-local-voice-vi" type="text" placeholder="vi-VN-HoaiMyNeural" />
+            </div>
+          </div>
+
+          <div>
+            <label class="field-label" for="set-local-voice-en">Giọng Local mặc định (EN)</label>
+            <input id="set-local-voice-en" type="text" placeholder="en-US-AndrewMultilingualNeural" />
+          </div>
+
+          <div class="sub-divider"></div>
+
+          <div>
+            <label class="field-label" for="set-cta-pool-vi">Câu CTA Tiếng Việt cuối Part (dùng {next_part} cho video giọng Việt)</label>
+            <textarea id="set-cta-pool-vi" rows="3"></textarea>
+          </div>
+        </div>
+      </details>
+
       <details class="settings-acc">
         <summary>
           <div>
@@ -639,6 +949,10 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M12 8v8M8 12h8"/></svg>
       <span>Ý tưởng</span>
     </button>
+    <button class="mnav-btn" data-view="voice" onclick="switchView('voice')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+      <span>Giọng đọc</span>
+    </button>
     <button class="mnav-btn" data-view="review" onclick="switchView('review')">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
       <span>Duyệt</span>
@@ -652,10 +966,6 @@
     <button class="mnav-btn" data-view="schedule" onclick="switchView('schedule')">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
       <span>Lịch</span>
-    </button>
-    <button class="mnav-btn" data-view="settings" onclick="switchView('settings')">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-      <span>Cài đặt</span>
     </button>
   </nav>
 

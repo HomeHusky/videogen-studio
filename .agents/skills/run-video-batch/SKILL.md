@@ -100,7 +100,21 @@ Use this branch when `source_config.kind` is one of `veo_api`, `muse_api`, `klin
      --winner "<English Winner Name>"
    ```
 
-If either branch returns `ok: false`, inspect the error, fix and retry (max 3 tries for Code 3D, 2 tries for External API). If still failing, report `FAILED` via `uv run python -m app.remote_worker status <job_id> FAILED --msg "..."` and continue to the next job.
+#### Branch C — Voiceover Video (`job_meta.json -> video_type == "voiceover"`, `language == "vi" | "en"`):
+Use this branch whenever `video_type == "voiceover"` (Vietnamese or English narrated videos created from the **Giọng đọc** studio):
+1. Push live status:
+   ```bash
+   uv run python -m app.remote_worker status <job_id> RENDERING --stage TTS --msg "Generating visual + voiceover narration"
+   ```
+2. Produce the base visual video first (either render custom `scene.html`/`sim.py` matching `job.brief` & `job.image_paths`, OR generate via `render-external`, OR omit `--base-video` to auto-build a smooth 9:16 Ken Burns video from `job.image_paths`).
+3. Run `voice-dub` to synthesize speech (ElevenLabs API or Local TTS: `edge_tts` / `local_http` / `local_offline`), mix ducked audio, burn UTF-8 Safe-Zone subtitles (Vietnamese diacritics supported for `vi`; 0% Vietnamese enforced for `en`), auto-split with language-matched CTA/Outro cards, and generate `qa_sheet.jpg` + `render_result.json`:
+   ```bash
+   uv run python -m app.remote_worker voice-dub <job_id> \
+     --base-video "<optional_base_mp4_path>"
+   ```
+4. For QA audit on `qa_sheet.jpg`: if `language == "vi"`, Vietnamese subtitles/CTA/outro are expected and valid (`no_vietnamese` is NOT a failure); if `language == "en"`, enforce 0% Vietnamese strictly.
+
+If any branch returns `ok: false`, inspect the error, fix and retry (max 3 tries for Code 3D, 2 tries for External API / Voiceover). If still failing, report `FAILED` via `uv run python -m app.remote_worker status <job_id> FAILED --msg "..."` and continue to the next job.
 
 ### Step 4: Multimodal QA Audit on `qa_sheet.jpg` & Mandatory Active Memory Checklist
 1. Call `read_file` on `qa_sheet_path`.

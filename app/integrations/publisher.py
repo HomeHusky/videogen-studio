@@ -28,8 +28,63 @@ def build_english_metadata(
     part_index: int,
     total_parts: int,
     cta_text: str | None,
+    language: str = "en",
+    video_type: str = "silent_game",
 ) -> tuple[str, str]:
+    is_vi = str(language or "en").lower().startswith("vi")
+    is_vo = str(video_type or "silent_game").lower() == "voiceover"
+
+    if is_vi:
+        base_vi = re.sub(r"\s+", " ", (job_title or "Video ngắn")).strip() or "Video ngắn"
+        if total_parts > 1:
+            title = f"{base_vi} (Phần {part_index}/{total_parts}) #Shorts"
+            if part_index < total_parts:
+                cta = cta_text or f"Xem Phần {part_index + 1} ở bio nhé!"
+                caption = (
+                    f"{base_vi} — {cta}\n\n"
+                    f"Phần {part_index}/{total_parts} — Follow kênh & xem tiếp trong bio!\n"
+                    f"#shorts #reels #tiktok #vietnam #xuhuong"
+                )
+            else:
+                caption = (
+                    f"{base_vi} — PHẦN CUỐI ({part_index}/{total_parts})!\n"
+                    f"Bạn thấy sao? Bình luận ý kiến bên dưới nhé!\n"
+                    f"#shorts #reels #tiktok #vietnam #xuhuong"
+                )
+        else:
+            title = f"{base_vi} #Shorts"
+            caption = (
+                f"{base_vi}\n"
+                f"Xem đến cuối và bình luận cảm nhận của bạn nhé!\n"
+                f"#shorts #reels #tiktok #vietnam #xuhuong"
+            )
+        return title[:95], caption
+
     base = _ascii_clean(job_title)
+    if is_vo:
+        if total_parts > 1:
+            title = f"{base} (Part {part_index}/{total_parts}) #Shorts"
+            if part_index < total_parts:
+                cta = cta_text or f"Part {part_index + 1} in bio!"
+                caption = (
+                    f"{base} — {cta}\n\n"
+                    f"Part {part_index} of {total_parts} — follow & check bio for the next part!\n"
+                    f"#shorts #storytime #facts #voiceover #reels"
+                )
+            else:
+                caption = (
+                    f"FINAL PART ({part_index}/{total_parts}) — {base}\n"
+                    f"What do you think? Drop a comment below!\n"
+                    f"#shorts #storytime #facts #voiceover #reels"
+                )
+        else:
+            title = f"{base} #Shorts"
+            caption = (
+                f"{base} — Watch until the end!\n"
+                f"#shorts #storytime #facts #voiceover #reels"
+            )
+        return title[:95], caption
+
     if total_parts > 1:
         title = f"{base} (Part {part_index}/{total_parts}) #Shorts"
         if part_index < total_parts:

@@ -8,6 +8,7 @@ import json
 import mimetypes
 import shutil
 import socket
+import tempfile
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -37,6 +38,7 @@ from app.config import (
 )
 from app.integrations.gdrive import authorize_gdrive_oauth, test_gdrive_connection
 from app.integrations.notifier import notify_job_ready, send_messenger_message, send_test_notification
+from app.integrations.tts import VOICE_CATALOG, list_elevenlabs_voices, synthesize_speech
 from app.memory import consolidate_feedbacks
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -185,6 +187,8 @@ def _is_part_playable(fp: str | None) -> bool:
 def _decorate_job(j: dict[str, Any]) -> dict[str, Any]:
     j["image_urls"] = [_to_media_url(p) for p in j.get("image_paths", []) if _to_media_url(p)]
     j["qa_sheet_url"] = _to_media_url(j.get("qa_sheet_path"))
+    vc = j.get("voice_config") if isinstance(j.get("voice_config"), dict) else {}
+    j["voice_audio_url"] = _to_media_url(vc.get("voice_audio_path"))
     for p in j.get("parts", []):
         fp = p.get("file_path")
         has_local = _is_part_playable(fp)
@@ -528,6 +532,258 @@ async def api_upload_raw_video(
     return {"ok": True, "job_id": job_id, "saved_path": str(dest)}
 
 
+# --- Voiceover Studio & TTS Endpoints (ElevenLabs & Local TTS · VI / EN) ---
+
+class TTSPreviewReq(BaseModel):
+    text: str
+    language: str = "vi"
+    tts_provider: str = "edge_tts"
+    voice_id: str = ""
+    speed: float = 1.0
+    stability: float = 0.5
+    similarity_boost: float = 0.75
+    model_id: str = ""
+    elevenlabs_api_key: str | None = None
+    local_tts_url: str | None = None
+    local_tts_api_key: str | None = None
+
+
+@app.get("/api/tts/voices")
+def api_tts_voices(request: Request, fetch_elevenlabs: bool = False):
+    settings = db.get_settings()
+    key = (request.headers.get("x-elevenlabs-key") or settings.get("elevenlabs_api_key") or "").strip()
+    el_voices: list[dict[str, Any]] = []
+    el_error: str | None = None
+    if fetch_elevenlabs:
+        if not key:
+            el_error = "Chưa nhập ElevenLabs API Key."
+        else:
+            try:
+                el_voices = list_elevenlabs_voices(key)
+            except Exception as exc:
+                el_error = str(exc)
+    return {
+        "catalog": VOICE_CATALOG,
+        "has_elevenlabs_key": bool(key),
+        "elevenlabs_voices": el_voices,
+        "elevenlabs_error": el_error,
+        "defaults": {
+            "local_tts_mode": settings.get("local_tts_mode") or "edge_tts",
+            "elevenlabs_model_id": settings.get("elevenlabs_model_id") or "eleven_multilingual_v2",
+            "elevenlabs_voice_vi": settings.get("elevenlabs_voice_vi") or "EXAVITQu4vr4xnSDxMaL",
+            "elevenlabs_voice_en": settings.get("elevenlabs_voice_en") or "pNInz6obpgDQGcFmaJgB",
+            "local_tts_voice_vi": settings.get("local_tts_voice_vi") or "vi-VN-HoaiMyNeural",
+            "local_tts_voice_en": settings.get("local_tts_voice_en") or "en-US-AndrewMultilingualNeural",
+        },
+    }
+
+
+@app.post("/api/tts/preview")
+def api_tts_preview(req: TTSPreviewReq):
+    txt = (req.text or "").strip()
+    if not txt:
+        raise HTTPException(400, "Hãy nhập lời thoại để nghe thử giọng đọc.")
+    # Limit preview length to keep response snappy
+    snippet = txt[:900]
+    lang = "vi" if str(req.language or "vi").lower().startswith("vi") else "en"
+    settings = dict(db.get_settings())
+    if req.elevenlabs_api_key:
+        settings["elevenlabs_api_key"] = req.elevenlabs_api_key.strip()
+    if req.local_tts_url:
+        settings["local_tts_url"] = req.local_tts_url.strip()
+    if req.local_tts_api_key:
+        settings["local_tts_api_key"] = req.local_tts_api_key.strip()
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="tts_prev_") as tmpdir:
+            res = synthesize_speech(
+                text=snippet,
+                output_dir=Path(tmpdir),
+                language=lang,
+                tts_provider=req.tts_provider,
+                voice_id=req.voice_id,
+                settings=settings,
+                speed=req.speed,
+                stability=req.stability,
+                similarity_boost=req.similarity_boost,
+                model_id=req.model_id or str(settings.get("elevenlabs_model_id") or "eleven_multilingual_v2"),
+                filename_stem="preview",
+            )
+            audio_bytes = res.audio_path.read_bytes()
+    except Exception as exc:
+        raise HTTPException(400, f"Lỗi tạo giọng đọc: {exc}")
+
+    return Response(
+        content=audio_bytes,
+        media_type="audio/mpeg",
+        headers={
+            "X-Voice-Duration": f"{res.duration:.2f}",
+            "X-Voice-Provider": res.provider,
+            "X-Voice-Id": res.voice_id,
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@app.post("/api/voice/jobs")
+async def api_create_voice_job(
+    batch_id: str = Form(...),
+    title: str = Form(...),
+    language: str = Form("vi"),
+    voice_script: str = Form(...),
+    brief: str = Form(""),
+    visual_mode: str = Form("kenburns"),
+    source_provider: str = Form("src_antigravity"),
+    max_part_sec: int = Form(45),
+    tts_provider: str = Form("edge_tts"),
+    voice_id: str = Form(""),
+    speed: float = Form(1.0),
+    stability: float = Form(0.5),
+    similarity_boost: float = Form(0.75),
+    model_id: str = Form("eleven_multilingual_v2"),
+    bgm_volume: float = Form(0.16),
+    burn_subtitles: bool = Form(True),
+    outro_text: str = Form(""),
+    platforms_json: str = Form('["youtube_shorts","tiktok"]'),
+    target_account_ids_json: str = Form("[]"),
+    run_now: bool = Form(True),
+    images: list[UploadFile] = File(default=[]),
+    video: UploadFile | None = File(default=None),
+):
+    if not db.get_batch(batch_id):
+        raise HTTPException(404, "Batch not found")
+    clean_title = title.strip()
+    clean_script = voice_script.strip()
+    if not clean_title or not clean_script:
+        raise HTTPException(400, "Tên video và lời thoại giọng đọc không được để trống.")
+
+    lang = "vi" if str(language or "vi").lower().startswith("vi") else "en"
+    vmode = (visual_mode or "kenburns").strip().lower()
+
+    try:
+        platforms = json.loads(platforms_json)
+    except Exception:
+        platforms = ["youtube_shorts", "tiktok"]
+    try:
+        target_account_ids = json.loads(target_account_ids_json)
+    except Exception:
+        target_account_ids = []
+
+    saved_paths: list[str] = []
+    for idx, up in enumerate(images):
+        if not up or not up.filename:
+            continue
+        raw = await up.read()
+        if not raw:
+            continue
+        saved_paths.append(
+            _persist_image_bytes(raw, filename=up.filename or f"scene_{idx + 1}.jpg", kind="ref_image")
+        )
+
+    saved_video_path: str | None = None
+    if video is not None and video.filename:
+        ext = Path(video.filename).suffix or ".mp4"
+        dest_dir = RAW_IMPORTS_DIR / "_voice_raw"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / f"vraw_{db.new_id('clip')}{ext}"
+        with dest.open("wb") as f:
+            shutil.copyfileobj(video.file, f)
+        saved_video_path = str(dest)
+
+    if vmode == "upload_video" and not saved_video_path:
+        raise HTTPException(400, "Chế độ upload video cần tải lên file .mp4 gốc.")
+    if vmode == "kenburns" and not saved_paths and not saved_video_path:
+        raise HTTPException(400, "Chế độ Ken Burns từ ảnh cần tải lên ít nhất 1 ảnh minh họa.")
+
+    voice_config = {
+        "tts_provider": tts_provider.strip() or "edge_tts",
+        "voice_id": voice_id.strip(),
+        "speed": max(0.6, min(1.5, float(speed))),
+        "stability": max(0.0, min(1.0, float(stability))),
+        "similarity_boost": max(0.0, min(1.0, float(similarity_boost))),
+        "model_id": model_id.strip() or "eleven_multilingual_v2",
+        "bgm_volume": max(0.0, min(0.8, float(bgm_volume))),
+        "burn_subtitles": bool(burn_subtitles),
+        "outro_text": outro_text.strip(),
+        "visual_mode": vmode,
+    }
+
+    visual_brief = (brief or "").strip() or clean_script
+    src_mode = "auto_code" if vmode == "cloud_agent" else "voiceover_direct"
+
+    job = db.create_job(
+        batch_id=batch_id,
+        title=clean_title,
+        brief=visual_brief,
+        image_paths=saved_paths,
+        platforms=platforms,
+        max_part_sec=max(15, min(90, int(max_part_sec))),
+        source_mode=src_mode,
+        source_provider=source_provider if vmode in ("cloud_agent", "external_api") else "src_antigravity",
+        target_account_ids=target_account_ids,
+        external_prompt=visual_brief,
+        video_type="voiceover",
+        language=lang,
+        voice_script=clean_script,
+        voice_config=voice_config,
+    )
+    if saved_video_path:
+        db.update_job(job["id"], raw_video_path=saved_video_path)
+
+    dispatched = None
+    if vmode != "cloud_agent" and run_now:
+        dispatched = pipeline.run_voiceover_job_async(job["id"], raw_video_path=saved_video_path)
+
+    fresh = db.get_job(job["id"]) or job
+    res = _decorate_job(fresh)
+    res["dispatched"] = dispatched
+    return res
+
+
+@app.post("/api/voice/jobs/{job_id}/dub")
+async def api_voice_dub_job(
+    job_id: str,
+    language: str | None = Form(None),
+    voice_script: str | None = Form(None),
+    voice_config_json: str | None = Form(None),
+    video: UploadFile | None = File(default=None),
+):
+    job = db.get_job(job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+
+    patch: dict[str, Any] = {"video_type": "voiceover"}
+    if language:
+        patch["language"] = "vi" if language.lower().startswith("vi") else "en"
+    if voice_script is not None and voice_script.strip():
+        patch["voice_script"] = voice_script.strip()
+    if voice_config_json:
+        try:
+            new_vc = json.loads(voice_config_json)
+            if isinstance(new_vc, dict):
+                merged_vc = dict(job.get("voice_config") or {})
+                merged_vc.update(new_vc)
+                patch["voice_config"] = merged_vc
+        except Exception:
+            pass
+
+    saved_video_path: str | None = None
+    if video is not None and video.filename:
+        ext = Path(video.filename).suffix or ".mp4"
+        dest_dir = RAW_IMPORTS_DIR / "_voice_raw"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / f"{job_id}_{db.new_id('clip')}{ext}"
+        with dest.open("wb") as f:
+            shutil.copyfileobj(video.file, f)
+        saved_video_path = str(dest)
+        patch["raw_video_path"] = saved_video_path
+
+    db.update_job(job_id, **patch)
+    dispatched = pipeline.run_voiceover_job_async(job_id, raw_video_path=saved_video_path)
+    fresh = db.get_job(job_id) or job
+    return {"ok": True, "job": _decorate_job(fresh), "dispatched": dispatched}
+
+
 class RegenReq(BaseModel):
     note: str | None = None
     agent_id: str = "any"
@@ -607,6 +863,9 @@ async def api_edit_job(
     source_provider: str | None = Form(None),
     keep_image_paths_json: str | None = Form(None),
     requeue: bool = Form(False),
+    voice_script: str | None = Form(None),
+    language: str | None = Form(None),
+    voice_config_json: str | None = Form(None),
     images: list[UploadFile] = File(default=[]),
 ):
     job = db.get_job(job_id)
@@ -657,10 +916,24 @@ async def api_edit_job(
         "image_paths": final_paths,
         "external_prompt": build_external_video_prompt(title.strip(), brief.strip(), int(max_part_sec)),
     }
+    if voice_script is not None:
+        patch["voice_script"] = voice_script.strip()
+    if language is not None and language.strip():
+        patch["language"] = "vi" if language.strip().lower().startswith("vi") else "en"
+    if voice_config_json:
+        try:
+            vc_patch = json.loads(voice_config_json)
+            if isinstance(vc_patch, dict):
+                merged_vc = dict(job.get("voice_config") or {})
+                merged_vc.update(vc_patch)
+                patch["voice_config"] = merged_vc
+        except Exception:
+            pass
     if source_provider:
         patch["source_provider"] = source_provider
         src = db.get_video_source(source_provider)
-        patch["source_mode"] = "external_dropin" if (src and src.get("kind") == "flow_dropin") else "auto_code"
+        if job.get("video_type") != "voiceover":
+            patch["source_mode"] = "external_dropin" if (src and src.get("kind") == "flow_dropin") else "auto_code"
     if requeue:
         patch["status"] = "QUEUED"
         patch["claimed_by"] = None
@@ -749,6 +1022,7 @@ def api_publish_now(task_id: str):
 def api_get_settings():
     s = db.get_settings()
     s["has_gemini_key"] = bool((s.get("gemini_api_key") or "").strip())
+    s["has_elevenlabs_key"] = bool((s.get("elevenlabs_api_key") or "").strip())
     s["antigravity_bridge"] = get_antigravity_bridge_status()
     s["db_info"] = db.get_db_info()
     s["active_workers"] = db.list_active_workers()
@@ -809,6 +1083,10 @@ def api_worker_queued(batch_id: str | None = None, job_id: str | None = None):
             "batch_name": batch["name"] if batch else j["batch_id"],
             "title": j["title"],
             "brief": j["brief"],
+            "video_type": j.get("video_type", "silent_game"),
+            "language": j.get("language", "en"),
+            "voice_script": j.get("voice_script") or "",
+            "voice_config": j.get("voice_config") or {},
             "image_urls": dj["image_urls"],
             "max_part_sec": j["max_part_sec"],
             "source_provider": j.get("source_provider", "src_antigravity"),
@@ -826,12 +1104,22 @@ def api_worker_queued(batch_id: str | None = None, job_id: str | None = None):
             "min_part_seconds": settings.get("min_part_seconds", 30),
             "max_repair_rounds": settings.get("max_repair_rounds", 2),
             "cta_pool": settings.get("cta_pool"),
+            "cta_pool_vi": settings.get("cta_pool_vi"),
             "gdrive_enabled": settings.get("gdrive_enabled", True),
             "gdrive_folder_id": settings.get("gdrive_folder_id", ""),
             "watermark_enabled": settings.get("watermark_enabled", True),
             "watermark_text": settings.get("watermark_text", "@husveo"),
             "watermark_position": settings.get("watermark_position", "top_left"),
             "watermark_opacity": settings.get("watermark_opacity", 0.62),
+            "elevenlabs_api_key": settings.get("elevenlabs_api_key", ""),
+            "elevenlabs_model_id": settings.get("elevenlabs_model_id", "eleven_multilingual_v2"),
+            "elevenlabs_voice_vi": settings.get("elevenlabs_voice_vi", "EXAVITQu4vr4xnSDxMaL"),
+            "elevenlabs_voice_en": settings.get("elevenlabs_voice_en", "pNInz6obpgDQGcFmaJgB"),
+            "local_tts_mode": settings.get("local_tts_mode", "edge_tts"),
+            "local_tts_url": settings.get("local_tts_url", ""),
+            "local_tts_api_key": settings.get("local_tts_api_key", ""),
+            "local_tts_voice_vi": settings.get("local_tts_voice_vi", "vi-VN-HoaiMyNeural"),
+            "local_tts_voice_en": settings.get("local_tts_voice_en", "en-US-AndrewMultilingualNeural"),
         },
         "memory": db.get_active_memory_digest(),
         "jobs": out,
@@ -1076,12 +1364,22 @@ def api_worker_claim(req: WorkerClaimReq):
             "min_part_seconds": settings.get("min_part_seconds", 30),
             "max_repair_rounds": settings.get("max_repair_rounds", 2),
             "cta_pool": settings.get("cta_pool"),
+            "cta_pool_vi": settings.get("cta_pool_vi"),
             "gdrive_enabled": settings.get("gdrive_enabled", True),
             "gdrive_folder_id": settings.get("gdrive_folder_id", ""),
             "watermark_enabled": settings.get("watermark_enabled", True),
             "watermark_text": settings.get("watermark_text", "@husveo"),
             "watermark_position": settings.get("watermark_position", "top_left"),
             "watermark_opacity": settings.get("watermark_opacity", 0.62),
+            "elevenlabs_api_key": settings.get("elevenlabs_api_key", ""),
+            "elevenlabs_model_id": settings.get("elevenlabs_model_id", "eleven_multilingual_v2"),
+            "elevenlabs_voice_vi": settings.get("elevenlabs_voice_vi", "EXAVITQu4vr4xnSDxMaL"),
+            "elevenlabs_voice_en": settings.get("elevenlabs_voice_en", "pNInz6obpgDQGcFmaJgB"),
+            "local_tts_mode": settings.get("local_tts_mode", "edge_tts"),
+            "local_tts_url": settings.get("local_tts_url", ""),
+            "local_tts_api_key": settings.get("local_tts_api_key", ""),
+            "local_tts_voice_vi": settings.get("local_tts_voice_vi", "vi-VN-HoaiMyNeural"),
+            "local_tts_voice_en": settings.get("local_tts_voice_en", "en-US-AndrewMultilingualNeural"),
         },
         "job": {
             "job_id": job["id"],
@@ -1089,6 +1387,10 @@ def api_worker_claim(req: WorkerClaimReq):
             "batch_name": batch["name"] if batch else job["batch_id"],
             "title": job["title"],
             "brief": job["brief"],
+            "video_type": job.get("video_type", "silent_game"),
+            "language": job.get("language", "en"),
+            "voice_script": job.get("voice_script") or "",
+            "voice_config": job.get("voice_config") or {},
             "image_urls": dj["image_urls"],
             "max_part_sec": job["max_part_sec"],
             "source_provider": job.get("source_provider", "src_antigravity"),

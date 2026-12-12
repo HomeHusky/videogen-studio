@@ -39,6 +39,13 @@ DEFAULT_CTA_POOL = [
     "Who wins? Full result in bio!",
 ]
 
+DEFAULT_CTA_POOL_VI = [
+    "Xem Phần {next_part} ở bio nhé!",
+    "Kết cục ra sao? Xem Phần {next_part} trong bio!",
+    "Theo dõi kênh để xem ngay Phần {next_part}!",
+    "Đừng bỏ lỡ Phần {next_part} ở trang cá nhân!",
+]
+
 DEFAULT_SETTINGS: dict[str, Any] = {
     "ai_auth_mode": os.getenv("AI_AUTH_MODE", "antigravity_native"),  # antigravity_native | api_key
     "antigravity_model": os.getenv("ANTIGRAVITY_MODEL", "pro"),  # pro | flash
@@ -58,10 +65,21 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "auto_run_time": "06:00",
     "cloud_auto_pick_queued": os.getenv("CLOUD_AUTO_PICK_QUEUED", "true").lower() == "true",
     "cta_pool": DEFAULT_CTA_POOL,
+    "cta_pool_vi": DEFAULT_CTA_POOL_VI,
     "watermark_enabled": os.getenv("WATERMARK_ENABLED", "true").lower() == "true",
     "watermark_text": os.getenv("WATERMARK_TEXT", "@husveo"),
     "watermark_position": os.getenv("WATERMARK_POSITION", "top_left"),  # top_left | top_right | bottom_left
     "watermark_opacity": float(os.getenv("WATERMARK_OPACITY", "0.62")),
+    # Voiceover TTS: ElevenLabs API + Local TTS (Edge Neural / Local HTTP Server / Offline)
+    "elevenlabs_api_key": os.getenv("ELEVENLABS_API_KEY", ""),
+    "elevenlabs_model_id": os.getenv("ELEVENLABS_MODEL_ID", "eleven_multilingual_v2"),
+    "elevenlabs_voice_vi": os.getenv("ELEVENLABS_VOICE_VI", "21m00Tcm4TlvDq8ikWAM"),
+    "elevenlabs_voice_en": os.getenv("ELEVENLABS_VOICE_EN", "pNInz6obpgDQGcFmaJgB"),
+    "local_tts_mode": os.getenv("LOCAL_TTS_MODE", "edge_tts"),  # edge_tts | local_http | local_offline
+    "local_tts_url": os.getenv("LOCAL_TTS_URL", "http://127.0.0.1:8880/v1/audio/speech"),
+    "local_tts_api_key": os.getenv("LOCAL_TTS_API_KEY", ""),
+    "local_tts_voice_vi": os.getenv("LOCAL_TTS_VOICE_VI", "vi-VN-HoaiMyNeural"),
+    "local_tts_voice_en": os.getenv("LOCAL_TTS_VOICE_EN", "en-US-AndrewNeural"),
     "gdrive_enabled": os.getenv("GDRIVE_ENABLED", "false").lower() == "true",
     "gdrive_folder_id": os.getenv("GDRIVE_FOLDER_ID", ""),
     "gdrive_auth_mode": os.getenv("GDRIVE_AUTH_MODE", "oauth"),  # oauth | service_account

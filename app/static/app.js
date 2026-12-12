@@ -36,6 +36,14 @@ let state = {
   openMemAuditByJob: {},
   pubFilter: "ALL",
   memFilter: "ALL",
+  reviewTypeFilter: "ALL",
+  voiceLang: "vi",
+  voiceVisualMode: "kenburns",
+  voiceListFilter: "ALL",
+  voiceStagedImages: [],
+  ttsCatalog: null,
+  elevenLabsVoices: [],
+  ttsLoaded: false,
   memoryRules: [],
   memoryFeedbacks: [],
   memoryStats: {},
@@ -406,10 +414,12 @@ async function _doRefreshAll() {
     renderAgents();
     renderSourcesAndChannels();
     renderJobsList();
+    renderVoiceStudioQueue();
     renderReviewList();
     updateReviewSyncLive();
     renderMemoryView();
     renderScheduleList();
+    if (!state.ttsLoaded) loadTtsCatalog();
     adjustPollCadence();
   } catch (err) {
     console.error(err);
@@ -482,11 +492,15 @@ function isCloudAgent(a) {
 }
 
 function renderCounts() {
+  const silentJobs = state.jobs.filter(j => j.video_type !== "voiceover");
+  const voiceJobs = state.jobs.filter(j => j.video_type === "voiceover");
   const pending = state.jobs.filter(j => j.status === "PENDING_APPROVAL").length;
   const shownJobs = state.selectedBatchId === "__ALL__"
-    ? state.jobs.length
-    : state.jobs.filter(j => j.batch_id === state.selectedBatchId).length;
+    ? silentJobs.length
+    : silentJobs.filter(j => j.batch_id === state.selectedBatchId).length;
   document.getElementById("tab-cnt-ideas").textContent = shownJobs;
+  const tabVoice = document.getElementById("tab-cnt-voice");
+  if (tabVoice) tabVoice.textContent = voiceJobs.length;
   document.getElementById("tab-cnt-review").textContent = pending;
   document.getElementById("tab-cnt-schedule").textContent = state.publishTasks.length;
 
@@ -599,6 +613,18 @@ function renderCounts() {
     const on = !!state.settings.gdrive_enabled;
     scDrive.textContent = on ? "Đang bật" : "Tắt";
     scDrive.className = on ? "acc-scent ok" : "acc-scent";
+  }
+  const hasEl = !!state.settings.has_elevenlabs_key || !!(state.settings.elevenlabs_api_key || "").trim();
+  const scTts = document.getElementById("scent-tts");
+  if (scTts) {
+    const lMode = state.settings.local_tts_mode || "edge_tts";
+    scTts.textContent = hasEl ? "ElevenLabs + Local" : (lMode === "local_http" ? "Local Server" : (lMode === "local_offline" ? "Offline CLI" : "Edge TTS"));
+    scTts.className = hasEl ? "acc-scent ok" : "acc-scent";
+  }
+  const elPill = document.getElementById("voice-el-key-pill");
+  if (elPill) {
+    elPill.textContent = hasEl ? "✓ ElevenLabs đã kết nối" : "Local TTS sẵn sàng (chưa có ElevenLabs Key)";
+    elPill.className = hasEl ? "pill ok" : "pill";
   }
 }
 
@@ -858,6 +884,15 @@ function renderSourcesAndChannels() {
     const valid = state.videoSources.some(s => s.id === cur) ? cur : (state.videoSources[0]?.id || "");
     setSelectOptionsIfChanged(sel, optsHtml, valid);
   }
+  const vSel = document.getElementById("voice-source-provider");
+  if (vSel) {
+    const cur = vSel.value || "src_antigravity";
+    const optsHtml = state.videoSources.map(s =>
+      `<option value="${esc(s.id)}">${esc(s.name)}</option>`
+    ).join("");
+    const valid = state.videoSources.some(s => s.id === cur) ? cur : (state.videoSources[0]?.id || "");
+    setSelectOptionsIfChanged(vSel, optsHtml, valid);
+  }
 
   const cwWrap = document.getElementById("composer-channels-wrap");
   const cw = document.getElementById("composer-channels");
@@ -952,6 +987,17 @@ function renderBatchSelect() {
       `<option value="${b.id}">${esc(b.name)}</option>`
     ).join("");
     setSelectOptionsIfChanged(compSel, compHtml, preferred);
+  }
+  const vBatchSel = document.getElementById("voice-batch-select");
+  if (vBatchSel) {
+    const curVal = vBatchSel.value;
+    const preferred = state.batches.some(b => b.id === curVal)
+      ? curVal
+      : ((state.selectedBatchId && state.selectedBatchId !== "__ALL__") ? state.selectedBatchId : state.batches[0].id);
+    const vHtml = state.batches.map(b =>
+      `<option value="${b.id}">${esc(b.name)}</option>`
+    ).join("");
+    setSelectOptionsIfChanged(vBatchSel, vHtml, preferred);
   }
 
   // Review tab batch filter
@@ -1115,9 +1161,10 @@ function renderJobsList() {
   const showAll = state.selectedBatchId === "__ALL__";
   const selAgent = document.getElementById("run-agent-select")?.value || "any";
   const localOk = isLocalAgentAvailable(selAgent);
+  const silentJobs = state.jobs.filter(j => j.video_type !== "voiceover");
 
   if (showAll) {
-    eyebrow.textContent = `Hàng đợi gom theo Batch (${state.jobs.length} ý tưởng · ${state.batches.length} batch)`;
+    eyebrow.textContent = `Video không giọng gom theo Batch (${silentJobs.length} ý tưởng · ${state.batches.length} batch)`;
     if (!state.batches.length) {
       setHtmlIfChanged(wrap, "ALL::EMPTY", `
         <div class="empty">
@@ -1127,14 +1174,14 @@ function renderJobsList() {
       return;
     }
     const sig = `ALL::${localOk ? 1 : 0}::` + state.batches.map(b => {
-      const bJobs = state.jobs.filter(j => j.batch_id === b.id);
+      const bJobs = silentJobs.filter(j => j.batch_id === b.id);
       return `${b.id}:${b.name}[${bJobs.map(_jobRowSig).join(",")}]`;
     }).join("|");
     if (wrap.dataset.sig === sig) return;
     wrap.dataset.sig = sig;
 
     wrap.innerHTML = state.batches.map(b => {
-      const bJobs = state.jobs.filter(j => j.batch_id === b.id);
+      const bJobs = silentJobs.filter(j => j.batch_id === b.id);
       const qCnt = bJobs.filter(j => ["QUEUED", "FAILED", "QA_FAILED", "REPAIRING"].includes(j.status)).length;
       const pCnt = bJobs.filter(j => j.status === "PENDING_APPROVAL").length;
       const isCollapsed = state.collapsedBatchIds.has(b.id);
@@ -1155,7 +1202,7 @@ function renderJobsList() {
             </div>
           </summary>
           <div class="batch-group-body">
-            ${bJobs.length ? bJobs.map(renderSingleJobRow).join("") : `<div class="muted-sm" style="padding:12px 0;">Batch trống — chọn batch này khi thêm ý tưởng mới.</div>`}
+            ${bJobs.length ? bJobs.map(renderSingleJobRow).join("") : `<div class="muted-sm" style="padding:12px 0;">Batch trống — chọn batch này khi thêm ý tưởng game mới (video có giọng đọc nằm ở tab <strong>Giọng đọc</strong>).</div>`}
           </div>
         </details>
       `;
@@ -1163,14 +1210,14 @@ function renderJobsList() {
     return;
   }
 
-  const jobs = state.jobs.filter(j => j.batch_id === state.selectedBatchId);
+  const jobs = silentJobs.filter(j => j.batch_id === state.selectedBatchId);
   const curBatch = state.batches.find(b => b.id === state.selectedBatchId);
   eyebrow.textContent = `${curBatch ? curBatch.name : "Batch"} (${jobs.length})`;
   if (!jobs.length) {
     setHtmlIfChanged(wrap, `SINGLE::${state.selectedBatchId}::EMPTY`, `
       <div class="empty">
-        <h3>Chưa có ý tưởng nào trong batch này</h3>
-        <p>Nhập tên game, mô tả kịch bản và ảnh minh họa ở trên để thêm vào hàng chờ.</p>
+        <h3>Chưa có ý tưởng không giọng nào trong batch này</h3>
+        <p>Nhập tên game ở trên hoặc chuyển sang tab <strong>Giọng đọc</strong> để xem các video thuyết minh.</p>
       </div>`);
     return;
   }
@@ -1185,11 +1232,26 @@ function toggleLog(jobId) {
   renderJobsList();
 }
 
+function setReviewTypeFilter(filter, btnEl) {
+  state.reviewTypeFilter = filter || "ALL";
+  if (btnEl) {
+    document.querySelectorAll("#review-type-filters .filter-pill").forEach(b => b.classList.toggle("active", b === btnEl));
+  }
+  renderReviewList();
+}
+
 function renderReviewList() {
   const wrap = document.getElementById("review-list");
   let pending = state.jobs.filter(j => j.status === "PENDING_APPROVAL");
   if (state.reviewBatchId && state.reviewBatchId !== "__ALL__") {
     pending = pending.filter(j => j.batch_id === state.reviewBatchId);
+  }
+  if (state.reviewTypeFilter === "silent_game") {
+    pending = pending.filter(j => j.video_type !== "voiceover");
+  } else if (state.reviewTypeFilter === "voice_vi") {
+    pending = pending.filter(j => j.video_type === "voiceover" && String(j.language || "vi").startsWith("vi"));
+  } else if (state.reviewTypeFilter === "voice_en") {
+    pending = pending.filter(j => j.video_type === "voiceover" && !String(j.language || "en").startsWith("vi"));
   }
   const revPill = document.getElementById("review-count-pill");
   if (revPill) {
@@ -1197,21 +1259,21 @@ function renderReviewList() {
     revPill.className = pending.length > 0 ? "pill brand" : "pill";
   }
   if (!pending.length) {
-    setHtmlIfChanged(wrap, `EMPTY::${state.reviewBatchId}`, `
+    setHtmlIfChanged(wrap, `EMPTY::${state.reviewBatchId}::${state.reviewTypeFilter}`, `
       <div class="empty">
         <h3>Không có video chờ duyệt${state.reviewBatchId !== "__ALL__" ? " trong batch này" : ""}</h3>
-        <p>${state.reviewBatchId !== "__ALL__" ? "Chọn \"Tất cả Batch\" ở góc phải để xem toàn bộ video chờ duyệt." : "Khi batch chạy xong và đạt QA, video sẽ tự xuất hiện tại đây."}</p>
+        <p>${state.reviewTypeFilter !== "ALL" ? "Thử đổi bộ lọc loại video ở trên để xem toàn bộ video chờ duyệt." : (state.reviewBatchId !== "__ALL__" ? "Chọn \"Tất cả Batch\" ở góc phải để xem toàn bộ video chờ duyệt." : "Khi batch chạy xong và đạt QA, video sẽ tự xuất hiện tại đây.")}</p>
       </div>`);
     return;
   }
 
   const batchNameById = Object.fromEntries(state.batches.map(b => [b.id, b.name]));
-  const sig = state.reviewBatchId + "::" + pending.map(j => {
+  const sig = state.reviewBatchId + "::" + state.reviewTypeFilter + "::" + pending.map(j => {
     const idx = state.activePartByJob[j.id] || 0;
     const fbc = (j.feedback_history || []).length;
     const ma = (j.qa_report || {}).memory_audit;
     const mas = ma ? `${ma.applied || 0}/${ma.total_active || 0}/${ma.all_passed ? 1 : 0}` : "";
-    return `${j.id}:${j.title}:${j.winner || ""}:${batchNameById[j.batch_id] || ""}:${idx}:${j.qa_score}:${j.attempt || 1}:${fbc}:${mas}`;
+    return `${j.id}:${j.title}:${j.video_type || ""}:${j.language || ""}:${j.winner || ""}:${batchNameById[j.batch_id] || ""}:${idx}:${j.qa_score}:${j.attempt || 1}:${fbc}:${mas}`;
   }).join("|");
   if (wrap.dataset.sig === sig) return;
   wrap.dataset.sig = sig;
@@ -1224,6 +1286,9 @@ function renderReviewList() {
     const rules = qa.rules || {};
     const sc = qa.scores || {};
     const ma = qa.memory_audit && Number(qa.memory_audit.total_active || 0) > 0 ? qa.memory_audit : null;
+    const isVoice = j.video_type === "voiceover";
+    const isVi = String(j.language || "en").toLowerCase().startsWith("vi");
+    const vc = j.voice_config || {};
     const sz = !!state.safeZoneByJob[j.id];
     const memOpen = !!state.openMemAuditByJob[j.id];
     const qaOpen = !!state.openQaByJob[j.id];
@@ -1265,6 +1330,22 @@ function renderReviewList() {
         </div>
       </details>` : "";
 
+    const typeBadge = isVoice
+      ? `<span class="pill brand" style="padding:1px 7px;font-size:11px;">${isVi ? "🇻🇳 Giọng Việt" : "🇺🇸 EN Voice"}</span>`
+      : `<span class="pill" style="padding:1px 7px;font-size:11px;">🎮 Không giọng</span>`;
+
+    const rulePillsHtml = isVoice
+      ? (isVi
+        ? `<span class="pill ok">✓ Chuẩn Tiếng Việt</span>
+           <span class="pill ok">✓ Giọng ${esc(vc.tts_provider || "TTS")}</span>
+           <span class="pill ${vc.burn_subtitles !== false ? "ok" : ""}">${vc.burn_subtitles !== false ? "✓ Phụ đề VI" : "Không phụ đề"}</span>`
+        : `<span class="pill ${rules.no_vietnamese !== false ? "ok" : "danger"}">${rules.no_vietnamese !== false ? "✓" : "✗"} 0% VI</span>
+           <span class="pill ok">✓ Voice ${esc(vc.tts_provider || "TTS")}</span>
+           <span class="pill ${vc.burn_subtitles !== false ? "ok" : ""}">${vc.burn_subtitles !== false ? "✓ Subtitles" : "No Subs"}</span>`)
+      : `<span class="pill ${rules.no_vietnamese !== false ? "ok" : "danger"}">${rules.no_vietnamese !== false ? "✓" : "✗"} 0% VI</span>
+         <span class="pill ${rules.has_winner !== false ? "ok" : "danger"}">${rules.has_winner !== false ? "✓" : "✗"} Có thắng</span>
+         <span class="pill ${rules.split_cta_ok !== false ? "ok" : "danger"}">${rules.split_cta_ok !== false ? "✓" : "✗"} ${parts.length > 1 ? "Bio CTA" : "1 Part"}</span>`;
+
     return `
       <article class="review-item" data-review-job="${esc(j.id)}">
         <div class="player-col">
@@ -1305,9 +1386,10 @@ function renderReviewList() {
             <div style="min-width:0;">
               <h2 class="review-title">${esc(j.title)}</h2>
               <div class="row-meta" style="margin-top:3px;">
+                ${typeBadge}
                 ${batchNameById[j.batch_id] ? `<span class="pill" style="padding:1px 7px;font-size:11px;">${esc(batchNameById[j.batch_id])}</span>` : ""}
                 <span class="mono">v${Math.max(1, Number(j.attempt || 1))} · ${parts.length} part · ${j.total_duration}s</span>
-                <span>· Thắng: <strong>${esc(j.winner || "—")}</strong></span>
+                ${!isVoice ? `<span>· Thắng: <strong>${esc(j.winner || "—")}</strong></span>` : (vc.voice_id ? `<span>· Giọng: <strong>${esc(vc.voice_id)}</strong></span>` : "")}
               </div>
             </div>
             <div class="score-badge">
@@ -1317,11 +1399,11 @@ function renderReviewList() {
           </div>
 
           <div class="rule-line">
-            <span class="pill ${rules.no_vietnamese !== false ? "ok" : "danger"}">${rules.no_vietnamese !== false ? "✓" : "✗"} 0% VI</span>
-            <span class="pill ${rules.has_winner !== false ? "ok" : "danger"}">${rules.has_winner !== false ? "✓" : "✗"} Có thắng</span>
-            <span class="pill ${rules.split_cta_ok !== false ? "ok" : "danger"}">${rules.split_cta_ok !== false ? "✓" : "✗"} ${parts.length > 1 ? "Bio CTA" : "1 Part"}</span>
+            ${rulePillsHtml}
             ${memPill}
           </div>
+
+          ${isVoice && j.voice_audio_url ? `<div style="margin:6px 0 8px;"><audio class="voice-job-audio" controls preload="none" src="${esc(j.voice_audio_url)}"></audio></div>` : ""}
 
           ${memChecklistHtml}
 
@@ -1335,7 +1417,7 @@ function renderReviewList() {
               ${metricBar("Hook 2 giây đầu", sc.hook_2s)}
               ${metricBar("Thẩm mỹ & khớp ảnh", sc.visual_craft)}
               ${metricBar("Kịch tính & điểm cắt", sc.pacing_cliffhanger)}
-              ${metricBar("Safe-zone & tiếng Anh", sc.safezone_english)}
+              ${metricBar(isVoice && isVi ? "Safe-zone & Tiếng Việt" : "Safe-zone & tiếng Anh", sc.safezone_english)}
             </div>
             <div class="quiet-links" style="margin-bottom:4px;">
               ${j.gdrive_folder_url ? `<a class="text-link" href="${esc(j.gdrive_folder_url)}" target="_blank">Mở Google Drive ↗</a>` : ""}
@@ -2833,6 +2915,471 @@ async function testNotify(channel) {
   } catch (e) { toast(e.message); }
 }
 
+// ==================== VOICEOVER STUDIO (VI / EN · ElevenLabs & Local TTS) ====================
+
+const VOICE_FALLBACK_CATALOG = {
+  elevenlabs: {
+    vi: [
+      { id: "EXAVITQu4vr4xnSDxMaL", name: "Sarah (Đa ngôn ngữ · Nữ Việt tự nhiên)" },
+      { id: "pNInz6obpgDQGcFmaJgB", name: "Adam (Đa ngôn ngữ · Nam trầm storytelling)" },
+      { id: "21m00Tcm4TlvDq8ikWAM", name: "Rachel (Đa ngôn ngữ · Nữ rõ ràng)" },
+      { id: "TxGEqnHWrfWFTfGW9XjX", name: "Josh (Đa ngôn ngữ · Nam trẻ năng lượng)" },
+    ],
+    en: [
+      { id: "pNInz6obpgDQGcFmaJgB", name: "Adam (Deep Narrator · Shorts Viral)" },
+      { id: "EXAVITQu4vr4xnSDxMaL", name: "Sarah (Warm Conversational Female)" },
+      { id: "21m00Tcm4TlvDq8ikWAM", name: "Rachel (Calm Clear Female)" },
+      { id: "TxGEqnHWrfWFTfGW9XjX", name: "Josh (Dynamic Young Male)" },
+    ],
+  },
+  edge_tts: {
+    vi: [
+      { id: "vi-VN-HoaiMyNeural", name: "Hoài My Neural (Nữ miền Bắc · Tự nhiên)" },
+      { id: "vi-VN-NamMinhNeural", name: "Nam Minh Neural (Nam miền Bắc · Truyền cảm)" },
+    ],
+    en: [
+      { id: "en-US-AndrewMultilingualNeural", name: "Andrew Neural (US Male · Viral Narrator)" },
+      { id: "en-US-AriaNeural", name: "Aria Neural (US Female · Expressive)" },
+      { id: "en-US-GuyNeural", name: "Guy Neural (US Male · Documentary)" },
+      { id: "en-GB-SoniaNeural", name: "Sonia Neural (UK Female · Crisp)" },
+    ],
+  },
+  local_http: {
+    vi: [
+      { id: "vi_female_1", name: "Local Voice · vi_female_1 (Piper / VieNeu / F5-TTS)" },
+      { id: "vi_male_1", name: "Local Voice · vi_male_1" },
+      { id: "alloy", name: "OpenAI-compat · alloy" },
+    ],
+    en: [
+      { id: "af_heart", name: "Kokoro · af_heart (US Female)" },
+      { id: "am_adam", name: "Kokoro · am_adam (US Male)" },
+      { id: "alloy", name: "OpenAI-compat · alloy" },
+    ],
+  },
+  local_offline: {
+    vi: [{ id: "vi", name: "Offline CLI · Tiếng Việt (Piper / espeak-ng)" }],
+    en: [{ id: "en-us", name: "Offline CLI · English US (Piper / espeak-ng)" }],
+  },
+};
+
+const VOICE_SAMPLES = {
+  vi: {
+    title: "3 sự thật rùng mình dưới đáy rãnh Mariana",
+    outro: "Bạn có dám lặn xuống đó?",
+    script:
+      "Bạn có biết nơi sâu nhất Trái Đất có áp suất đủ nghiền nát một chiếc xe tăng chỉ trong tích tắc? " +
+      "Ở độ sâu gần 11 kilomet dưới rãnh Mariana, ánh sáng mặt trời hoàn toàn biến mất và nhiệt độ luôn sát ngưỡng đóng băng. " +
+      "Thế nhưng các nhà khoa học vẫn tìm thấy những sinh vật phát sáng kỳ lạ sống khỏe mạnh tại đây. " +
+      "Theo bạn, còn bí ẩn nào đang ẩn giấu dưới đại dương chưa từng được con người khám phá?",
+    brief: "Cảnh đại dương sâu thẳm 3D điện ảnh, ánh sáng sinh học xanh neon, tàu ngầm thám hiểm rọi đèn vào bóng tối rãnh Mariana.",
+  },
+  en: {
+    title: "3 Terrifying Facts About the Mariana Trench",
+    outro: "Would you dive down there?",
+    script:
+      "Did you know the deepest point on Earth has enough pressure to crush a steel tank in a split second? " +
+      "Nearly seven miles beneath the ocean surface, sunlight vanishes completely and temperatures hover just above freezing. " +
+      "Yet scientists discovered glowing bioluminescent creatures thriving in total darkness. " +
+      "What else do you think is still hiding down there?",
+    brief: "Cinematic 3D deep ocean descent, glowing bioluminescent deep-sea creatures, submarine spotlight cutting through pitch black water.",
+  },
+};
+
+function openTtsSettings() {
+  switchView("settings");
+  const acc = document.getElementById("acc-tts-settings");
+  if (acc) {
+    acc.open = true;
+    setTimeout(() => acc.scrollIntoView({ behavior: "smooth", block: "start" }), 60);
+  }
+}
+
+async function loadTtsCatalog() {
+  try {
+    const data = await api("/api/tts/voices");
+    state.ttsCatalog = data.catalog || VOICE_FALLBACK_CATALOG;
+    state.ttsLoaded = true;
+    const provSel = document.getElementById("voice-tts-provider");
+    if (provSel && !provSel.dataset.userPicked) {
+      if (data.has_elevenlabs_key) provSel.value = "elevenlabs";
+      else if (data.defaults?.local_tts_mode) provSel.value = data.defaults.local_tts_mode;
+    }
+    onVoiceProviderChange();
+  } catch {
+    state.ttsCatalog = VOICE_FALLBACK_CATALOG;
+    populateVoiceDropdown();
+  }
+}
+
+function setVoiceLanguage(lang) {
+  state.voiceLang = lang === "en" ? "en" : "vi";
+  const isVi = state.voiceLang === "vi";
+  document.getElementById("vlang-btn-vi")?.classList.toggle("active", isVi);
+  document.getElementById("vlang-btn-en")?.classList.toggle("active", !isVi);
+
+  const desc = document.getElementById("voice-rule-desc");
+  const chips = document.getElementById("voice-rule-chips");
+  const sLbl = document.getElementById("voice-script-label");
+  const langTag = document.getElementById("voice-lang-tag");
+  const titleEl = document.getElementById("voice-title");
+  const outroEl = document.getElementById("voice-outro");
+  const scriptEl = document.getElementById("voice-script");
+  const subsHint = document.getElementById("voice-subs-hint");
+
+  if (isVi) {
+    if (desc) desc.innerHTML = `Luồng <strong>Tiếng Việt</strong>: cho phép chữ &amp; phụ đề tiếng Việt có dấu, tự thêm CTA cuối Part tiếng Việt và caption đăng bài tiếng Việt.`;
+    if (chips) chips.innerHTML = `<span class="pill ok">✓ Phụ đề UTF-8 VI</span><span class="pill ok">✓ CTA Tiếng Việt</span><span class="pill">9:16 1080×1920</span>`;
+    if (sLbl) sLbl.textContent = "Lời thoại giọng đọc (Tiếng Việt — AI đọc nguyên văn & tự căn phụ đề)";
+    if (langTag) langTag.textContent = "Tiếng Việt";
+    if (titleEl) titleEl.placeholder = "VD: 3 sự thật rùng mình dưới đáy rãnh Mariana";
+    if (outroEl) outroEl.placeholder = "VD: Bạn chọn phương án nào?";
+    if (scriptEl) scriptEl.placeholder = "Nhập lời thoại tiếng Việt (hook 2 giây đầu, diễn biến chính, câu kết)...";
+    if (subsHint) subsHint.textContent = "Phụ đề font DejaVu Sans UTF-8 rõ dấu tiếng Việt, né thanh công cụ TikTok / Shorts";
+  } else {
+    if (desc) desc.innerHTML = `<strong>English Workflow</strong>: enforces 0% Vietnamese, burns English Safe-Zone subtitles, English Part CTA &amp; English viral titles/hashtags.`;
+    if (chips) chips.innerHTML = `<span class="pill ok">✓ 0% Vietnamese</span><span class="pill ok">✓ EN Subtitles &amp; CTA</span><span class="pill">9:16 1080×1920</span>`;
+    if (sLbl) sLbl.textContent = "Voiceover Script (100% English — read verbatim & auto-timed subtitles)";
+    if (langTag) langTag.textContent = "English";
+    if (titleEl) titleEl.placeholder = "e.g. 3 Terrifying Facts About the Mariana Trench";
+    if (outroEl) outroEl.placeholder = "e.g. Would you dive down there?";
+    if (scriptEl) scriptEl.placeholder = "Write your 100% English narration script (2-second hook, story beats, ending CTA)...";
+    if (subsHint) subsHint.textContent = "Auto-timed English Safe-Zone subtitles positioned clear of TikTok / Shorts UI";
+  }
+  populateVoiceDropdown();
+  updateVoiceScriptStats();
+}
+
+function setVoiceVisualMode(mode) {
+  state.voiceVisualMode = mode || "kenburns";
+  document.querySelectorAll("#voice-mode-grid .voice-mode-btn").forEach(b => {
+    b.classList.toggle("active", b.dataset.vmode === state.voiceVisualMode);
+  });
+  const srcWrap = document.getElementById("voice-source-wrap");
+  const briefWrap = document.getElementById("voice-brief-wrap");
+  const imgWrap = document.getElementById("voice-images-wrap");
+  const vidWrap = document.getElementById("voice-video-wrap");
+  const imgLbl = document.getElementById("voice-images-btn-lbl");
+  const imgHint = document.getElementById("voice-images-hint");
+  const submitLbl = document.getElementById("btn-submit-voice-lbl");
+  const submitHint = document.getElementById("voice-submit-hint");
+
+  if (srcWrap) srcWrap.style.display = ["cloud_agent", "external_api"].includes(state.voiceVisualMode) ? "block" : "none";
+  if (briefWrap) briefWrap.style.display = ["cloud_agent", "external_api"].includes(state.voiceVisualMode) ? "block" : "none";
+  if (vidWrap) vidWrap.style.display = state.voiceVisualMode === "upload_video" ? "block" : "none";
+  if (imgWrap) imgWrap.style.display = state.voiceVisualMode === "upload_video" ? "none" : "block";
+
+  if (state.voiceVisualMode === "kenburns") {
+    if (imgLbl) imgLbl.textContent = "Chọn ảnh minh họa (1–8 ảnh)";
+    if (imgHint) imgHint.textContent = "Mỗi ảnh tự động chuyển cảnh Ken Burns mượt khớp đúng thời lượng giọng đọc.";
+    if (submitLbl) submitLbl.textContent = "Tạo video & Áp giọng ngay";
+    if (submitHint) submitHint.textContent = "Hệ thống tự tạo giọng đọc, dựng hình Ken Burns 9:16, gắn phụ đề & chuyển sang Duyệt.";
+  } else if (state.voiceVisualMode === "upload_video") {
+    if (submitLbl) submitLbl.textContent = "Upload & Lồng tiếng ngay";
+    if (submitHint) submitHint.textContent = "Tự hạ nhạc nền gốc (ducking), áp giọng đọc TTS, gắn phụ đề & chia Part.";
+  } else if (state.voiceVisualMode === "cloud_agent") {
+    if (imgLbl) imgLbl.textContent = "Ảnh tham chiếu cho Cloud Agent (tùy chọn)";
+    if (imgHint) imgHint.textContent = "Cloud Agent sẽ đọc kịch bản + ảnh tham chiếu, dựng hình 3D rồi tự chạy voice-dub.";
+    if (submitLbl) submitLbl.textContent = "Thêm vào hàng chờ Cloud";
+    if (submitHint) submitHint.textContent = "Job giọng đọc sẽ chờ lượt giờ chẵn để Antigravity / Codex / Claude dựng hình & lồng tiếng.";
+  } else {
+    if (imgLbl) imgLbl.textContent = "Ảnh tham chiếu cho Veo / Muse (tùy chọn)";
+    if (imgHint) imgHint.textContent = "Hệ thống gọi API nguồn video ngoài tạo hình rồi tự áp giọng đọc ngay.";
+    if (submitLbl) submitLbl.textContent = "Gọi Video API & Áp giọng";
+    if (submitHint) submitHint.textContent = "Gọi API sinh video nền, sau đó tự tạo giọng đọc TTS & ghép phụ đề.";
+  }
+}
+
+function onVoiceProviderChange() {
+  const provEl = document.getElementById("voice-tts-provider");
+  if (!provEl) return;
+  provEl.dataset.userPicked = "1";
+  const btnEl = document.getElementById("btn-fetch-el-voices");
+  if (btnEl) btnEl.style.display = provEl.value === "elevenlabs" ? "inline-flex" : "none";
+  populateVoiceDropdown();
+}
+
+function populateVoiceDropdown() {
+  const prov = document.getElementById("voice-tts-provider")?.value || "edge_tts";
+  const sel = document.getElementById("voice-voice-id");
+  if (!sel) return;
+  const cat = state.ttsCatalog || VOICE_FALLBACK_CATALOG;
+  let list = (cat[prov] && cat[prov][state.voiceLang]) || VOICE_FALLBACK_CATALOG[prov]?.[state.voiceLang] || [];
+  if (prov === "elevenlabs" && state.elevenLabsVoices.length) {
+    list = state.elevenLabsVoices;
+  }
+  const s = state.settings || {};
+  let preferred = sel.value;
+  if (!list.some(v => v.id === preferred)) {
+    if (prov === "elevenlabs") {
+      preferred = state.voiceLang === "vi" ? (s.elevenlabs_voice_vi || list[0]?.id || "") : (s.elevenlabs_voice_en || list[0]?.id || "");
+    } else if (prov === "edge_tts") {
+      preferred = state.voiceLang === "vi" ? (s.local_tts_voice_vi || list[0]?.id || "") : (s.local_tts_voice_en || list[0]?.id || "");
+    } else {
+      preferred = list[0]?.id || "";
+    }
+  }
+  const html = list.map(v => `<option value="${esc(v.id)}">${esc(v.name)}</option>`).join("");
+  setSelectOptionsIfChanged(sel, html, list.some(v => v.id === preferred) ? preferred : (list[0]?.id || ""));
+}
+
+async function fetchElevenLabsVoices(btnEl) {
+  await withActionLock("fetch-el-voices", btnEl, "Đang tải...", async () => {
+    try {
+      const data = await api("/api/tts/voices?fetch_elevenlabs=true");
+      if (data.elevenlabs_error) {
+        toast(`ElevenLabs: ${data.elevenlabs_error}`);
+        return;
+      }
+      state.elevenLabsVoices = data.elevenlabs_voices || [];
+      populateVoiceDropdown();
+      toast(`Đã tải ${state.elevenLabsVoices.length} giọng từ tài khoản ElevenLabs!`);
+    } catch (e) { toast(e.message); }
+  });
+}
+
+function updateVoiceScriptStats() {
+  const el = document.getElementById("voice-script-stats");
+  const txt = (document.getElementById("voice-script")?.value || "").trim();
+  if (!el) return;
+  const words = txt ? txt.split(/\s+/).filter(Boolean).length : 0;
+  const speed = Number(document.getElementById("voice-speed")?.value || 1.0);
+  const wpm = (state.voiceLang === "vi" ? 175 : 150) * speed;
+  const estSec = words > 0 ? Math.max(2, Math.round((words / wpm) * 60)) : 0;
+  el.textContent = `${words} từ · ~${estSec}s`;
+}
+
+function fillVoiceSampleScript() {
+  const sample = VOICE_SAMPLES[state.voiceLang] || VOICE_SAMPLES.vi;
+  const t = document.getElementById("voice-title");
+  const o = document.getElementById("voice-outro");
+  const s = document.getElementById("voice-script");
+  const b = document.getElementById("voice-brief");
+  if (t) t.value = sample.title;
+  if (o) o.value = sample.outro;
+  if (s) s.value = sample.script;
+  if (b && !b.value.trim()) b.value = sample.brief;
+  updateVoiceScriptStats();
+  toast(state.voiceLang === "vi" ? "Đã điền mẫu kịch bản Tiếng Việt!" : "Filled sample English script!");
+}
+
+function addVoiceImages(files) {
+  for (const f of files || []) {
+    if (f.type.startsWith("image/") && state.voiceStagedImages.length < 8) {
+      state.voiceStagedImages.push(f);
+    }
+  }
+  renderVoiceThumbs();
+}
+
+function removeVoiceImage(idx) {
+  state.voiceStagedImages.splice(idx, 1);
+  renderVoiceThumbs();
+}
+
+function renderVoiceThumbs() {
+  const wrap = document.getElementById("voice-image-previews");
+  if (!wrap) return;
+  wrap.innerHTML = state.voiceStagedImages.map((f, i) => `
+    <div class="thumb">
+      <img src="${URL.createObjectURL(f)}" alt="${esc(f.name)}" />
+      <button type="button" onclick="removeVoiceImage(${i})" aria-label="Xóa ảnh">×</button>
+    </div>
+  `).join("");
+}
+
+async function previewVoiceTTS(btnEl) {
+  const script = (document.getElementById("voice-script")?.value || "").trim();
+  const sampleFallback = VOICE_SAMPLES[state.voiceLang]?.script || "";
+  const textToRead = script || sampleFallback.slice(0, 260);
+  if (!textToRead) return toast("Nhập lời thoại trước khi nghe thử.");
+
+  await withActionLock("voice-preview", btnEl, "Đang tạo giọng...", async () => {
+    try {
+      const payload = {
+        text: textToRead.slice(0, 600),
+        language: state.voiceLang,
+        tts_provider: document.getElementById("voice-tts-provider")?.value || "edge_tts",
+        voice_id: document.getElementById("voice-voice-id")?.value || "",
+        speed: Number(document.getElementById("voice-speed")?.value || 1.0),
+      };
+      const res = await fetch("/api/tts/preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        let msg = `HTTP ${res.status}`;
+        try { const d = await res.json(); msg = d.detail || msg; } catch {}
+        throw new Error(msg);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const audioEl = document.getElementById("voice-preview-audio");
+      const metaEl = document.getElementById("voice-preview-meta");
+      const dur = res.headers.get("X-Voice-Duration") || "";
+      const prov = res.headers.get("X-Voice-Provider") || payload.tts_provider;
+      if (audioEl) {
+        if (audioEl.dataset.blobUrl) {
+          try { URL.revokeObjectURL(audioEl.dataset.blobUrl); } catch {}
+        }
+        audioEl.dataset.blobUrl = url;
+        audioEl.src = url;
+        audioEl.style.display = "block";
+        audioEl.play().catch(() => {});
+      }
+      if (metaEl) metaEl.textContent = `${prov}${dur ? ` · ${dur}s` : ""}`;
+    } catch (e) {
+      toast(e.message);
+    }
+  });
+}
+
+async function submitVoiceJob(e) {
+  e.preventDefault();
+  const btn = document.getElementById("btn-submit-voice");
+  await withActionLock("submit-voice-job", btn, "Đang xử lý...", async () => {
+    try {
+      let batchId = document.getElementById("voice-batch-select")?.value;
+      if (!batchId) {
+        const b = await api("/api/batches", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: `Batch Giọng đọc ${new Date().toLocaleDateString("vi-VN")}` }),
+        });
+        batchId = b.id;
+      }
+      const fd = new FormData();
+      fd.append("batch_id", batchId);
+      fd.append("title", (document.getElementById("voice-title")?.value || "").trim());
+      fd.append("language", state.voiceLang);
+      fd.append("voice_script", (document.getElementById("voice-script")?.value || "").trim());
+      fd.append("brief", (document.getElementById("voice-brief")?.value || "").trim());
+      fd.append("visual_mode", state.voiceVisualMode);
+      fd.append("source_provider", document.getElementById("voice-source-provider")?.value || "src_antigravity");
+      fd.append("max_part_sec", document.getElementById("voice-max-part")?.value || "45");
+      fd.append("tts_provider", document.getElementById("voice-tts-provider")?.value || "edge_tts");
+      fd.append("voice_id", document.getElementById("voice-voice-id")?.value || "");
+      fd.append("speed", document.getElementById("voice-speed")?.value || "1.0");
+      fd.append("bgm_volume", document.getElementById("voice-bgm")?.value || "0.16");
+      fd.append("burn_subtitles", document.getElementById("voice-burn-subs")?.checked ? "true" : "false");
+      fd.append("outro_text", (document.getElementById("voice-outro")?.value || "").trim());
+      fd.append("run_now", state.voiceVisualMode === "cloud_agent" ? "false" : "true");
+
+      for (const f of state.voiceStagedImages) {
+        fd.append("images", f);
+      }
+      const vidInput = document.getElementById("voice-video-file");
+      if (vidInput && vidInput.files && vidInput.files[0]) {
+        fd.append("video", vidInput.files[0]);
+      }
+
+      await api("/api/voice/jobs", { method: "POST", body: fd });
+      document.getElementById("voice-title").value = "";
+      document.getElementById("voice-outro").value = "";
+      document.getElementById("voice-script").value = "";
+      document.getElementById("voice-brief").value = "";
+      if (vidInput) vidInput.value = "";
+      state.voiceStagedImages = [];
+      renderVoiceThumbs();
+      updateVoiceScriptStats();
+      toast(
+        state.voiceVisualMode === "cloud_agent"
+          ? "Đã thêm video giọng đọc vào hàng chờ Cloud!"
+          : "Đang tạo giọng đọc & dựng video — hoàn tất sẽ tự hiện trong mục Duyệt!"
+      );
+      await refreshAll();
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+}
+
+async function redubVoiceJob(jobId, btnEl) {
+  await withActionLock(`redub:${jobId}`, btnEl, "Đang lồng tiếng...", async () => {
+    try {
+      const fd = new FormData();
+      await api(`/api/voice/jobs/${encodeURIComponent(jobId)}/dub`, { method: "POST", body: fd });
+      toast("Đang tạo lại giọng đọc & ghép video...");
+      await refreshAll();
+    } catch (e) { toast(e.message); }
+  });
+}
+
+function setVoiceListFilter(filter, btnEl) {
+  state.voiceListFilter = filter || "ALL";
+  if (btnEl) {
+    document.querySelectorAll("#voice-lang-filters .filter-pill").forEach(b => b.classList.toggle("active", b === btnEl));
+  }
+  renderVoiceStudioQueue();
+}
+
+function renderVoiceStudioQueue() {
+  const wrap = document.getElementById("voice-jobs-list");
+  const eyebrow = document.getElementById("voice-queue-eyebrow");
+  if (!wrap) return;
+  let list = state.jobs.filter(j => j.video_type === "voiceover");
+  if (state.voiceListFilter === "vi") {
+    list = list.filter(j => String(j.language || "vi").toLowerCase().startsWith("vi"));
+  } else if (state.voiceListFilter === "en") {
+    list = list.filter(j => !String(j.language || "en").toLowerCase().startsWith("vi"));
+  }
+  if (eyebrow) eyebrow.textContent = `Video giọng đọc (${list.length})`;
+
+  if (!list.length) {
+    setHtmlIfChanged(wrap, `EMPTY::${state.voiceListFilter}`, `
+      <div class="empty">
+        <h3>Chưa có video giọng đọc nào</h3>
+        <p>Chọn ngôn ngữ Tiếng Việt hoặc Tiếng Anh ở trên, nhập lời thoại và bấm <strong>Tạo video &amp; Áp giọng ngay</strong>.</p>
+      </div>`);
+    return;
+  }
+
+  const batchNameById = Object.fromEntries(state.batches.map(b => [b.id, b.name]));
+  const sig = state.voiceListFilter + "::" + list.map(j => {
+    const vc = j.voice_config || {};
+    return `${j.id}:${j.status}:${j.title}:${j.language}:${j.attempt || 0}:${j.qa_score || 0}:${j.voice_audio_url || ""}:${vc.tts_provider || ""}:${j.error_message || ""}`;
+  }).join("|");
+  if (wrap.dataset.sig === sig) return;
+  wrap.dataset.sig = sig;
+
+  wrap.innerHTML = list.map(j => {
+    const isVi = String(j.language || "vi").toLowerCase().startsWith("vi");
+    const vc = j.voice_config || {};
+    const provLbl = vc.tts_provider === "elevenlabs" ? "ElevenLabs" : (vc.tts_provider === "local_http" ? "Local Server" : (vc.tts_provider === "local_offline" ? "Offline TTS" : "Edge Neural"));
+    const stCls = ["PENDING_APPROVAL", "APPROVED", "PUBLISHED"].includes(j.status) ? "ok" : (["FAILED", "QA_FAILED", "REJECTED"].includes(j.status) ? "danger" : (["CODING", "RENDERING", "QA_REVIEW"].includes(j.status) ? "brand" : ""));
+    const stLabel = STATUS_LABEL[j.status] || j.status;
+    const canReview = j.status === "PENDING_APPROVAL";
+    const canPlay = (j.parts || []).some(p => p.video_url);
+    return `
+      <div class="voice-job-card">
+        <div class="voice-job-top">
+          <div style="min-width:0;flex:1;">
+            <div style="font-weight:700;font-size:14.5px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <span>${esc(j.title)}</span>
+              <span class="pill brand">${isVi ? "🇻🇳 Tiếng Việt" : "🇺🇸 English"}</span>
+              <span class="pill">${esc(provLbl)}</span>
+              <span class="pill ${stCls}">${esc(stLabel)}</span>
+            </div>
+            <div class="row-meta" style="margin-top:3px;">
+              ${batchNameById[j.batch_id] ? `<span>${esc(batchNameById[j.batch_id])}</span> · ` : ""}
+              <span class="mono">${vc.voice_id ? esc(vc.voice_id) : "Auto voice"}${j.total_duration ? ` · ${j.total_duration}s` : ""}${j.num_parts ? ` · ${j.num_parts} part` : ""}</span>
+            </div>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            ${canReview ? `<button type="button" class="btn btn-primary btn-sm" onclick="switchView('review')">${ICO.check}<span>Duyệt</span></button>` : ""}
+            ${canPlay ? `<button type="button" class="btn btn-sm" onclick="openVideoModal('${esc(j.id)}')">${ICO.play}<span>Xem</span></button>` : ""}
+            <button type="button" class="btn btn-sm" onclick="redubVoiceJob('${esc(j.id)}', this)">${ICO.requeue}<span>Áp giọng lại</span></button>
+            <button type="button" class="icon-chip danger" onclick="deleteJob('${esc(j.id)}', this)" title="Xóa video">${ICO.trash}</button>
+          </div>
+        </div>
+        <div class="voice-job-script">${esc(j.voice_script || j.brief || "")}</div>
+        ${j.voice_audio_url ? `<audio class="voice-job-audio" controls preload="none" src="${esc(j.voice_audio_url)}"></audio>` : ""}
+        ${j.error_message ? `<div class="muted-sm" style="color:var(--danger);">⚠ ${esc(j.error_message)}</div>` : ""}
+      </div>
+    `;
+  }).join("");
+}
+
 // Settings
 function populateSettings() {
   const s = state.settings;
@@ -2852,6 +3399,20 @@ function populateSettings() {
   document.getElementById("set-part-interval").value = s.part_publish_interval_hours || 4;
   document.getElementById("set-cta-pool").value = (s.cta_pool || []).join("\n");
   document.getElementById("set-watch-raw").checked = s.watch_raw_imports !== false;
+
+  // TTS Settings (ElevenLabs & Local TTS + VI CTA pool)
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v ?? ""; };
+  setVal("set-el-key", s.elevenlabs_api_key || "");
+  setVal("set-el-model", s.elevenlabs_model_id || "eleven_multilingual_v2");
+  setVal("set-el-voice-vi", s.elevenlabs_voice_vi || "EXAVITQu4vr4xnSDxMaL");
+  setVal("set-el-voice-en", s.elevenlabs_voice_en || "pNInz6obpgDQGcFmaJgB");
+  setVal("set-local-tts-mode", s.local_tts_mode || "edge_tts");
+  setVal("set-local-tts-url", s.local_tts_url || "");
+  setVal("set-local-tts-key", s.local_tts_api_key || "");
+  setVal("set-local-voice-vi", s.local_tts_voice_vi || "vi-VN-HoaiMyNeural");
+  setVal("set-local-voice-en", s.local_tts_voice_en || "en-US-AndrewMultilingualNeural");
+  setVal("set-cta-pool-vi", (s.cta_pool_vi || []).join("\n"));
+
   document.getElementById("set-gdrive-enabled").checked = !!s.gdrive_enabled;
   document.getElementById("set-gdrive-folder").value = s.gdrive_folder_id || "";
   document.getElementById("set-webhook-url").value = s.publish_webhook_url || "";
@@ -2872,6 +3433,7 @@ async function saveSettings(btnEl) {
   const btn = btnEl || document.getElementById("btn-save-settings");
   await withActionLock("save-settings", btn, "Đang lưu...", async () => {
     const ctaLines = document.getElementById("set-cta-pool").value.split("\n").map(x => x.trim()).filter(Boolean);
+    const ctaViLines = (document.getElementById("set-cta-pool-vi")?.value || "").split("\n").map(x => x.trim()).filter(Boolean);
     const defPlats = Array.from(document.querySelectorAll('input[name="def-plat"]:checked')).map(c => c.value);
     const patch = {
       ai_auth_mode: "antigravity_native",
@@ -2885,6 +3447,16 @@ async function saveSettings(btnEl) {
       min_qa_score: Number(document.getElementById("set-min-qa").value),
       part_publish_interval_hours: Number(document.getElementById("set-part-interval").value),
       cta_pool: ctaLines.length ? ctaLines : ["Part {next_part} in bio!"],
+      cta_pool_vi: ctaViLines.length ? ctaViLines : ["Xem tiếp Phần {next_part} ở trang cá nhân nhé!"],
+      elevenlabs_api_key: (document.getElementById("set-el-key")?.value || "").trim(),
+      elevenlabs_model_id: document.getElementById("set-el-model")?.value || "eleven_multilingual_v2",
+      elevenlabs_voice_vi: (document.getElementById("set-el-voice-vi")?.value || "").trim() || "EXAVITQu4vr4xnSDxMaL",
+      elevenlabs_voice_en: (document.getElementById("set-el-voice-en")?.value || "").trim() || "pNInz6obpgDQGcFmaJgB",
+      local_tts_mode: document.getElementById("set-local-tts-mode")?.value || "edge_tts",
+      local_tts_url: (document.getElementById("set-local-tts-url")?.value || "").trim(),
+      local_tts_api_key: (document.getElementById("set-local-tts-key")?.value || "").trim(),
+      local_tts_voice_vi: (document.getElementById("set-local-voice-vi")?.value || "").trim() || "vi-VN-HoaiMyNeural",
+      local_tts_voice_en: (document.getElementById("set-local-voice-en")?.value || "").trim() || "en-US-AndrewMultilingualNeural",
       watch_raw_imports: document.getElementById("set-watch-raw").checked,
       gdrive_enabled: document.getElementById("set-gdrive-enabled").checked,
       gdrive_folder_id: document.getElementById("set-gdrive-folder").value.trim(),
@@ -2906,14 +3478,17 @@ async function saveSettings(btnEl) {
         body: JSON.stringify(patch),
       });
       toast("Đã lưu cài đặt.");
+      state.ttsLoaded = false;
       await refreshAll();
     } catch (e) { toast(e.message); }
   });
 }
 
 initTheme();
+setVoiceLanguage("vi");
+setVoiceVisualMode("kenburns");
 const initHash = (window.location.hash || "").replace("#", "");
-if (["ideas", "review", "memory", "schedule", "settings"].includes(initHash)) {
+if (["ideas", "voice", "review", "memory", "schedule", "settings"].includes(initHash)) {
   switchView(initHash);
 }
 renderInitialSkeletons();

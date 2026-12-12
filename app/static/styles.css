@@ -1493,7 +1493,7 @@ body.modal-open {
 .mobile-nav { display: none; }
 
 @media (max-width: 767px) {
-  .desktop-tabs, #btn-settings, .hide-mobile { display: none; }
+  .desktop-tabs, .hide-mobile { display: none; }
   .topbar-inner { padding: 0 14px; height: 50px; }
   .brand-name { font-size: 16px; }
   #engine-pill { font-size: 11px; padding: 3px 8px; }
@@ -2171,6 +2171,209 @@ body.modal-open {
   font-family: var(--font-mono);
   font-size: 11.5px;
   line-height: 1.45;
+}
+
+/* ==================== VOICEOVER STUDIO PAGE ==================== */
+.voice-lang-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.voice-lang-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1.5px solid var(--line-strong);
+  background: var(--bg-band);
+  color: var(--ink);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color .15s, background .15s, box-shadow .15s;
+}
+.voice-lang-btn:hover { border-color: var(--brand); }
+.voice-lang-btn.active {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+  box-shadow: 0 0 0 1px var(--brand);
+}
+.voice-lang-title {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.voice-lang-sub {
+  font-size: 11.5px;
+  color: var(--quiet);
+  margin-top: 2px;
+}
+
+.voice-rule-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-band);
+  border: 1px solid var(--line);
+  margin-bottom: 14px;
+  font-size: 12.5px;
+  color: var(--ink-soft);
+}
+.voice-rule-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.voice-step-card {
+  background: var(--bg-band);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px;
+  margin-bottom: 12px;
+}
+.voice-step-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+.voice-step-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.voice-step-num {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--brand);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.voice-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.voice-mode-btn {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color .15s, background .15s;
+}
+.voice-mode-btn:hover { border-color: var(--brand); }
+.voice-mode-btn.active {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+}
+.voice-mode-name {
+  font-size: 13px;
+  font-weight: 700;
+}
+.voice-mode-desc {
+  font-size: 11.5px;
+  color: var(--quiet);
+  margin-top: 2px;
+}
+
+.voice-slider-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-top: 10px;
+}
+.voice-slider-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.voice-slider-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  color: var(--quiet);
+}
+.voice-slider-box input[type="range"] {
+  width: 100%;
+  accent-color: var(--brand);
+  cursor: pointer;
+}
+
+.voice-preview-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.voice-preview-bar audio {
+  height: 36px;
+  flex: 1;
+  min-width: 210px;
+}
+
+.voice-job-card {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.voice-job-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.voice-job-script {
+  font-size: 12.5px;
+  color: var(--ink-soft);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.45;
+}
+.voice-job-audio {
+  width: 100%;
+  max-width: 420px;
+  height: 34px;
+}
+
+@media (max-width: 767px) {
+  .voice-lang-switch,
+  .voice-mode-grid,
+  .voice-slider-row {
+    grid-template-columns: 1fr;
+  }
 }
 
 /* Prevent iOS Safari / mobile browsers from auto-zooming on input focus (font-size < 16px triggers zoom) */

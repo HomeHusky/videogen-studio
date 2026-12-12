@@ -176,10 +176,13 @@ def render_cliffhanger_overlay(
     part_index: int,
     total_parts: int,
     progress: float,
+    language: str = "en",
 ) -> Image.Image:
     """
     Cinematic minimal cliffhanger end-card for non-final parts (zero cartoon boxes).
+    Supports both English ('en') and Vietnamese ('vi') copy.
     """
+    is_vi = str(language or "en").lower().startswith("vi")
     w, h = base_frame.size
     frame, alpha = _cinematic_scrim_and_zoom(
         base_frame, progress, max_zoom=0.05, band_center_y=960, band_half_h=330, peak_alpha=215
@@ -192,7 +195,7 @@ def render_cliffhanger_overlay(
     pill_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     pd = ImageDraw.Draw(pill_layer)
     font_eye = load_font(28, bold=True)
-    eye_txt = f"PART {part_index} OF {total_parts}"
+    eye_txt = f"PHẦN {part_index} / {total_parts}" if is_vi else f"PART {part_index} OF {total_parts}"
     eb = pd.textbbox((0, 0), eye_txt, font=font_eye)
     ew = (eb[2] - eb[0]) + 56
     px0, py0, px1, py1 = (w - ew) // 2, 796, (w + ew) // 2, 850
@@ -207,9 +210,10 @@ def render_cliffhanger_overlay(
     frame = Image.alpha_composite(frame, pill_layer)
 
     # Crisp floating white CTA headline (generous horizontal breathing room)
-    font_big = load_font(64, bold=True)
+    font_big = load_font(62 if is_vi else 64, bold=True)
     tmp_draw = ImageDraw.Draw(frame)
-    lines = _wrap_lines(tmp_draw, cta_text.strip() or f"Part {part_index + 1} in bio", font_big, w - 220)
+    default_cta = f"Xem Phần {part_index + 1} ở bio!" if is_vi else f"Part {part_index + 1} in bio"
+    lines = _wrap_lines(tmp_draw, cta_text.strip() or default_cta, font_big, w - 220)
     line_h = 78
     start_y = 955 - ((len(lines) - 1) * line_h) // 2
     for i, line in enumerate(lines):
@@ -226,10 +230,11 @@ def render_cliffhanger_overlay(
     frame = Image.alpha_composite(frame, line_layer)
 
     font_sub = load_font(32, bold=False)
+    next_sub = f"Tiếp theo: Phần {part_index + 1} trong bio" if is_vi else f"Next: Part {part_index + 1} in bio"
     frame = _draw_shadowed_text(
         frame,
         (w // 2, sub_y + 16),
-        f"Next: Part {part_index + 1} in bio",
+        next_sub,
         font_sub,
         fill=(220, 214, 204, int(235 * alpha)),
         shadow_alpha=int(180 * alpha),
@@ -242,12 +247,13 @@ def render_winner_overlay(
     base_frame: Image.Image,
     winner_name: str,
     progress: float,
+    language: str = "en",
 ) -> Image.Image:
     """
-    Cinematic luxury Winner reveal at the end of the final full-clear part.
-    No boxy neon rectangles — smooth feathered obsidian scrim, warm radial halo,
-    metallic gold hairline rules, and razor-sharp editorial typography.
+    Cinematic luxury Winner / Outro reveal at the end of the final part.
+    Supports both English ('en') and Vietnamese ('vi') copy.
     """
+    is_vi = str(language or "en").lower().startswith("vi")
     w, h = base_frame.size
     frame, alpha = _cinematic_scrim_and_zoom(
         base_frame, progress, max_zoom=0.04, band_center_y=960, band_half_h=320, peak_alpha=205
@@ -256,17 +262,23 @@ def render_winner_overlay(
     if a255 <= 2:
         return frame.convert("RGB")
 
-    clean_winner = re.sub(VIETNAMESE_CHAR_RE, "", winner_name or "WINNER").strip().upper()
-    if not clean_winner:
-        clean_winner = "CHAMPION"
-
-    # Grammatically crisp verb ("SOLDIERS WIN" vs "RED WINS")
-    if clean_winner.endswith((" WIN", " WINS")):
-        headline = clean_winner
-    elif clean_winner.endswith("S") and not clean_winner.endswith("BOSS"):
-        headline = f"{clean_winner} WIN"
+    if is_vi:
+        clean_winner = (winner_name or "KẾT QUẢ").strip().upper()
+        headline = clean_winner or "HẾT PHẦN NÀY"
+        eyebrow_txt = "K Ế T   Q U Ả"
+        sub_txt = "Bạn nghĩ sao? Bình luận bên dưới!"
     else:
-        headline = f"{clean_winner} WINS"
+        clean_winner = re.sub(VIETNAMESE_CHAR_RE, "", winner_name or "WINNER").strip().upper()
+        if not clean_winner:
+            clean_winner = "CHAMPION"
+        if clean_winner.endswith((" WIN", " WINS")):
+            headline = clean_winner
+        elif clean_winner.endswith("S") and not clean_winner.endswith("BOSS"):
+            headline = f"{clean_winner} WIN"
+        else:
+            headline = f"{clean_winner} WINS"
+        eyebrow_txt = "V I C T O R Y"
+        sub_txt = "Who did you pick?"
 
     # Subtle warm amber-gold halo behind headline
     halo = Image.new("RGBA", (w, h), (0, 0, 0, 0))
@@ -280,7 +292,7 @@ def render_winner_overlay(
     frame = _draw_shadowed_text(
         frame,
         (w // 2, 838),
-        "V I C T O R Y",
+        eyebrow_txt,
         font_eye,
         fill=(232, 198, 128, a255),
         shadow_alpha=int(175 * alpha),
@@ -298,7 +310,7 @@ def render_winner_overlay(
     # Auto-fit bold display headline so long names never clip
     font_size = 92
     tmp_draw = ImageDraw.Draw(frame)
-    while font_size > 52:
+    while font_size > 48:
         f_test = load_font(font_size, bold=True)
         tb = tmp_draw.textbbox((0, 0), headline, font=f_test)
         if tb[2] - tb[0] <= w - 120:
@@ -320,7 +332,7 @@ def render_winner_overlay(
     frame = _draw_shadowed_text(
         frame,
         (w // 2, 1098),
-        "Who did you pick?",
+        sub_txt,
         font_sub,
         fill=(216, 212, 204, int(230 * alpha)),
         shadow_alpha=int(180 * alpha),
@@ -334,6 +346,16 @@ def sanitize_english_cta(template: str, next_part: int) -> str:
     if contains_vietnamese(text):
         return f"Part {next_part} in bio!"
     return text
+
+
+def sanitize_cta(template: str, next_part: int, language: str = "en") -> str:
+    if str(language or "en").lower().startswith("vi"):
+        try:
+            text = template.format(next_part=next_part).strip()
+        except Exception:
+            text = ""
+        return text or f"Xem Phần {next_part} ở bio nhé!"
+    return sanitize_english_cta(template, next_part)
 
 
 def pick_split_timestamps(
