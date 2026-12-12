@@ -310,7 +310,13 @@ def api_health():
 
 @app.get("/login", response_class=HTMLResponse)
 def login_page():
-    return (STATIC_DIR / "login.html").read_text(encoding="utf-8")
+    html = (STATIC_DIR / "login.html").read_text(encoding="utf-8")
+    css_v = _static_ver("styles.css")
+    html = html.replace('href="/static/styles.css"', f'href="/static/styles.css?v={css_v}"')
+    return HTMLResponse(
+        content=html,
+        headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+    )
 
 
 class LoginReq(BaseModel):
