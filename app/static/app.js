@@ -1,3 +1,17 @@
+function _loadCollapsedBatchIds() {
+  try {
+    const raw = JSON.parse(localStorage.getItem("vg_collapsed_batches") || "[]");
+    return new Set(Array.isArray(raw) ? raw.map(String) : []);
+  } catch {
+    return new Set();
+  }
+}
+function _saveCollapsedBatchIds() {
+  try {
+    localStorage.setItem("vg_collapsed_batches", JSON.stringify(Array.from(state.collapsedBatchIds)));
+  } catch {}
+}
+
 let state = {
   view: "ideas",
   batches: [],
@@ -9,6 +23,7 @@ let state = {
   cloudPending: [],
   cloudRunning: [],
   selectedChannelIds: new Set(),
+  collapsedBatchIds: _loadCollapsedBatchIds(),
   settings: {},
   selectedBatchId: "__ALL__",
   reviewBatchId: "__ALL__",
@@ -16,6 +31,9 @@ let state = {
   activePartByJob: {},
   safeZoneByJob: {},
   openLogByJob: {},
+  openDropinByJob: {},
+  openQaByJob: {},
+  openMemAuditByJob: {},
   pubFilter: "ALL",
   memFilter: "ALL",
   memoryRules: [],
@@ -34,6 +52,31 @@ let state = {
   initialLoaded: false,
   inFlight: new Set(),
 };
+
+function setSelectOptionsIfChanged(sel, html, desiredVal) {
+  if (!sel) return;
+  if (document.activeElement === sel) return;
+  const sig = `${desiredVal ?? ""}::${html}`;
+  if (sel.dataset.optSig === sig && (desiredVal === undefined || sel.value === String(desiredVal))) return;
+  sel.dataset.optSig = sig;
+  sel.innerHTML = html;
+  if (desiredVal !== undefined && desiredVal !== null) sel.value = String(desiredVal);
+}
+
+function setHtmlIfChanged(el, sig, html) {
+  if (!el) return false;
+  if (el.dataset.sig === sig) return false;
+  el.dataset.sig = sig;
+  el.innerHTML = html;
+  return true;
+}
+
+function onBatchGroupToggle(batchId, isOpen) {
+  if (!batchId) return;
+  if (isOpen) state.collapsedBatchIds.delete(batchId);
+  else state.collapsedBatchIds.add(batchId);
+  _saveCollapsedBatchIds();
+}
 
 // Crisp Inline Lucide-Style Icon Set
 const ICO = {
@@ -229,17 +272,28 @@ document.addEventListener("play", e => {
 }, true);
 
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) pauseAllVideos();
+  if (document.hidden) {
+    pauseAllVideos();
+  } else if (state.initialLoaded) {
+    refreshAll();
+  }
 });
 
 function switchView(view) {
+  const sameView = state.view === view;
   pauseAllVideos();
   state.view = view;
   document.querySelectorAll(".view").forEach(v => v.classList.toggle("active", v.id === "view-" + view));
   document.querySelectorAll(".tab-btn, .mnav-btn, #btn-settings").forEach(b => {
     b.classList.toggle("active", b.dataset.view === view);
   });
-  window.scrollTo({ top: 0, behavior: "instant" });
+  try {
+    if (window.location.hash !== `#${view}`) {
+      window.history.replaceState(null, "", `#${view}`);
+    }
+  } catch {}
+  window.scrollTo({ top: 0, behavior: sameView ? "smooth" : "instant" });
+  adjustPollCadence();
 }
 
 function toggleComposer(forceOpen) {
@@ -288,8 +342,10 @@ imgInput.addEventListener("change", () => { addFiles(imgInput.files); imgInput.v
 ["dragleave", "drop"].forEach(ev => dropzone.addEventListener(ev, e => { e.preventDefault(); dropzone.classList.remove("dragover"); }));
 dropzone.addEventListener("drop", e => addFiles(e.dataTransfer.files));
 
-// Data Sync
-async function refreshAll() {
+// Data Sync (single-flight with coalescing so polls never overlap or race)
+let _refreshInFlight = null;
+let _refreshPending = false;
+async function _doRefreshAll() {
   try {
     const [bRes, jRes, pRes, sRes, vsRes, saRes, agRes, memRes] = await Promise.all([
       api("/api/batches"),
@@ -313,6 +369,18 @@ async function refreshAll() {
     state.memoryRules = memRes.rules || [];
     state.memoryFeedbacks = memRes.feedbacks || [];
     state.memoryStats = memRes.stats || {};
+
+    if (state.batches.length && state.collapsedBatchIds.size) {
+      const validIds = new Set(state.batches.map(b => b.id));
+      let pruned = false;
+      for (const bid of Array.from(state.collapsedBatchIds)) {
+        if (!validIds.has(bid)) {
+          state.collapsedBatchIds.delete(bid);
+          pruned = true;
+        }
+      }
+      if (pruned) _saveCollapsedBatchIds();
+    }
 
     if (!state.selectedBatchId) {
       state.selectedBatchId = "__ALL__";
@@ -348,6 +416,26 @@ async function refreshAll() {
     // Graceful Degradation: keep current UI usable and surface subtle reconnect pill
     document.getElementById("net-banner")?.classList.add("show");
   }
+}
+
+async function refreshAll(isBackgroundPoll = false) {
+  if (isBackgroundPoll && document.hidden) return;
+  if (_refreshInFlight) {
+    if (!isBackgroundPoll) _refreshPending = true;
+    return _refreshInFlight;
+  }
+  _refreshInFlight = (async () => {
+    try {
+      await _doRefreshAll();
+      while (_refreshPending) {
+        _refreshPending = false;
+        await _doRefreshAll();
+      }
+    } finally {
+      _refreshInFlight = null;
+    }
+  })();
+  return _refreshInFlight;
 }
 
 function formatResetHHMM(iso) {
@@ -600,22 +688,27 @@ function renderAgents() {
     const defaultVal = prev && prev !== "cloud" ? prev : "any";
     const bridgeOk = !!state.settings.antigravity_bridge?.connected;
     const opts = [
-      `<option value="any" ${defaultVal === "any" ? "selected" : ""}>${onlineCnt > 0 ? `PC tự chọn (${onlineCnt} online)` : (bridgeOk ? "PC Local (sẵn sàng)" : "PC đang tắt (0 online)")}</option>`
+      `<option value="any">${onlineCnt > 0 ? `PC tự chọn (${onlineCnt} online)` : (bridgeOk ? "PC Local (sẵn sàng)" : "PC đang tắt (0 online)")}</option>`
     ];
     for (const a of pcAgents) {
       const icon = a.live_status === "AVAILABLE" ? "●" : (a.live_status === "BUSY" ? "◐" : "○");
       const qs = getAgentQuotaSummary(a);
       const qTag = qs ? (qs.exhausted ? " · Hết quota" : ` · ${qs.eff}%`) : "";
-      opts.push(`<option value="${esc(a.id)}" ${a.id === defaultVal ? "selected" : ""}>${icon} ${esc(a.name)}${qTag}</option>`);
+      opts.push(`<option value="${esc(a.id)}">${icon} ${esc(a.name)}${qTag}</option>`);
     }
-    sel.innerHTML = opts.join("");
+    const validVal = defaultVal === "any" || pcAgents.some(a => a.id === defaultVal) ? defaultVal : "any";
+    setSelectOptionsIfChanged(sel, opts.join(""), validVal);
   }
   updateRunButtonState();
 
   const listEl = document.getElementById("agents-list");
   if (!listEl) return;
   if (!state.agents.length) {
-    listEl.innerHTML = `<div style="font-size:13px;color:var(--quiet);padding:8px 0;">Chưa có Agent nào kết nối. Chạy lệnh bên dưới trên PC có Antigravity để kết nối ngay.</div>`;
+    setHtmlIfChanged(
+      listEl,
+      "__EMPTY__",
+      `<div style="font-size:13px;color:var(--quiet);padding:8px 0;">Chưa có Agent nào kết nối. Chạy lệnh bên dưới trên PC có Antigravity để kết nối ngay.</div>`
+    );
     return;
   }
 
@@ -744,9 +837,11 @@ function renderSourcesAndChannels() {
   const sel = document.getElementById("job-source-provider");
   if (sel) {
     const cur = sel.value || "src_antigravity";
-    sel.innerHTML = state.videoSources.map(s =>
-      `<option value="${esc(s.id)}" ${s.id === cur ? "selected" : ""}>${esc(s.name)}</option>`
+    const optsHtml = state.videoSources.map(s =>
+      `<option value="${esc(s.id)}">${esc(s.name)}</option>`
     ).join("");
+    const valid = state.videoSources.some(s => s.id === cur) ? cur : (state.videoSources[0]?.id || "");
+    setSelectOptionsIfChanged(sel, optsHtml, valid);
   }
 
   const cwWrap = document.getElementById("composer-channels-wrap");
@@ -754,18 +849,21 @@ function renderSourcesAndChannels() {
   if (cwWrap && cw) {
     if (!state.socialAccounts.length) {
       cwWrap.style.display = "none";
+      cw.dataset.sig = "";
     } else {
       cwWrap.style.display = "block";
-      cw.innerHTML = state.socialAccounts.map(a => {
+      const cwSig = state.socialAccounts.map(a => `${a.id}:${a.name}:${a.platform}:${state.selectedChannelIds.has(a.id) ? 1 : 0}`).join("|");
+      setHtmlIfChanged(cw, cwSig, state.socialAccounts.map(a => {
         const on = state.selectedChannelIds.has(a.id);
         return `<button type="button" class="chip-btn" style="${on ? "border-color:var(--brand);background:var(--brand-soft);color:var(--brand);font-weight:600;" : ""}" onclick="toggleChannel('${a.id}')">${on ? "✓ " : ""}${esc(a.name)} (${esc(a.platform.replace("_", " "))})</button>`;
-      }).join("");
+      }).join(""));
     }
   }
 
   const vsList = document.getElementById("video-sources-list");
   if (vsList) {
-    vsList.innerHTML = state.videoSources.map(s => `
+    const vsSig = state.videoSources.map(s => `${s.id}:${s.name}:${s.kind}:${s.endpoint_url || ""}`).join("|");
+    setHtmlIfChanged(vsList, vsSig, state.videoSources.map(s => `
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line);">
         <div>
           <div style="font-weight:600;font-size:13.5px;">${esc(s.name)} <span class="pill">${esc(s.kind)}</span></div>
@@ -773,15 +871,16 @@ function renderSourcesAndChannels() {
         </div>
         ${!["src_antigravity", "src_flow_dropin"].includes(s.id) ? `<button type="button" class="btn btn-danger-ghost btn-sm" onclick="deleteSource('${s.id}')">Xóa</button>` : `<span class="pill ok">Mặc định</span>`}
       </div>
-    `).join("");
+    `).join(""));
   }
 
   const saList = document.getElementById("social-accounts-list");
   if (saList) {
     if (!state.socialAccounts.length) {
-      saList.innerHTML = `<div style="font-size:13px;color:var(--quiet);padding:8px 0;">Chưa thêm kênh nào. Bấm "+ Thêm kênh" để gắn nhiều tài khoản TikTok / YouTube / Reels.</div>`;
+      setHtmlIfChanged(saList, "__EMPTY__", `<div style="font-size:13px;color:var(--quiet);padding:8px 0;">Chưa thêm kênh nào. Bấm "+ Thêm kênh" để gắn nhiều tài khoản TikTok / YouTube / Reels.</div>`);
     } else {
-      saList.innerHTML = state.socialAccounts.map(a => `
+      const saSig = state.socialAccounts.map(a => `${a.id}:${a.name}:${a.platform}:${a.handle || ""}:${a.profile_id || ""}`).join("|");
+      setHtmlIfChanged(saList, saSig, state.socialAccounts.map(a => `
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line);">
           <div>
             <div style="font-weight:600;font-size:13.5px;">${esc(a.name)} <span class="pill">${esc(a.platform.replace("_", " "))}</span></div>
@@ -789,7 +888,7 @@ function renderSourcesAndChannels() {
           </div>
           <button type="button" class="btn btn-danger-ghost btn-sm" onclick="deleteAccount('${a.id}')">Xóa</button>
         </div>
-      `).join("");
+      `).join(""));
     }
   }
 }
@@ -807,8 +906,8 @@ function renderBatchSelect() {
   const delBtn = document.getElementById("btn-delete-batch");
   const totalJobs = state.jobs.length;
   if (!state.batches.length) {
-    if (sel) sel.innerHTML = `<option value="__ALL__">Chưa có batch</option>`;
-    if (compSel) compSel.innerHTML = `<option value="">Tự tạo batch mới</option>`;
+    setSelectOptionsIfChanged(sel, `<option value="__ALL__">Chưa có batch</option>`, "__ALL__");
+    setSelectOptionsIfChanged(compSel, `<option value="">Tự tạo batch mới</option>`, "");
     if (renBtn) renBtn.style.display = "none";
     if (delBtn) delBtn.style.display = "none";
     return;
@@ -817,34 +916,37 @@ function renderBatchSelect() {
   if (renBtn) renBtn.style.display = hasSpecific ? "inline-flex" : "none";
   if (delBtn) delBtn.style.display = hasSpecific ? "inline-flex" : "none";
   if (sel) {
-    sel.innerHTML = [
-      `<option value="__ALL__" ${state.selectedBatchId === "__ALL__" ? "selected" : ""}>Tất cả Batch · gom nhóm (${totalJobs})</option>`,
+    const selHtml = [
+      `<option value="__ALL__">Tất cả Batch · gom nhóm (${totalJobs})</option>`,
       ...state.batches.map(b =>
-        `<option value="${b.id}" ${b.id === state.selectedBatchId ? "selected" : ""}>${esc(b.name)} (${b.job_count || 0})</option>`
+        `<option value="${b.id}">${esc(b.name)} (${b.job_count || 0})</option>`
       ),
     ].join("");
+    setSelectOptionsIfChanged(sel, selHtml, state.selectedBatchId);
   }
   if (compSel) {
     const curVal = compSel.value;
     const preferred = (state.selectedBatchId && state.selectedBatchId !== "__ALL__")
       ? state.selectedBatchId
       : (state.batches.some(b => b.id === curVal) ? curVal : state.batches[0].id);
-    compSel.innerHTML = state.batches.map(b =>
-      `<option value="${b.id}" ${b.id === preferred ? "selected" : ""}>${esc(b.name)}</option>`
+    const compHtml = state.batches.map(b =>
+      `<option value="${b.id}">${esc(b.name)}</option>`
     ).join("");
+    setSelectOptionsIfChanged(compSel, compHtml, preferred);
   }
 
   // Review tab batch filter
   const revSel = document.getElementById("review-batch-select");
   if (revSel) {
     const allPending = state.jobs.filter(j => j.status === "PENDING_APPROVAL");
-    revSel.innerHTML = [
-      `<option value="__ALL__" ${state.reviewBatchId === "__ALL__" ? "selected" : ""}>Tất cả Batch (${allPending.length})</option>`,
+    const revHtml = [
+      `<option value="__ALL__">Tất cả Batch (${allPending.length})</option>`,
       ...state.batches.map(b => {
         const cnt = allPending.filter(j => j.batch_id === b.id).length;
-        return `<option value="${b.id}" ${b.id === state.reviewBatchId ? "selected" : ""}>${esc(b.name)} (${cnt})</option>`;
+        return `<option value="${b.id}">${esc(b.name)} (${cnt})</option>`;
       }),
     ].join("");
+    setSelectOptionsIfChanged(revSel, revHtml, state.reviewBatchId);
   }
 
   // Schedule tab batch filter
@@ -852,13 +954,14 @@ function renderBatchSelect() {
   if (schSel) {
     const jobBatchMap = Object.fromEntries(state.jobs.map(j => [j.id, j.batch_id]));
     const taskBatch = t => t.batch_id || jobBatchMap[t.job_id] || "";
-    schSel.innerHTML = [
-      `<option value="__ALL__" ${state.scheduleBatchId === "__ALL__" ? "selected" : ""}>Tất cả Batch (${state.publishTasks.length})</option>`,
+    const schHtml = [
+      `<option value="__ALL__">Tất cả Batch (${state.publishTasks.length})</option>`,
       ...state.batches.map(b => {
         const cnt = state.publishTasks.filter(t => taskBatch(t) === b.id).length;
-        return `<option value="${b.id}" ${b.id === state.scheduleBatchId ? "selected" : ""}>${esc(b.name)} (${cnt})</option>`;
+        return `<option value="${b.id}">${esc(b.name)} (${cnt})</option>`;
       }),
     ].join("");
+    setSelectOptionsIfChanged(schSel, schHtml, state.scheduleBatchId);
   }
 }
 
@@ -887,6 +990,7 @@ function renderSingleJobRow(j) {
   const isRunning = ["CODING", "RENDERING", "QA_REVIEW", "REPAIRING", "UPLOADING_GDRIVE"].includes(j.status);
   const lastLog = j.logs && j.logs.length ? j.logs[j.logs.length - 1] : null;
   const logOpen = !!state.openLogByJob[j.id];
+  const dropinOpen = !!state.openDropinByJob[j.id];
 
   const selAgent = document.getElementById("run-agent-select")?.value || "any";
   const localOk = isLocalAgentAvailable(selAgent);
@@ -935,7 +1039,7 @@ function renderSingleJobRow(j) {
             </div>` : ""}
 
           ${isDropin && j.status === "AWAITING_VIDEO" ? `
-            <details class="mini-acc" style="margin-top:8px;border-top:none;padding-top:0;">
+            <details class="mini-acc" ${dropinOpen ? "open" : ""} ontoggle="state.openDropinByJob['${esc(j.id)}'] = this.open" style="margin-top:8px;border-top:none;padding-top:0;">
               <summary style="min-height:28px;font-size:12.5px;"><span>Nạp file .mp4 từ Flow / Muse</span><span class="chev">▾</span></summary>
               <div class="dropin-strip" style="margin-top:6px;">
                 <div class="dropin-links">
@@ -962,29 +1066,61 @@ function renderSingleJobRow(j) {
   `;
 }
 
+function _jobRowSig(j) {
+  const lastLog = j.logs && j.logs.length ? j.logs[j.logs.length - 1] : null;
+  const fbs = j.feedback_history || [];
+  const ma = j.qa_report?.memory_audit;
+  return [
+    j.id, j.batch_id, j.title, j.brief, j.status, j.max_part_sec,
+    j.num_parts || 0, j.total_duration || 0, j.qa_score ?? "",
+    j.winner || "", j.error_message || "", j.gdrive_folder_url || "",
+    (j.image_urls || [])[0] || "",
+    j.logs ? j.logs.length : 0, lastLog ? `${lastLog.stage}:${lastLog.msg}` : "",
+    fbs.length, fbs.length ? fbs[fbs.length - 1].text : "",
+    ma ? `${ma.applied}/${ma.total_active}/${ma.all_passed ? 1 : 0}` : "",
+    state.openLogByJob[j.id] ? 1 : 0,
+  ].join("~");
+}
+
 function renderJobsList() {
   const wrap = document.getElementById("jobs-list");
   const eyebrow = document.getElementById("queue-eyebrow");
+  if (!wrap) return;
+
+  // Never clobber an input the user is actively typing into inside the jobs list
+  const ae = document.activeElement;
+  if (ae && wrap.contains(ae) && ["INPUT", "TEXTAREA", "SELECT"].includes(ae.tagName)) {
+    return;
+  }
+
   const showAll = state.selectedBatchId === "__ALL__";
+  const selAgent = document.getElementById("run-agent-select")?.value || "any";
+  const localOk = isLocalAgentAvailable(selAgent);
 
   if (showAll) {
     eyebrow.textContent = `Hàng đợi gom theo Batch (${state.jobs.length} ý tưởng · ${state.batches.length} batch)`;
     if (!state.batches.length) {
-      wrap.innerHTML = `
+      setHtmlIfChanged(wrap, "ALL::EMPTY", `
         <div class="empty">
           <h3>Chưa có ý tưởng nào</h3>
           <p>Nhập tên game, mô tả kịch bản và ảnh minh họa ở trên để thêm vào hàng chờ.</p>
-        </div>`;
+        </div>`);
       return;
     }
-    const selAgent = document.getElementById("run-agent-select")?.value || "any";
-    const localOk = isLocalAgentAvailable(selAgent);
+    const sig = `ALL::${localOk ? 1 : 0}::` + state.batches.map(b => {
+      const bJobs = state.jobs.filter(j => j.batch_id === b.id);
+      return `${b.id}:${b.name}[${bJobs.map(_jobRowSig).join(",")}]`;
+    }).join("|");
+    if (wrap.dataset.sig === sig) return;
+    wrap.dataset.sig = sig;
+
     wrap.innerHTML = state.batches.map(b => {
       const bJobs = state.jobs.filter(j => j.batch_id === b.id);
       const qCnt = bJobs.filter(j => ["QUEUED", "FAILED", "QA_FAILED", "REPAIRING"].includes(j.status)).length;
       const pCnt = bJobs.filter(j => j.status === "PENDING_APPROVAL").length;
+      const isCollapsed = state.collapsedBatchIds.has(b.id);
       return `
-        <details class="batch-group" open>
+        <details class="batch-group" data-batch-id="${esc(b.id)}" ${isCollapsed ? "" : "open"} ontoggle="onBatchGroupToggle('${esc(b.id)}', this.open)">
           <summary>
             <div class="batch-group-title">
               <span class="batch-chev">${ICO.chev}</span>
@@ -993,7 +1129,7 @@ function renderJobsList() {
               ${pCnt > 0 ? `<span class="pill ok">${pCnt} duyệt</span>` : ""}
               <span class="muted-sm mono">${bJobs.length} video</span>
             </div>
-            <div class="batch-group-actions" onclick="event.stopPropagation()">
+            <div class="batch-group-actions" onclick="event.preventDefault(); event.stopPropagation()">
               ${localOk && qCnt > 0 ? `<button type="button" class="btn-chip primary" onclick="event.preventDefault(); event.stopPropagation(); runBatchById('${esc(b.id)}', this)" title="Chạy batch này trên PC ngay">${ICO.play}<span>Chạy</span></button>` : ""}
               <button type="button" class="btn-chip" onclick="renameBatchById('${esc(b.id)}', event)" title="Đổi tên batch" aria-label="Đổi tên batch">${ICO.edit}<span>Sửa tên</span></button>
               <button type="button" class="icon-chip danger" onclick="deleteBatchById('${esc(b.id)}', event)" title="Xóa batch" aria-label="Xóa batch">${ICO.trash}</button>
@@ -1012,13 +1148,16 @@ function renderJobsList() {
   const curBatch = state.batches.find(b => b.id === state.selectedBatchId);
   eyebrow.textContent = `${curBatch ? curBatch.name : "Batch"} (${jobs.length})`;
   if (!jobs.length) {
-    wrap.innerHTML = `
+    setHtmlIfChanged(wrap, `SINGLE::${state.selectedBatchId}::EMPTY`, `
       <div class="empty">
         <h3>Chưa có ý tưởng nào trong batch này</h3>
         <p>Nhập tên game, mô tả kịch bản và ảnh minh họa ở trên để thêm vào hàng chờ.</p>
-      </div>`;
+      </div>`);
     return;
   }
+  const sig = `SINGLE::${state.selectedBatchId}::${localOk ? 1 : 0}::` + jobs.map(_jobRowSig).join("|");
+  if (wrap.dataset.sig === sig) return;
+  wrap.dataset.sig = sig;
   wrap.innerHTML = jobs.map(renderSingleJobRow).join("");
 }
 
@@ -1039,12 +1178,11 @@ function renderReviewList() {
     revPill.className = pending.length > 0 ? "pill brand" : "pill";
   }
   if (!pending.length) {
-    wrap.dataset.sig = "";
-    wrap.innerHTML = `
+    setHtmlIfChanged(wrap, `EMPTY::${state.reviewBatchId}`, `
       <div class="empty">
         <h3>Không có video chờ duyệt${state.reviewBatchId !== "__ALL__" ? " trong batch này" : ""}</h3>
         <p>${state.reviewBatchId !== "__ALL__" ? "Chọn \"Tất cả Batch\" ở góc phải để xem toàn bộ video chờ duyệt." : "Khi batch chạy xong và đạt QA, video sẽ tự xuất hiện tại đây."}</p>
-      </div>`;
+      </div>`);
     return;
   }
 
@@ -1054,7 +1192,7 @@ function renderReviewList() {
     const fbc = (j.feedback_history || []).length;
     const ma = (j.qa_report || {}).memory_audit;
     const mas = ma ? `${ma.applied || 0}/${ma.total_active || 0}/${ma.all_passed ? 1 : 0}` : "";
-    return `${j.id}:${idx}:${state.safeZoneByJob[j.id] ? 1 : 0}:${j.qa_score}:${j.attempt || 1}:${fbc}:${mas}`;
+    return `${j.id}:${j.title}:${j.winner || ""}:${batchNameById[j.batch_id] || ""}:${idx}:${j.qa_score}:${j.attempt || 1}:${fbc}:${mas}`;
   }).join("|");
   if (wrap.dataset.sig === sig) return;
   wrap.dataset.sig = sig;
@@ -1068,6 +1206,8 @@ function renderReviewList() {
     const sc = qa.scores || {};
     const ma = qa.memory_audit && Number(qa.memory_audit.total_active || 0) > 0 ? qa.memory_audit : null;
     const sz = !!state.safeZoneByJob[j.id];
+    const memOpen = !!state.openMemAuditByJob[j.id];
+    const qaOpen = !!state.openQaByJob[j.id];
     const syncPct = Number(part?.sync_pct ?? 0);
     const syncStage = part?.sync_stage || "Đang chờ PC đồng bộ preview...";
     const isIndet = !part?.video_url && syncPct <= 0;
@@ -1081,7 +1221,7 @@ function renderReviewList() {
       : "";
 
     const memChecklistHtml = ma ? `
-      <details class="qa-details mem-audit-details">
+      <details class="qa-details mem-audit-details" ${memOpen ? "open" : ""} ontoggle="state.openMemAuditByJob['${esc(j.id)}'] = this.open">
         <summary>
           <span>Memory đã áp (${ma.applied}/${ma.total_active} đạt${ma.not_applicable ? ` · ${ma.not_applicable} N/A` : ""}${ma.violated ? ` · ${ma.violated} vi phạm` : ""}${ma.missing ? ` · thiếu ${ma.missing}` : ""})</span>
           <span class="mono" style="font-size:11px;">Xem ▾</span>
@@ -1166,7 +1306,7 @@ function renderReviewList() {
 
           ${memChecklistHtml}
 
-          <details class="qa-details">
+          <details class="qa-details" ${qaOpen ? "open" : ""} ontoggle="state.openQaByJob['${esc(j.id)}'] = this.open">
             <summary>
               <span>Chi tiết QA &amp; Link gốc (Drive / Frame Sheet)</span>
               <span class="mono" style="font-size:11px;">Xem ▾</span>
@@ -1261,7 +1401,7 @@ function adjustPollCadence() {
   if (targetMs !== _pollMs || !_pollTimer) {
     _pollMs = targetMs;
     if (_pollTimer) clearInterval(_pollTimer);
-    _pollTimer = setInterval(refreshAll, _pollMs);
+    _pollTimer = setInterval(() => refreshAll(true), _pollMs);
   }
 }
 
@@ -1282,7 +1422,20 @@ function switchPart(jobId, idx) {
   renderReviewList();
 }
 function toggleSafeZone(jobId) {
-  state.safeZoneByJob[jobId] = !state.safeZoneByJob[jobId];
+  const on = !state.safeZoneByJob[jobId];
+  state.safeZoneByJob[jobId] = on;
+  // Toggle in-place so playing <video> never resets or flickers
+  const stage = document.getElementById(`stage-${jobId}`);
+  if (stage) {
+    const fab = stage.querySelector(".sz-fab");
+    const overlay = stage.querySelector(".safezone");
+    if (fab) {
+      fab.classList.toggle("on", on);
+      fab.textContent = on ? "Ẩn 9:16" : "Safe-Zone";
+    }
+    if (overlay) overlay.classList.toggle("visible", on);
+    return;
+  }
   renderReviewList();
 }
 
@@ -1294,6 +1447,7 @@ function setPubFilter(f, btn) {
 
 function renderScheduleList() {
   const wrap = document.getElementById("schedule-list");
+  if (!wrap) return;
   const jobBatchMap = Object.fromEntries(state.jobs.map(j => [j.id, j.batch_id]));
   const batchNameById = Object.fromEntries(state.batches.map(b => [b.id, b.name]));
 
@@ -1306,9 +1460,15 @@ function renderScheduleList() {
   }
 
   if (!rows.length) {
-    wrap.innerHTML = `<div class="empty"><h3>Chưa có lịch đăng${state.scheduleBatchId !== "__ALL__" ? " trong batch này" : ""}</h3><p>${state.scheduleBatchId !== "__ALL__" ? "Chọn \"Tất cả Batch\" để xem toàn bộ lịch đăng." : "Duyệt video ở mục Duyệt để tự động xếp lịch đăng."}</p></div>`;
+    setHtmlIfChanged(wrap, `EMPTY::${state.pubFilter}::${state.scheduleBatchId}`, `<div class="empty"><h3>Chưa có lịch đăng${state.scheduleBatchId !== "__ALL__" ? " trong batch này" : ""}</h3><p>${state.scheduleBatchId !== "__ALL__" ? "Chọn \"Tất cả Batch\" để xem toàn bộ lịch đăng." : "Duyệt video ở mục Duyệt để tự động xếp lịch đăng."}</p></div>`);
     return;
   }
+
+  const sig = `${state.pubFilter}::${state.scheduleBatchId}::` + rows.map(t =>
+    `${t.id}:${t.status}:${t.scheduled_at}:${t.video_url || ""}:${t.remote_url || ""}:${t.error_message || ""}:${t.job_title || ""}:${t.batch_name || batchNameById[t.batch_id || jobBatchMap[t.job_id]] || ""}`
+  ).join("|");
+  if (wrap.dataset.sig === sig) return;
+  wrap.dataset.sig = sig;
 
   const PLAT_LABELS = {
     tiktok: "TikTok",
@@ -1366,8 +1526,25 @@ function renderScheduleList() {
 }
 
 // Actions
-function openModal(id) { document.getElementById(id).classList.add("open"); }
-function closeModal(id) { document.getElementById(id).classList.remove("open"); }
+function _syncModalBodyLock() {
+  document.body.classList.toggle("modal-open", !!document.querySelector(".modal-bg.open"));
+}
+function openModal(id) {
+  document.getElementById(id)?.classList.add("open");
+  _syncModalBodyLock();
+}
+function closeModal(id) {
+  document.getElementById(id)?.classList.remove("open");
+  _syncModalBodyLock();
+}
+document.addEventListener("keydown", e => {
+  if (e.key !== "Escape") return;
+  const openModals = Array.from(document.querySelectorAll(".modal-bg.open"));
+  if (!openModals.length) return;
+  const top = openModals[openModals.length - 1];
+  if (top.id === "video-modal") closeVideoModal();
+  else closeModal(top.id);
+});
 
 function openNewBatchModal() {
   document.getElementById("new-batch-name").value = "";
@@ -1837,13 +2014,16 @@ function renderMemoryView() {
   else if (state.memFilter !== "ALL") list = list.filter(r => (r.topic || "GENERAL") === state.memFilter);
 
   if (!list.length) {
-    rulesWrap.innerHTML = `
+    setHtmlIfChanged(rulesWrap, `EMPTY::${state.memFilter}`, `
       <div class="empty">
         <h3>Chưa có quy tắc Memory nào</h3>
         <p>Mỗi khi bạn bấm <strong>Chưa đồng ý</strong> và ghi feedback ở tab Duyệt, bấm <strong>✦ Tổng hợp</strong> tại đây để gom thành bộ quy tắc cho mọi Agent.</p>
-      </div>`;
+      </div>`);
   } else {
-    rulesWrap.innerHTML = list.map(r => {
+    const rulesSig = `${state.memFilter}::` + list.map(r =>
+      `${r.id}:${r.topic}:${r.active ? 1 : 0}:${r.evidence_count || 1}:${r.conflict_flag ? 1 : 0}:${r.rule_text}`
+    ).join("|");
+    setHtmlIfChanged(rulesWrap, rulesSig, list.map(r => {
       const topicLbl = TOPIC_LABELS[r.topic] || TOPIC_LABELS.GENERAL;
       return `
         <div class="mem-card ${r.active ? "" : "is-muted"}">
@@ -1869,15 +2049,16 @@ function renderMemoryView() {
               <button type="button" class="btn-chip" onclick="resolveMemoryConflict('${esc(r.id)}', this)">${ICO.check}<span>Đã ổn</span></button>
             </div>` : ""}
         </div>`;
-    }).join("");
+    }).join(""));
   }
 
   if (fbWrap) {
     const fbs = state.memoryFeedbacks || [];
     if (!fbs.length) {
-      fbWrap.innerHTML = `<div class="muted-sm" style="padding:6px 0;">Chưa có feedback gốc nào.</div>`;
+      setHtmlIfChanged(fbWrap, "EMPTY", `<div class="muted-sm" style="padding:6px 0;">Chưa có feedback gốc nào.</div>`);
     } else {
-      fbWrap.innerHTML = fbs.map(f => `
+      const fbSig = fbs.map(f => `${f.id}:${f.status}:${f.attempt || 1}:${f.job_title || ""}:${f.feedback_text || ""}`).join("|");
+      setHtmlIfChanged(fbWrap, fbSig, fbs.map(f => `
         <div class="mem-raw-row">
           <div style="min-width:0;flex:1;">
             <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:3px;">
@@ -1888,7 +2069,7 @@ function renderMemoryView() {
             <div style="font-size:13px;color:var(--ink);line-height:1.4;">${esc(f.feedback_text)}</div>
           </div>
           <button type="button" class="icon-chip danger" onclick="deleteFeedbackEntry('${esc(f.id)}', this)" title="Xóa feedback gốc" aria-label="Xóa feedback gốc">${ICO.trash}</button>
-        </div>`).join("");
+        </div>`).join(""));
     }
   }
 }
@@ -2128,11 +2309,15 @@ async function copyText(txt) {
   try {
     const ta = document.createElement("textarea");
     ta.value = txt;
+    ta.setAttribute("readonly", "");
     ta.style.position = "fixed";
+    ta.style.top = "0";
+    ta.style.left = "0";
+    ta.style.fontSize = "16px";
     ta.style.opacity = "0";
     document.body.appendChild(ta);
-    ta.focus();
     ta.select();
+    ta.setSelectionRange(0, txt.length);
     const ok = document.execCommand("copy");
     document.body.removeChild(ta);
     toast(ok ? "Đã copy." : "Không copy được tự động.");
@@ -2151,7 +2336,7 @@ function openCloudWizard() {
   if (repoEl && state.settings.cloud_repo_url) repoEl.textContent = state.settings.cloud_repo_url;
   refreshCloudWizardPrompt();
   openModal("cloud-wizard-modal");
-  setTimeout(() => inp?.focus(), 60);
+  if (window.innerWidth >= 768) setTimeout(() => inp?.focus(), 60);
 }
 
 function refreshCloudWizardPrompt() {

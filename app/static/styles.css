@@ -1423,6 +1423,9 @@ details[open] > summary .chev {
 .empty p { margin: 0; font-size: 13.5px; }
 
 /* Modals */
+body.modal-open {
+  overflow: hidden;
+}
 .modal-bg {
   position: fixed;
   inset: 0;
@@ -1433,6 +1436,7 @@ details[open] > summary .chev {
   justify-content: center;
   z-index: 80;
   padding: 16px;
+  overscroll-behavior: contain;
 }
 .modal-bg.open { display: flex; }
 .modal {
@@ -1444,6 +1448,8 @@ details[open] > summary .chev {
   max-width: 480px;
   max-height: 90dvh;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 .modal.wide { max-width: 860px; }
 .modal h3 { margin: 0 0 8px; font-family: var(--font-display); font-size: 17px; }
