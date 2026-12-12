@@ -327,7 +327,7 @@ def _sync_missing_previews(client: httpx.Client) -> None:
         r = client.get("/api/jobs")
         if r.status_code != 200:
             return
-        pending = [j for j in (r.json().get("jobs") or []) if j.get("status") == "PENDING_APPROVAL"]
+        pending = [j for j in (r.json().get("jobs") or []) if j.get("status") in ("PENDING_APPROVAL", "APPROVED", "PUBLISHED")]
         if not pending:
             return
 

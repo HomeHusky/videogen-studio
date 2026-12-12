@@ -49,6 +49,7 @@ const ICO = {
   chev: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"/></svg>`,
   clock: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>`,
   send: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>`,
+  download: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`,
 };
 
 function startGlobalLoading() {
@@ -789,8 +790,9 @@ function renderSingleJobRow(j) {
       : `<span class="pill">${ICO.clock}<span>Chờ giờ chẵn</span></span>`;
   } else if (j.status === "FAILED" || j.status === "QA_FAILED" || j.status === "REJECTED") {
     primaryBtn = `<button type="button" class="btn-chip primary" onclick="requeueJob('${j.id}', this)">${ICO.requeue}<span>Hàng chờ</span></button>`;
-  } else if (j.status === "APPROVED" && j.gdrive_folder_url) {
-    primaryBtn = `<a class="btn-chip" href="${esc(j.gdrive_folder_url)}" target="_blank">${ICO.ext}<span>Drive</span></a>`;
+  } else if (j.status === "APPROVED" || j.status === "PUBLISHED") {
+    primaryBtn = `<button type="button" class="btn-chip primary" onclick="openVideoModal('${j.id}', 0)">${ICO.play}<span>Xem</span></button>`
+      + (j.gdrive_folder_url ? `<a class="btn-chip" href="${esc(j.gdrive_folder_url)}" target="_blank">${ICO.ext}<span>Drive</span></a>` : "");
   }
 
   return `
@@ -1176,13 +1178,15 @@ function renderScheduleList() {
     const schedStr = new Date(t.scheduled_at).toLocaleString("vi-VN", {
       hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit",
     });
-    const thumbAction = thumb ? `onclick="openSheet('${esc(thumb)}')"` : "";
+    const partZeroIdx = Math.max(0, Number(t.part_index || 1) - 1);
+    const thumbAction = `onclick="openVideoModal('${esc(t.job_id)}', ${partZeroIdx})"`;
 
     return `
     <div class="list-row">
       <div class="list-row-main">
-        <div class="sched-thumb" ${thumbAction} title="Xem ảnh thumbnail">
+        <div class="sched-thumb" ${thumbAction} title="Bấm xem video">
           ${thumb ? `<img src="${esc(thumb)}" alt="" />` : esc((t.job_title || "H")[0].toUpperCase())}
+          <span class="sched-thumb-play">${ICO.play}</span>
           <span class="sched-thumb-badge">P${t.part_index}/${t.total_parts}${durStr ? ` · ${durStr}` : ""}</span>
         </div>
         <div style="min-width:0;flex:1;">
@@ -1201,6 +1205,8 @@ function renderScheduleList() {
         </div>
       </div>
       <div class="row-actions">
+        <button type="button" class="btn-chip" onclick="openVideoModal('${esc(t.job_id)}', ${partZeroIdx})">${ICO.play}<span>Xem</span></button>
+        ${t.video_url ? `<a class="btn-chip" href="${esc(t.video_url)}" download="${esc((t.job_title || "video").replace(/[^a-zA-Z0-9_-]+/g, "_"))}_P${t.part_index}.mp4">${ICO.download}<span>Tải</span></a>` : ""}
         ${t.gdrive_web_link ? `<a class="btn-chip" href="${esc(t.gdrive_web_link)}" target="_blank">${ICO.ext}<span>Drive</span></a>` : ""}
         ${t.remote_url ? `<a class="btn-chip" href="${esc(t.remote_url)}" target="_blank">${ICO.ext}<span>Đã đăng</span></a>` : ""}
         ${t.status !== "PUBLISHED" ? `<button type="button" class="btn-chip primary" onclick="publishNow('${t.id}', this)">${ICO.send}<span>Đăng ngay</span></button>` : ""}
@@ -1863,6 +1869,73 @@ async function quickToggleCloudAuto(el) {
 function openSheet(url) {
   document.getElementById("sheet-img").src = url;
   openModal("sheet-modal");
+}
+
+function openVideoModal(jobId, partIdx = 0) {
+  const job = state.jobs.find(j => j.id === jobId);
+  if (!job) return toast("Không tìm thấy video này.");
+  const parts = job.parts || [];
+  const safeIdx = Math.max(0, Math.min(parts.length - 1, Number(partIdx || 0)));
+  const part = parts[safeIdx] || parts[0];
+  const posterUrl = (job.image_urls && job.image_urls[0]) || job.qa_sheet_url || "";
+
+  document.getElementById("vm-title").textContent = job.title || "Video";
+  document.getElementById("vm-meta").textContent = [
+    parts.length ? `P${part?.part_index || 1}/${parts.length}` : "",
+    part?.duration ? `${Math.round(Number(part.duration))}s` : (job.total_duration ? `${job.total_duration}s` : ""),
+    job.winner ? `Thắng: ${job.winner}` : "",
+    job.qa_score != null ? `QA ${job.qa_score}/100` : "",
+  ].filter(Boolean).join(" · ");
+
+  const stage = document.getElementById("vm-stage");
+  if (part && part.video_url) {
+    stage.innerHTML = `<video id="vm-video" controls playsinline webkit-playsinline autoplay preload="metadata" ${posterUrl ? `poster="${esc(posterUrl)}"` : ""} src="${esc(part.video_url)}"></video>`;
+  } else if (part && part.drive_embed_url) {
+    stage.innerHTML = `<iframe src="${esc(part.drive_embed_url)}" allow="autoplay" allowfullscreen></iframe>`;
+  } else {
+    const fbBg = posterUrl
+      ? `style="background-image:linear-gradient(rgba(8,8,12,.72),rgba(8,8,12,.88)),url('${esc(posterUrl)}');background-size:cover;background-position:center;"`
+      : "";
+    stage.innerHTML = `
+      <div class="video-fallback" ${fbBg}>
+        <div style="font-size:14px;font-weight:700;">Bản preview cũ không còn trên server</div>
+        <div style="font-size:12px;color:#d4d4d8;">Video này được render trước khi bật lưu vĩnh viễn PostgreSQL.</div>
+        ${part?.gdrive_web_link ? `<a class="btn btn-primary btn-sm" href="${esc(part.gdrive_web_link)}" target="_blank">${ICO.ext}<span>Mở Google Drive</span></a>` : ""}
+        ${job.qa_sheet_url ? `<button type="button" class="btn btn-sm" onclick="closeVideoModal(); openSheet('${esc(job.qa_sheet_url)}')">Xem Frame QA</button>` : ""}
+        <button type="button" class="btn btn-primary btn-sm" onclick="closeVideoModal(); requeueJob('${esc(job.id)}', this)">${ICO.requeue}<span>Render lại vào hàng chờ</span></button>
+      </div>`;
+  }
+
+  const partsWrap = document.getElementById("vm-parts");
+  if (parts.length > 1) {
+    partsWrap.style.display = "flex";
+    partsWrap.innerHTML = parts.map((p, i) => `
+      <button type="button" class="part-btn ${i === safeIdx ? "active" : ""}" onclick="openVideoModal('${esc(job.id)}', ${i})">
+        P${p.part_index}/${p.total_parts} · ${Math.round(Number(p.duration || 0))}s
+      </button>
+    `).join("");
+  } else {
+    partsWrap.style.display = "none";
+    partsWrap.innerHTML = "";
+  }
+
+  const acts = document.getElementById("vm-actions");
+  const dlName = `${(job.title || "husveo").replace(/[^a-zA-Z0-9_-]+/g, "_")}_P${part?.part_index || 1}.mp4`;
+  acts.innerHTML = [
+    part?.video_url ? `<a class="btn btn-primary btn-sm" href="${esc(part.video_url)}" download="${esc(dlName)}">${ICO.download}<span>Tải video (.mp4)</span></a>` : "",
+    part?.gdrive_web_link ? `<a class="btn btn-sm" href="${esc(part.gdrive_web_link)}" target="_blank">${ICO.ext}<span>Mở Drive</span></a>` : (job.gdrive_folder_url ? `<a class="btn btn-sm" href="${esc(job.gdrive_folder_url)}" target="_blank">${ICO.ext}<span>Thư mục Drive</span></a>` : ""),
+    job.qa_sheet_url ? `<button type="button" class="btn btn-sm" onclick="closeVideoModal(); openSheet('${esc(job.qa_sheet_url)}')">Frame QA</button>` : "",
+  ].filter(Boolean).join("");
+
+  openModal("video-modal");
+}
+
+function closeVideoModal() {
+  const v = document.getElementById("vm-video");
+  if (v) { try { v.pause(); v.src = ""; } catch {} }
+  const st = document.getElementById("vm-stage");
+  if (st) st.innerHTML = "";
+  closeModal("video-modal");
 }
 
 async function publishNow(taskId, btnEl) {

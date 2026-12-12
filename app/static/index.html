@@ -867,6 +867,22 @@
     </div>
   </div>
 
+  <!-- MODAL: VIDEO PLAYER LIGHTBOX (FOR APPROVED / SCHEDULED / QUEUE VIDEOS) -->
+  <div id="video-modal" class="modal-bg" onclick="if(event.target===this) closeVideoModal()">
+    <div class="modal video-modal">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;">
+        <div style="min-width:0;">
+          <h3 id="vm-title" style="margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Xem video</h3>
+          <div id="vm-meta" class="muted-sm mono" style="margin-top:2px;"></div>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="closeVideoModal()">Đóng</button>
+      </div>
+      <div id="vm-stage" class="video-modal-stage"></div>
+      <div id="vm-parts" class="part-bar" style="margin-top:10px;"></div>
+      <div id="vm-actions" style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:12px;"></div>
+    </div>
+  </div>
+
   <!-- MODAL: QA SHEET LIGHTBOX -->
   <div id="sheet-modal" class="modal-bg" onclick="if(event.target===this) closeModal('sheet-modal')">
     <div class="modal wide">
