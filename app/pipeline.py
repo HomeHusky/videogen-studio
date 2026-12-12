@@ -211,7 +211,7 @@ def run_batch_async(batch_id: str, agent_id: str = "any") -> dict[str, Any]:
     code_jobs = []
     for j in target_jobs:
         src = db.get_video_source(j.get("source_provider") or "")
-        if src and src.get("kind") in ("muse_api", "custom_webhook"):
+        if src and src.get("kind") in ("veo_api", "muse_api", "kling_api", "custom_webhook"):
             external_api_jobs.append(j)
         else:
             code_jobs.append(j)
@@ -306,7 +306,7 @@ def run_job_async(job_id: str, note: str | None = None, agent_id: str = "any") -
     job = db.get_job(job_id)
     if job:
         src = db.get_video_source(job.get("source_provider") or "")
-        if src and src.get("kind") in ("muse_api", "custom_webhook"):
+        if src and src.get("kind") in ("veo_api", "muse_api", "kling_api", "custom_webhook"):
             _executor.submit(process_external_api_source_job, job_id)
             return {"ok": True, "mode": "external_api"}
 
@@ -519,7 +519,7 @@ def process_external_api_source_job(job_id: str) -> None:
     if not job:
         return
     src = db.get_video_source(job.get("source_provider") or "")
-    if not src or src.get("kind") not in ("muse_api", "custom_webhook"):
+    if not src or src.get("kind") not in ("veo_api", "muse_api", "kling_api", "custom_webhook"):
         return
     raw_dest = RAW_IMPORTS_DIR / "_external" / f"{job_id}_raw.mp4"
     db.update_job(job_id, status="RENDERING", error_message=None)

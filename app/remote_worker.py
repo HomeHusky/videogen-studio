@@ -12,7 +12,9 @@ import httpx
 from dotenv import load_dotenv
 
 from app.config import BASE_DIR, DATA_DIR
+from app.integrations.video_sources import fetch_video_from_external_source
 from app.video_sdk.harness import run_simulation_harness
+from app.video_sdk.video_post import process_raw_video_dropin
 from app.video_sdk.web_harness import run_web_simulation_harness
 
 load_dotenv(BASE_DIR / ".env")
@@ -81,6 +83,8 @@ def cmd_pull(args: argparse.Namespace) -> None:
                 "title": j["title"],
                 "brief": j["brief"],
                 "max_part_sec": j["max_part_sec"],
+                "source_provider": j.get("source_provider", "src_antigravity"),
+                "source_config": j.get("source_config"),
                 "status": j["status"],
                 "attempt": j.get("attempt", 0),
                 "user_note": j.get("user_note"),
@@ -251,6 +255,97 @@ def cmd_render(args: argparse.Namespace) -> None:
     print(json.dumps(out, indent=2, ensure_ascii=False))
 
 
+def cmd_render_external(args: argparse.Namespace) -> None:
+    """
+    Render a claimed job via an external video generation API (Google Veo 3, Muse AI,
+    Kling, Runway, or Custom Webhook) OR process an already-downloaded raw `.mp4`,
+    then run the unified 9:16 normalization, auto-split, EN Bio CTA, Winner card,
+    and QA contact sheet pipeline so `push` works identically to Code 3D renders.
+    """
+    work_dir = REMOTE_WORK_DIR / args.job_id
+    meta_path = work_dir / "job_meta.json"
+    if not meta_path.exists():
+        raise SystemExit(f"Missing {meta_path}. Run `claim` or `pull` first.")
+    meta = json.loads(meta_path.read_text(encoding="utf-8-sig"))
+    settings = meta.get("settings") or {}
+    img_paths = [p for p in (meta.get("image_paths") or []) if Path(p).exists()]
+
+    raw_mp4 = Path(args.raw_mp4) if getattr(args, "raw_mp4", None) else (work_dir / "external_raw.mp4")
+    src_cfg = dict(meta.get("source_config") or {})
+    provider_kind = (
+        getattr(args, "provider", None)
+        or src_cfg.get("kind")
+        or os.getenv("RENDER_BACKEND")
+        or "veo_api"
+    ).strip().lower()
+    if provider_kind in ("veo", "veo3", "veo_api"):
+        provider_kind = "veo_api"
+    elif provider_kind in ("muse", "muse_ai", "muse_api"):
+        provider_kind = "muse_api"
+    elif provider_kind in ("kling", "kling_api"):
+        provider_kind = "kling_api"
+    elif provider_kind in ("webhook", "external_api", "custom_webhook"):
+        provider_kind = "custom_webhook"
+
+    src_cfg["kind"] = provider_kind
+    if getattr(args, "endpoint_url", None):
+        src_cfg["endpoint_url"] = args.endpoint_url
+    if getattr(args, "model", None):
+        src_cfg["model_name"] = args.model
+    if not src_cfg.get("name"):
+        src_cfg["name"] = provider_kind
+
+    prompt_en = (getattr(args, "prompt", None) or "").strip()
+    if not prompt_en and getattr(args, "prompt_file", None):
+        prompt_en = Path(args.prompt_file).read_text(encoding="utf-8").strip()
+    if not prompt_en:
+        prompt_en = (
+            f"Vertical 9:16 high-craft cinematic game video: {meta.get('title', 'Game Arena')}. "
+            f"Concept: {meta.get('brief', '')}. English-only HUD, crisp lighting, decisive winner ending."
+        )
+
+    if not getattr(args, "raw_mp4", None):
+        fetch_video_from_external_source(
+            source=src_cfg,
+            title=str(meta.get("title") or args.job_id),
+            prompt_en=prompt_en,
+            image_paths=img_paths,
+            output_mp4=raw_mp4,
+            log_cb=lambda m: print(m, file=sys.stderr),
+        )
+    elif not raw_mp4.exists():
+        raise SystemExit(f"Missing raw_mp4 at {raw_mp4}")
+
+    winner_name = (getattr(args, "winner", None) or "").strip() or None
+    res = process_raw_video_dropin(
+        raw_video_path=raw_mp4,
+        output_dir=work_dir,
+        max_part_sec=int(meta.get("max_part_sec", 45)),
+        winner_name=winner_name,
+        width=1080,
+        height=1920,
+        fps=int(args.fps or 30),
+        cta_pool=settings.get("cta_pool"),
+        log_cb=lambda m: print(m, file=sys.stderr),
+    )
+    if not res.ok or not res.parts:
+        print(json.dumps({"ok": False, "error": res.error}, indent=2, ensure_ascii=False))
+        sys.exit(1)
+
+    out = {
+        "ok": True,
+        "engine": f"external:{provider_kind}",
+        "job_id": args.job_id,
+        "winner": res.winner,
+        "seed": res.seed,
+        "total_duration": res.total_duration,
+        "qa_sheet_path": res.qa_sheet_path,
+        "parts": res.parts,
+    }
+    (work_dir / "render_result.json").write_text(json.dumps(out, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(json.dumps(out, indent=2, ensure_ascii=False))
+
+
 def _make_mobile_preview(src_mp4: Path, out_mp4: Path) -> Path:
     """Transcode a crisp 540x960 faststart mobile preview (~1MB) for instant first-party HTML5 playback."""
     cmd = [
@@ -270,14 +365,19 @@ def _make_mobile_preview(src_mp4: Path, out_mp4: Path) -> Path:
 
 def cmd_cloud_check(args: argparse.Namespace) -> None:
     """
-    One-shot Cloud Automation check: registers/heartbeats this Cloud account on Web App
-    and claims 1 pending cloud_dispatch trigger if present.
+    One-shot Cloud Automation check: registers/heartbeats this scheduled Cloud Engine
+    (Antigravity / Codex / Claude Code / Custom Cron) on Web App and claims 1 pending trigger.
     """
     base_url = _get_base_url(args.url)
     with _build_client(base_url, args.token, args.username, args.password) as client:
         r = client.post(
             "/api/worker/cloud-dispatch/claim",
-            json={"worker_id": args.worker_id, "name": getattr(args, "name", None) or args.worker_id},
+            json={
+                "worker_id": args.worker_id,
+                "name": getattr(args, "name", None) or args.worker_id,
+                "provider": getattr(args, "provider", None) or os.getenv("WORKER_PROVIDER", "antigravity_cloud"),
+                "render_backend": getattr(args, "render_backend", None) or os.getenv("RENDER_BACKEND", "auto"),
+            },
         )
         r.raise_for_status()
         print(json.dumps(r.json(), indent=2, ensure_ascii=False))
@@ -575,6 +675,8 @@ def main() -> None:
     p_cc = sub.add_parser("cloud-check", help="Register Cloud agent & claim one-shot Cloud Dispatch trigger")
     p_cc.add_argument("--worker-id", default=os.getenv("WORKER_ID", "cloud-agy-1"))
     p_cc.add_argument("--name", default=os.getenv("WORKER_NAME", ""))
+    p_cc.add_argument("--provider", default=os.getenv("WORKER_PROVIDER", "antigravity_cloud"))
+    p_cc.add_argument("--render-backend", default=os.getenv("RENDER_BACKEND", "auto"))
     p_cc.set_defaults(func=cmd_cloud_check)
 
     p_cd = sub.add_parser("cloud-done", help="Mark one-shot Cloud Dispatch trigger DONE (auto-clear)")
@@ -615,6 +717,18 @@ def main() -> None:
     p_ren.add_argument("--scene-html", default=None)
     p_ren.add_argument("--fps", type=int, default=30)
     p_ren.set_defaults(func=cmd_render)
+
+    p_ext = sub.add_parser("render-external", help="Generate video via external API (Veo 3 / Muse AI / Kling / Webhook) and run post-processing harness")
+    p_ext.add_argument("job_id")
+    p_ext.add_argument("--provider", default=None, help="veo_api | muse_api | kling_api | custom_webhook")
+    p_ext.add_argument("--endpoint-url", default=None)
+    p_ext.add_argument("--model", default=None)
+    p_ext.add_argument("--prompt", default=None, help="English prompt for external video generator")
+    p_ext.add_argument("--prompt-file", default=None, help="Path to file containing English prompt")
+    p_ext.add_argument("--winner", default=None, help="Optional winner name for final overlay card")
+    p_ext.add_argument("--raw-mp4", default=None, help="Use an already-downloaded raw MP4 instead of calling API")
+    p_ext.add_argument("--fps", type=int, default=30)
+    p_ext.set_defaults(func=cmd_render_external)
 
     p_push = sub.add_parser("push")
     p_push.add_argument("job_id")

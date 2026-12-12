@@ -42,14 +42,20 @@ Use this skill whenever asked to process queued game video batches in this repos
 4. **Auto-split & EN bio CTA**: Never draw `"Part 2 in bio"` or full-screen `"WINS!"` cards inside `sim.py`/`scene.html` — the harness automatically splits long matches at peak `status.tension` and renders clean cinematic overlays.
 5. **9:16 Safe-Zone (`1080x1920`)**: Keep HUD and core action inside `SAFE_TOP (220)` .. `SAFE_BOTTOM (1560)`, `SAFE_LEFT (60)` .. `SAFE_RIGHT (940)`.
 
-## Remote Render Cloud Procedure (Recommended for Cloud `/automation` & Multi-Account)
+## Remote Render Cloud Procedure (Antigravity Cloud, OpenAI Codex Cloud, Claude Code Cloud & Custom Cron)
 
-### Mode A: Hourly Cloud Automation (`Every hour` on `antigravity.google.com` — handles both manual "Chạy Cloud" clicks AND autonomous hourly queue rendering!)
-When triggered by the hourly Cloud Automation, **ALWAYS run this check FIRST**:
+### Mode A: Scheduled Cloud Automation (`Every hour` / Cron — works identically on Antigravity, Codex, Claude Code & Linux/GitHub Actions!)
+When triggered by a scheduled automation, **ALWAYS run this check FIRST**:
 ```bash
-uv run python -m app.remote_worker cloud-check --worker-id "${WORKER_ID:-cloud-agy}" --name "${WORKER_NAME:-Cloud-Acc-1}"
+uv run python -m app.remote_worker cloud-check \
+  --worker-id "${WORKER_ID:-cloud-agy}" \
+  --name "${WORKER_NAME:-Cloud-Acc-1}" \
+  --provider "${WORKER_PROVIDER:-antigravity_cloud}" \
+  --render-backend "${RENDER_BACKEND:-auto}"
 ```
-- The server automatically enforces atomic locking (`pg_advisory_xact_lock` + `FOR UPDATE SKIP LOCKED`), so if 3 Cloud accounts wake up on the exact same hour for 1 queued video, ONLY 1 gets `should_run: true` and the other 2 get `should_run: false`.
+- Supported `--provider` values: `antigravity_cloud`, `codex_cloud`, `claude_cloud`, `custom_cloud`.
+- Supported `--render-backend` values: `auto` (follow each job's `source_config`), `code_3d` (always write `scene.html`/`sim.py`), `veo_api` (Google Veo 3 via `GEMINI_API_KEY`), `muse_api` (Muse AI / REST Video API via `EXTERNAL_VIDEO_API_URL` + `EXTERNAL_VIDEO_API_KEY`).
+- The server automatically enforces atomic locking (`pg_advisory_xact_lock` + `FOR UPDATE SKIP LOCKED`), so if multiple Cloud agents (e.g. Antigravity + Codex + Claude) wake up at the same time for 1 queued video, ONLY 1 gets `should_run: true` and the rest get `should_run: false`.
 - If `should_run == false`: **STOP IMMEDIATELY** and reply `"Idle — no cloud run requested."` (zero wasted work/quota).
 - If `should_run == true`: note `command_id` (and optional `job_id` or `batch_id`), execute Steps 1–5 below for the target job/batch, and when finished **ALWAYS auto-clear**:
 ```bash
@@ -64,19 +70,37 @@ uv run python -m app.remote_worker claim --worker-id "${WORKER_ID:-cloud-agy}"
 - Loop Steps 1–5 until `claimed == false` so all queued jobs are processed without colliding with other parallel accounts/workers.
 - For a specific job ID requested by the user, use `uv run python -m app.remote_worker pull --job-id <job_id>` instead.
 
-### Step 2: Design & write bespoke `sim.py` / `scene.html`
+### Step 2 & 3: Choose Render Branch (Code 3D/2D vs External Video API like Veo 3 / Muse AI / Kling)
+Check `job_meta.json -> source_config.kind` (and any `--render-backend` requested in your schedule prompt):
+
+#### Branch A — Code Simulation (`code_3d`, default when `source_config.kind == "antigravity_code"`):
 1. Push live status to Render so the user sees progress on their phone:
    ```bash
-   uv run python -m app.remote_worker status <job_id> CODING --stage CODER --msg "Antigravity designing custom game simulation"
+   uv run python -m app.remote_worker status <job_id> CODING --stage CODER --msg "Designing custom 3D simulation"
    ```
-2. Call `read_file` on EVERY downloaded image in `job.image_paths`. Read `job.brief`, `job.max_part_sec`, `job.feedback_history` (ALL cumulative feedbacks from `v1`, `v2`, ... — NEVER regress any prior version fix!), AND EVERY active rule in `memory.rules` (`id`, `topic`, `rule_text` — read each rule verbatim as written by the user).
+2. Inspect EVERY downloaded image in `job.image_paths`. Read `job.brief`, `job.max_part_sec`, `job.feedback_history` (ALL cumulative feedbacks from `v1`, `v2`, ... — NEVER regress any prior version fix!), AND EVERY active rule in `memory.rules` (`id`, `topic`, `rule_text` — read each rule verbatim as written by the user).
 3. Write custom `scene.html` (3D WebGL/Three.js) or `sim.py` (`BaseGameSim` + `gfx3d`) into `<job.work_dir>/` obeying every applicable active Memory rule and every accumulated feedback item, with pentatonic/SFX audio, 2s visual hook, escalating mechanics, and true full-clear winner.
+4. Render via Rule-Enforcement Harness (Self-debug up to 3 tries):
+   ```bash
+   uv run python -m app.remote_worker render <job_id> --fps 30
+   ```
 
-### Step 3: Render via Rule-Enforcement Harness (Self-debug up to 3 tries)
-```bash
-uv run python -m app.remote_worker render <job_id> --fps 30
-```
-If `ok: false`, inspect the error, fix `sim.py`/`scene.html`, and re-run (max 3 tries). If still failing, report `FAILED` via `uv run python -m app.remote_worker status <job_id> FAILED --msg "..."` and continue to the next job.
+#### Branch B — External Video AI Provider (`veo_api` / `muse_api` / `kling_api` / `custom_webhook`):
+Use this branch when `source_config.kind` is one of `veo_api`, `muse_api`, `kling_api`, `custom_webhook` OR when the scheduled run explicitly requests `--render-backend veo_api` / `muse_api`:
+1. Push live status:
+   ```bash
+   uv run python -m app.remote_worker status <job_id> RENDERING --stage SOURCE_API --msg "Generating video via external video provider"
+   ```
+2. Inspect `job.image_paths`, `job.brief`, `job.feedback_history`, and `memory.rules`. Craft a crisp, cinematic **100% English** vertical 9:16 video generation prompt that incorporates the reference visual style, active Memory rules, and decisive winner ending, and write it to `<job.work_dir>/video_prompt.txt`.
+3. Call `render-external` (automatically calls Google Veo 3 / Muse AI / Kling / Custom Webhook using saved `source_config` or env vars `GEMINI_API_KEY` / `EXTERNAL_VIDEO_API_URL` + `EXTERNAL_VIDEO_API_KEY`, downloads raw MP4, normalizes to 9:16 1080×1920, auto-splits parts, adds EN Bio CTA + Winner card, and builds `qa_sheet.jpg`):
+   ```bash
+   uv run python -m app.remote_worker render-external <job_id> \
+     --provider <veo_api|muse_api|kling_api|custom_webhook> \
+     --prompt-file "<job.work_dir>/video_prompt.txt" \
+     --winner "<English Winner Name>"
+   ```
+
+If either branch returns `ok: false`, inspect the error, fix and retry (max 3 tries for Code 3D, 2 tries for External API). If still failing, report `FAILED` via `uv run python -m app.remote_worker status <job_id> FAILED --msg "..."` and continue to the next job.
 
 ### Step 4: Multimodal QA Audit on `qa_sheet.jpg` & Mandatory Active Memory Checklist
 1. Call `read_file` on `qa_sheet_path`.

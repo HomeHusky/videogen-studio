@@ -285,14 +285,17 @@
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <button type="button" class="btn btn-primary btn-sm" onclick="openCloudWizard()">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
-            <span>Thêm tài khoản Google Pro (Cloud)</span>
+            <span>Thêm Cloud Render Engine</span>
+          </button>
+          <button type="button" class="btn btn-sm" onclick="openSourceModal()">
+            <span>+ Nguồn Video API (Veo / Muse)</span>
           </button>
         </div>
 
         <div class="toggle-line" style="margin-top:4px;">
           <div style="min-width:0;">
             <div style="font-weight:600;font-size:13.5px;">Cloud tự render video đang chờ mỗi giờ</div>
-            <div class="muted-sm">Khi rảnh tự dừng ~0 quota; nhiều account tự nhường nhau không render trùng.</div>
+            <div class="muted-sm">Hỗ trợ Antigravity, Codex, Claude Code &amp; Cron · nhiều engine tự nhường nhau không render trùng.</div>
           </div>
           <label class="switch"><input id="set-cloud-auto-pick" type="checkbox" checked onchange="quickToggleCloudAuto(this)" /><span class="slider"></span></label>
         </div>
@@ -309,9 +312,9 @@
           <summary><span>Kết nối thêm máy / Agent mới (0 API key)</span><span class="chev">▾</span></summary>
           <div class="mini-acc-body">
             <div>
-              <label class="field-label">1. Antigravity Cloud Automation (Every hour — dùng nút + Thêm tài khoản Google Pro ở trên)</label>
-              <div class="code-snippet">Run Mode A (One-Shot Cloud Poll) in .agents/skills/run-video-batch/SKILL.md: call `uv run python -m app.remote_worker cloud-check --worker-id cloud-acc-1 --name "Cloud-Acc-1"`, stop immediately if should_run is false, otherwise process queued jobs and call `uv run python -m app.remote_worker cloud-done &lt;command_id&gt; --worker-id cloud-acc-1`</div>
-              <button type="button" class="text-link" onclick="copyText('Run Mode A (One-Shot Cloud Poll) in .agents/skills/run-video-batch/SKILL.md: call `uv run python -m app.remote_worker cloud-check --worker-id cloud-acc-1 --name &quot;Cloud-Acc-1&quot;`, stop immediately if should_run is false, otherwise process queued jobs and call `uv run python -m app.remote_worker cloud-done <command_id> --worker-id cloud-acc-1`')">Copy Prompt Cloud</button>
+              <label class="field-label">1. Cloud Render Engine (Antigravity / Codex / Claude / Cron — dùng nút Thêm Cloud Render Engine ở trên)</label>
+              <div class="code-snippet">Run Mode A (One-Shot Cloud Poll) in .agents/skills/run-video-batch/SKILL.md: call `uv run python -m app.remote_worker cloud-check --worker-id cloud-acc-1 --name "Cloud-Acc-1" --provider antigravity_cloud --render-backend auto`, stop immediately if should_run is false, otherwise process queued jobs and call `uv run python -m app.remote_worker cloud-done &lt;command_id&gt; --worker-id cloud-acc-1`</div>
+              <button type="button" class="text-link" onclick="copyText('Run Mode A (One-Shot Cloud Poll) in .agents/skills/run-video-batch/SKILL.md: call `uv run python -m app.remote_worker cloud-check --worker-id cloud-acc-1 --name &quot;Cloud-Acc-1&quot; --provider antigravity_cloud --render-backend auto`, stop immediately if should_run is false, otherwise process queued jobs and call `uv run python -m app.remote_worker cloud-done <command_id> --worker-id cloud-acc-1`')">Copy Prompt Cloud</button>
             </div>
             <div>
               <label class="field-label">2. Chạy daemon trong Antigravity Desktop (PC chính)</label>
@@ -497,14 +500,14 @@
         <summary>
           <div>
             <div class="acc-title">Nguồn render video <span id="scent-sources" class="acc-scent">2 nguồn</span></div>
-            <div class="acc-sub">Antigravity Code, Muse AI API, Google Flow, Webhook</div>
+            <div class="acc-sub">Code 3D (0 API key), Google Veo 3, Muse AI, Kling, Custom Webhook</div>
           </div>
           <span class="chev">▾</span>
         </summary>
         <div class="acc-body">
           <div id="video-sources-list"></div>
           <div>
-            <button type="button" class="btn btn-sm" onclick="openModal('source-modal')">+ Thêm nguồn render</button>
+            <button type="button" class="btn btn-sm" onclick="openSourceModal()">+ Thêm nguồn render</button>
           </div>
         </div>
       </details>
@@ -847,33 +850,44 @@
   <!-- MODAL: ADD VIDEO SOURCE -->
   <div id="source-modal" class="modal-bg" onclick="if(event.target===this) closeModal('source-modal')">
     <div class="modal">
-      <h3>Thêm nguồn render video</h3>
-      <div style="display:flex;flex-direction:column;gap:10px;margin-top:10px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+        <h3 style="margin:0;">Thêm nguồn render video (API / Webhook)</h3>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="closeModal('source-modal')">Đóng</button>
+      </div>
+      <p class="muted-sm" style="margin:0 0 10px;">Lưu sẵn 1 lần tại đây — khi tạo ý tưởng mới bạn chọn nguồn này, Cloud Agent (Antigravity / Codex / Claude) sẽ tự đọc cấu hình và gọi API tạo video rồi hậu kỳ 9:16 + QA + Drive.</p>
+      <div style="display:flex;flex-direction:column;gap:10px;margin-top:8px;">
         <div>
-          <label class="field-label">Tên nguồn</label>
-          <input id="src-name" type="text" placeholder="VD: Muse AI Studio / Kling Webhook" />
-        </div>
-        <div>
-          <label class="field-label">Loại kết nối</label>
-          <select id="src-kind">
+          <label class="field-label" for="src-kind">Nhà cung cấp video</label>
+          <select id="src-kind" onchange="onSourceKindChange()">
+            <option value="veo_api">Google Veo 3 (Gemini Video API)</option>
             <option value="muse_api">Muse AI / REST Video API</option>
-            <option value="flow_dropin">Web Drop-in (Google Flow / Muse Web)</option>
+            <option value="kling_api">Kling / Runway / Luma REST API</option>
             <option value="custom_webhook">Custom Webhook (n8n / GPU Server)</option>
-            <option value="antigravity_code">Antigravity Code Worker</option>
+            <option value="flow_dropin">Web Drop-in (tải .mp4 thủ công từ Flow / Muse)</option>
+            <option value="antigravity_code">Code Agent 3D/2D (0 API key)</option>
           </select>
         </div>
         <div>
-          <label class="field-label">Endpoint URL (nếu gọi API/Webhook)</label>
-          <input id="src-url" type="text" placeholder="https://api.muse.ai/..." />
+          <label class="field-label" for="src-name">Tên hiển thị</label>
+          <input id="src-name" type="text" placeholder="VD: Google Veo 3 Studio" />
         </div>
-        <div>
-          <label class="field-label">Bearer Token / Key (tùy chọn)</label>
-          <input id="src-token" type="password" placeholder="Tùy chọn" />
+        <div id="src-model-wrap">
+          <label class="field-label" for="src-model">Model (tùy chọn)</label>
+          <input id="src-model" type="text" placeholder="VD: veo-3.0-generate-preview" />
         </div>
+        <div id="src-url-wrap">
+          <label class="field-label" for="src-url" id="src-url-label">Endpoint URL</label>
+          <input id="src-url" type="text" placeholder="https://generativelanguage.googleapis.com/v1beta" />
+        </div>
+        <div id="src-token-wrap">
+          <label class="field-label" for="src-token" id="src-token-label">API Key / Bearer Token</label>
+          <input id="src-token" type="password" placeholder="AIza... hoặc để trống nếu đặt sẵn trong Env của Cloud Agent" />
+        </div>
+        <div id="src-kind-hint" class="muted-sm" style="background:var(--bg-band);border:1px solid var(--line);border-radius:9px;padding:8px 10px;line-height:1.45;"></div>
       </div>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">
-        <button class="btn btn-ghost" onclick="closeModal('source-modal')">Hủy</button>
-        <button class="btn btn-primary" onclick="confirmAddSource()">Lưu nguồn</button>
+        <button type="button" class="btn btn-ghost" onclick="closeModal('source-modal')">Hủy</button>
+        <button type="button" class="btn btn-primary" onclick="confirmAddSource(this)">Lưu nguồn</button>
       </div>
     </div>
   </div>
@@ -918,60 +932,83 @@
     </div>
   </div>
 
-  <!-- MODAL: ADD GOOGLE PRO CLOUD ENGINE WIZARD -->
+  <!-- MODAL: ADD CLOUD RENDER ENGINE WIZARD (MULTI-PROVIDER: ANTIGRAVITY, CODEX, CLAUDE CODE, CRON + CODE3D/VEO/MUSE) -->
   <div id="cloud-wizard-modal" class="modal-bg" onclick="if(event.target===this) closeModal('cloud-wizard-modal')">
-    <div class="modal">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-        <h3 style="margin:0;">Thêm tài khoản Google Pro (Cloud)</h3>
+    <div class="modal wide" style="max-width:560px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+        <h3 style="margin:0;">Thêm Cloud Render Engine</h3>
         <button type="button" class="btn btn-ghost btn-sm" onclick="closeModal('cloud-wizard-modal')">Đóng</button>
       </div>
-      <p class="muted-sm" style="margin-bottom:12px;">Làm 4 bước trong ~2 phút. Sau khi bật, tài khoản Cloud sẽ <strong>tự hiện ☁ Online</strong> ngay trên Web App và chạy ngay cả khi tắt PC.</p>
+      <p class="muted-sm" style="margin-bottom:12px;">Chọn <strong>Cloud Agent chạy lịch</strong> (Antigravity, Codex, Claude Code, GitHub Actions) và <strong>Bộ máy tạo video</strong> (tự code 3D hoặc gọi API Veo 3 / Muse AI / Kling). Nhiều Engine cùng chạy sẽ tự nhường nhau không render trùng.</p>
+
+      <div class="field-row-2" style="margin-bottom:12px;">
+        <div>
+          <label class="field-label" for="cw-provider">1. Cloud Agent chạy lịch</label>
+          <select id="cw-provider" onchange="refreshCloudWizardPrompt()">
+            <option value="antigravity_cloud">Antigravity Cloud (Google AI Pro / Ultra)</option>
+            <option value="codex_cloud">OpenAI Codex Cloud (ChatGPT Plus / Pro)</option>
+            <option value="claude_cloud">Claude Code Cloud (Claude Pro / Max)</option>
+            <option value="custom_cloud">GitHub Actions / Cron Linux (CLI)</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="cw-backend">2. Nguồn render video</label>
+          <select id="cw-backend" onchange="refreshCloudWizardPrompt()">
+            <option value="auto">Tự động theo từng ý tưởng (Khuyên dùng)</option>
+            <option value="code_3d">Tự code 3D WebGL / Python (0 phí API)</option>
+            <option value="veo_api">Google Veo 3 (Gemini Video API)</option>
+            <option value="muse_api">Muse AI / Kling / REST Video API</option>
+          </select>
+        </div>
+      </div>
 
       <div class="wizard-steps">
         <div class="w-step">
           <div class="w-num">1</div>
           <div class="w-body">
-            <div class="w-title">Nhập Email tài khoản Google (tên Engine) &amp; mở Antigravity</div>
+            <div class="w-title" id="cw-step1-title">Đặt tên Engine &amp; mở nền tảng</div>
             <div style="display:flex;gap:8px;align-items:center;margin-top:6px;">
               <input id="cw-name" type="text" value="" oninput="refreshCloudWizardPrompt()" placeholder="VD: myaccount@gmail.com" />
-              <a class="btn btn-sm" href="https://antigravity.google.com" target="_blank">Mở Web ↗</a>
+              <a id="cw-open-link" class="btn btn-sm" href="https://antigravity.google.com" target="_blank">Mở Web ↗</a>
             </div>
-            <div class="muted-sm">Đặt đúng theo email để dễ theo dõi quota từng tài khoản. Mở trên Profile Chrome khác / ẩn danh rồi đăng nhập Google Pro mới.</div>
+            <div id="cw-step1-note" class="muted-sm" style="margin-top:4px;"></div>
           </div>
         </div>
 
         <div class="w-step">
           <div class="w-num">2</div>
           <div class="w-body">
-            <div class="w-title">Bấm New Project → gắn GitHub repo này</div>
+            <div class="w-title" id="cw-step2-title">Gắn GitHub repository</div>
             <div style="display:flex;gap:8px;align-items:center;margin-top:6px;">
               <div id="cw-repo" class="code-snippet" style="flex:1;padding:7px 9px;">https://github.com/HomeHusky/videogen-studio</div>
               <button type="button" class="btn btn-sm" onclick="copyText(document.getElementById('cw-repo').textContent)">Copy</button>
             </div>
-            <div class="muted-sm">Repo đã gắn sẵn toàn bộ Skills 3D, WebGL &amp; luật video.</div>
+            <div id="cw-step2-note" class="muted-sm" style="margin-top:4px;"></div>
           </div>
         </div>
 
         <div class="w-step">
           <div class="w-num">3</div>
           <div class="w-body">
-            <div class="w-title">Project Settings → Environment → dán 2 biến Env</div>
+            <div class="w-title" id="cw-step3-title">Cấu hình biến môi trường (Environment / Secrets)</div>
+            <div id="cw-env-preview" class="code-snippet" style="margin-top:6px;max-height:92px;overflow:auto;"></div>
             <div style="display:flex;gap:8px;align-items:center;margin-top:6px;flex-wrap:wrap;">
-              <button type="button" class="btn btn-primary btn-sm" onclick="copyCloudEnv()">Copy 2 biến Env (.env)</button>
-              <span class="muted-sm">Dán 1 phát là tự tách đủ 2 biến; nhớ bật thêm plugin <strong>gdrive</strong>.</span>
+              <button type="button" class="btn btn-primary btn-sm" onclick="copyCloudEnv()">Copy khối Env (.env)</button>
+              <button type="button" id="cw-btn-add-source" class="btn btn-sm" style="display:none;" onclick="openSourceFromWizard()">Lưu sẵn API Key trong App</button>
             </div>
+            <div id="cw-step3-note" class="muted-sm" style="margin-top:4px;"></div>
           </div>
         </div>
 
         <div class="w-step">
           <div class="w-num">4</div>
           <div class="w-body">
-            <div class="w-title">Menu trái → <strong>Automations</strong> → bấm <strong>+ New</strong> (KHÔNG gõ vào khung chat)</div>
-            <div class="muted-sm" style="margin-top:4px;">Tên: đặt trùng email (VD: <code>VideoGen - myaccount@gmail.com</code>) · Repo: <code>HomeHusky/videogen-studio</code> · Trigger: <strong>Every hour</strong> · Dán Prompt bên dưới rồi bấm <strong>Create</strong>:</div>
-            <div id="cw-cmd" class="code-snippet" style="margin-top:6px;max-height:84px;overflow:auto;"></div>
+            <div class="w-title" id="cw-step4-title">Tạo lịch tự chạy (Scheduled Automation)</div>
+            <div id="cw-step4-note" class="muted-sm" style="margin-top:4px;"></div>
+            <div id="cw-cmd" class="code-snippet" style="margin-top:6px;max-height:112px;overflow:auto;"></div>
             <div style="display:flex;gap:8px;align-items:center;margin-top:6px;flex-wrap:wrap;">
-              <button type="button" class="btn btn-ink btn-sm" onclick="copyText(document.getElementById('cw-cmd').textContent)">Copy Prompt cho Automations</button>
-              <span class="muted-sm">Lượt quét đầu xong sẽ tự hiện <strong>☁ Online</strong> trong Agents.</span>
+              <button type="button" id="cw-copy-btn" class="btn btn-ink btn-sm" onclick="copyText(document.getElementById('cw-cmd').textContent)">Copy Prompt cho lịch chạy</button>
+              <span class="muted-sm">Lượt quét đầu xong sẽ tự hiện <strong>Online</strong> trong Agents.</span>
             </div>
           </div>
         </div>

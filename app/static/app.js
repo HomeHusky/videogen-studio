@@ -471,6 +471,16 @@ function getAgentQuotaSummary(a) {
   };
 }
 
+const CLOUD_PROVIDER_BADGES = {
+  antigravity_cloud: { icon: "☁", label: "Antigravity" },
+  codex_cloud: { icon: "⚡", label: "Codex" },
+  claude_cloud: { icon: "✦", label: "Claude" },
+  custom_cloud: { icon: "⚙", label: "Cron" },
+};
+function isCloudAgent(a) {
+  return String(a?.kind || "").endsWith("_cloud");
+}
+
 function renderCounts() {
   const pending = state.jobs.filter(j => j.status === "PENDING_APPROVAL").length;
   const shownJobs = state.selectedBatchId === "__ALL__"
@@ -504,8 +514,8 @@ function renderCounts() {
   const ep = document.getElementById("engine-pill");
   const ept = document.getElementById("engine-pill-txt");
   const sAgy = document.getElementById("set-agy-status");
-  const localOnline = state.agents.filter(a => a.live_status !== "OFFLINE" && a.kind !== "antigravity_cloud");
-  const cloudOnline = state.agents.filter(a => a.live_status !== "OFFLINE" && a.kind === "antigravity_cloud");
+  const localOnline = state.agents.filter(a => a.live_status !== "OFFLINE" && !isCloudAgent(a));
+  const cloudOnline = state.agents.filter(a => a.live_status !== "OFFLINE" && isCloudAgent(a));
   const onlineAgents = state.agents.filter(a => a.live_status !== "OFFLINE");
   const availAgents = onlineAgents.filter(a => a.live_status === "AVAILABLE").length;
   const busyAgents = onlineAgents.filter(a => a.live_status === "BUSY").length;
@@ -598,9 +608,9 @@ function isLocalAgentAvailable(selectedAgentId) {
   if (bridge.connected && (!selectedAgentId || selectedAgentId === "any")) return true;
   if (selectedAgentId && selectedAgentId !== "any") {
     const ag = state.agents.find(a => a.id === selectedAgentId);
-    return !!(ag && ag.live_status !== "OFFLINE" && ag.kind !== "antigravity_cloud");
+    return !!(ag && ag.live_status !== "OFFLINE" && !isCloudAgent(ag));
   }
-  return state.agents.some(a => a.live_status !== "OFFLINE" && a.kind !== "antigravity_cloud");
+  return state.agents.some(a => a.live_status !== "OFFLINE" && !isCloudAgent(a));
 }
 
 function updateHourlyCountdown() {
@@ -609,7 +619,7 @@ function updateHourlyCountdown() {
   const pill = document.getElementById("hourly-countdown-pill");
   if (!bar || !txt || !pill) return;
 
-  // Next exact top-of-the-hour (:00) in Vietnam UTC+7 (matches Antigravity Cloud Every hour cadence)
+  // Next exact top-of-the-hour (:00) in Vietnam UTC+7 (matches scheduled Cloud cadence)
   const now = new Date();
   const vnMs = now.getTime() + (now.getTimezoneOffset() + 420) * 60000;
   const vnNow = new Date(vnMs);
@@ -623,7 +633,7 @@ function updateHourlyCountdown() {
   ).length;
   const cloudAuto = state.settings.cloud_auto_pick_queued !== false;
   const cloudRunning = (state.cloudRunning || []).length > 0;
-  const cloudOnline = state.agents.filter(a => a.kind === "antigravity_cloud" && a.live_status !== "OFFLINE").length;
+  const cloudOnline = state.agents.filter(a => isCloudAgent(a) && a.live_status !== "OFFLINE").length;
 
   if (cloudRunning) {
     bar.classList.add("is-active");
@@ -683,7 +693,7 @@ function renderAgents() {
   const sel = document.getElementById("run-agent-select");
   if (sel) {
     const prev = sel.value || "";
-    const pcAgents = state.agents.filter(a => a.kind !== "antigravity_cloud");
+    const pcAgents = state.agents.filter(a => !isCloudAgent(a));
     const onlineCnt = pcAgents.filter(a => a.live_status !== "OFFLINE").length;
     const defaultVal = prev && prev !== "cloud" ? prev : "any";
     const bridgeOk = !!state.settings.antigravity_bridge?.connected;
@@ -707,19 +717,20 @@ function renderAgents() {
     setHtmlIfChanged(
       listEl,
       "__EMPTY__",
-      `<div style="font-size:13px;color:var(--quiet);padding:8px 0;">Chưa có Agent nào kết nối. Chạy lệnh bên dưới trên PC có Antigravity để kết nối ngay.</div>`
+      `<div style="font-size:13px;color:var(--quiet);padding:8px 0;">Chưa có Engine nào kết nối. Bấm <strong>Thêm Cloud Render Engine</strong> để gắn Antigravity, Codex, Claude Code hoặc Cron.</div>`
     );
     return;
   }
 
-  const sig = state.agents.map(a => `${a.id}:${a.name}:${a.live_status}:${a.schedule_enabled}:${a.schedule_time}:${a.quota?.gemini_5h ?? ""}:${a.quota?.gemini_weekly ?? ""}`).join("|");
+  const sig = state.agents.map(a => `${a.id}:${a.name}:${a.kind}:${a.hostname || ""}:${a.live_status}:${a.schedule_enabled}:${a.schedule_time}:${a.quota?.gemini_5h ?? ""}:${a.quota?.gemini_weekly ?? ""}`).join("|");
   if (listEl.dataset.sig === sig) return;
   listEl.dataset.sig = sig;
 
   listEl.innerHTML = state.agents.map(a => {
-    const isCloud = a.kind === "antigravity_cloud";
+    const isCloud = isCloudAgent(a);
+    const pBadge = CLOUD_PROVIDER_BADGES[a.kind] || { icon: "☁", label: "Cloud" };
     const cls = a.live_status === "AVAILABLE" ? "ok" : (a.live_status === "BUSY" ? "brand" : "");
-    const label = a.live_status === "AVAILABLE" ? (isCloud ? "☁ Cloud Online" : "Sẵn sàng") : (a.live_status === "BUSY" ? "Đang chạy" : "Offline");
+    const label = a.live_status === "AVAILABLE" ? (isCloud ? `${pBadge.icon} ${pBadge.label} Online` : "Sẵn sàng") : (a.live_status === "BUSY" ? "Đang chạy" : "Offline");
     const seen = a.seconds_since_seen < 60 ? `${a.seconds_since_seen}s` : `${Math.round(a.seconds_since_seen / 60)}p`;
     const qs = !isCloud ? getAgentQuotaSummary(a) : null;
     const quotaHtml = qs ? `
@@ -737,7 +748,7 @@ function renderAgents() {
         <div class="agent-top">
           <div style="min-width:0;">
             <div style="font-weight:700;font-size:14px;display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
-              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${isCloud ? "☁ " : ""}${esc(a.name)}</span>
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${isCloud ? `${pBadge.icon} ` : ""}${esc(a.name)}</span>
               <span class="pill ${cls}"><span class="dot"></span>${label}</span>
             </div>
             <div class="mono" style="font-size:11px;color:var(--quiet);margin-top:2px;">
@@ -745,9 +756,9 @@ function renderAgents() {
             </div>
           </div>
           <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;flex-wrap:wrap;">
-            <button type="button" class="btn-chip" onclick="openAgentEditModal('${esc(a.id)}')" title="Đổi tên theo email">${ICO.edit}<span>Đổi tên</span></button>
+            <button type="button" class="btn-chip" onclick="openAgentEditModal('${esc(a.id)}')" title="Đổi tên hiển thị">${ICO.edit}<span>Đổi tên</span></button>
             ${isCloud
-              ? `<span class="pill mono">Giờ chẵn</span>`
+              ? `<span class="pill mono">Lịch tự chạy</span>`
               : `<button type="button" class="btn btn-primary btn-sm" ${a.live_status === "OFFLINE" ? 'disabled title="Agent đang offline"' : ""} onclick="triggerAgentNow('${esc(a.id)}', this)">${a.live_status === "OFFLINE" ? "Offline" : "Chạy PC"}</button>`}
             ${a.live_status === "OFFLINE" ? `<button type="button" class="btn btn-danger-ghost btn-sm" onclick="deleteAgent('${esc(a.id)}')">Xóa</button>` : ""}
           </div>
@@ -834,6 +845,10 @@ async function deleteAgent(agentId) {
 }
 
 function renderSourcesAndChannels() {
+  const srcWrap = document.getElementById("composer-source-wrap");
+  if (srcWrap) {
+    srcWrap.style.display = state.videoSources.length > 2 ? "block" : "none";
+  }
   const sel = document.getElementById("job-source-provider");
   if (sel) {
     const cur = sel.value || "src_antigravity";
@@ -862,12 +877,16 @@ function renderSourcesAndChannels() {
 
   const vsList = document.getElementById("video-sources-list");
   if (vsList) {
-    const vsSig = state.videoSources.map(s => `${s.id}:${s.name}:${s.kind}:${s.endpoint_url || ""}`).join("|");
+    const vsSig = state.videoSources.map(s => `${s.id}:${s.name}:${s.kind}:${s.model_name || ""}:${s.endpoint_url || ""}`).join("|");
     setHtmlIfChanged(vsList, vsSig, state.videoSources.map(s => `
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line);">
-        <div>
-          <div style="font-weight:600;font-size:13.5px;">${esc(s.name)} <span class="pill">${esc(s.kind)}</span></div>
-          ${s.endpoint_url ? `<div class="mono" style="font-size:11.5px;color:var(--quiet);">${esc(s.endpoint_url)}</div>` : ""}
+        <div style="min-width:0;">
+          <div style="font-weight:600;font-size:13.5px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span>${esc(s.name)}</span>
+            <span class="pill">${esc(s.kind)}</span>
+            ${s.model_name ? `<span class="pill mono">${esc(s.model_name)}</span>` : ""}
+          </div>
+          ${s.endpoint_url ? `<div class="mono wrap-any" style="font-size:11.5px;color:var(--quiet);margin-top:2px;">${esc(s.endpoint_url)}</div>` : ""}
         </div>
         ${!["src_antigravity", "src_flow_dropin"].includes(s.id) ? `<button type="button" class="btn btn-danger-ghost btn-sm" onclick="deleteSource('${s.id}')">Xóa</button>` : `<span class="pill ok">Mặc định</span>`}
       </div>
@@ -2325,13 +2344,93 @@ async function copyText(txt) {
     toast("Không copy được tự động.");
   }
 }
-function openCloudWizard() {
-  const cloudCount = state.agents.filter(a => a.kind === "antigravity_cloud").length;
-  const inp = document.getElementById("cw-name");
-  if (inp) {
-    inp.value = "";
-    inp.placeholder = `VD: acc${cloudCount + 1}@gmail.com`;
+const CLOUD_WIZARD_PROVIDERS = {
+  antigravity_cloud: {
+    label: "Antigravity Cloud",
+    url: "https://antigravity.google.com",
+    btnText: "Mở Antigravity ↗",
+    placeholder: (n) => `VD: acc${n}@gmail.com`,
+    defaultName: (n) => `Antigravity-${n}`,
+    step1Title: "Đặt tên Engine (Email Google) & mở Antigravity",
+    step1Note: "Đặt đúng theo email Google Pro/Ultra để dễ theo dõi từng tài khoản. Mở bằng Profile Chrome riêng nếu gắn nhiều tài khoản.",
+    step2Title: "Bấm New Project → gắn GitHub repo này",
+    step2Note: "Repo đã tích hợp sẵn skill 3D WebGL, Python gfx3d, Veo/Muse API adapter và bộ luật QA/Memory.",
+    step3Title: "Project Settings → Environment → dán khối Env",
+    step3NoteBase: "Dán 1 lần là tự tách đủ các biến; nhớ bật thêm plugin <strong>gdrive</strong> nếu muốn tự lưu bản 1080p lên Google Drive.",
+    step4Title: "Menu trái → <strong>Automations</strong> → bấm <strong>+ New</strong> (KHÔNG gõ vào khung chat)",
+    step4Note: (name) => `Tên: <code>VideoGen - ${esc(name)}</code> · Repo: <code>HomeHusky/videogen-studio</code> · Trigger: <strong>Every hour</strong> · Dán Prompt bên dưới rồi bấm <strong>Create</strong>:`,
+    copyBtn: "Copy Prompt cho Antigravity",
+  },
+  codex_cloud: {
+    label: "OpenAI Codex Cloud",
+    url: "https://chatgpt.com/codex",
+    btnText: "Mở Codex ↗",
+    placeholder: (n) => `VD: codex-acc-${n}@gmail.com`,
+    defaultName: (n) => `Codex-Cloud-${n}`,
+    step1Title: "Đặt tên Engine & mở OpenAI Codex",
+    step1Note: "Dùng tài khoản ChatGPT Plus / Pro có Codex. Có thể chạy song song với Antigravity (server tự khóa job để 2 bên không render trùng).",
+    step2Title: "Environments → + Create environment → chọn repo GitHub",
+    step2Note: "Gắn repo <code>HomeHusky/videogen-studio</code>, bật <strong>Agent internet access</strong> (bắt buộc để gọi Render API và Veo/Muse API), thêm <code>uv sync</code> vào Setup script.",
+    step3Title: "Environment Secrets / Variables → dán khối Env",
+    step3NoteBase: "Dán các biến Env bên dưới vào phần Secrets của Codex Environment để worker đăng nhập vào Web App.",
+    step4Title: "Mở mục <strong>Automations / Scheduled Tasks</strong> → tạo lịch <strong>Every hour</strong>",
+    step4Note: (name) => `Chọn Environment vừa tạo · Tên: <code>VideoGen - ${esc(name)}</code> · Lịch: <strong>Every hour</strong> · Dán Prompt bên dưới:`,
+    copyBtn: "Copy Prompt cho Codex",
+  },
+  claude_cloud: {
+    label: "Claude Code Cloud",
+    url: "https://claude.ai/code",
+    btnText: "Mở Claude Code ↗",
+    placeholder: (n) => `VD: claude-acc-${n}@gmail.com`,
+    defaultName: (n) => `Claude-Cloud-${n}`,
+    step1Title: "Đặt tên Engine & mở Claude Code Web / Remote",
+    step1Note: "Dùng gói Claude Pro / Max có Claude Code Web & Scheduled Remote Triggers. Tách biệt hoàn toàn quota với Antigravity.",
+    step2Title: "Kết nối GitHub repo & mở quyền mạng outbound",
+    step2Note: "Chọn repo <code>HomeHusky/videogen-studio</code> và cho phép truy cập domain Web App Render (+ Google/Muse API nếu gọi nguồn video ngoài).",
+    step3Title: "Environment Variables → dán khối Env",
+    step3NoteBase: "Thêm các biến Env bên dưới vào cài đặt Environment của Claude Code project.",
+    step4Title: "Vào <strong>Scheduled Tasks / Remote Triggers</strong> (hoặc lệnh <code>/schedule</code>)",
+    step4Note: (name) => `Tạo lịch chạy <strong>Every hour</strong> (<code>0 * * * *</code>) · Tên: <code>VideoGen - ${esc(name)}</code> · Dán Prompt bên dưới:`,
+    copyBtn: "Copy Prompt cho Claude Code",
+  },
+  custom_cloud: {
+    label: "GitHub Actions / Cron Linux",
+    url: "https://github.com/HomeHusky/videogen-studio/actions",
+    btnText: "Mở Actions ↗",
+    placeholder: (n) => `VD: vps-cron-${n}`,
+    defaultName: (n) => `Cron-Worker-${n}`,
+    step1Title: "Đặt tên Worker (VPS Linux / GitHub Actions)",
+    step1Note: "Phù hợp khi chạy gọi API Veo 3 / Muse AI / Kling định kỳ bằng cron hoặc GitHub Actions mà không cần tốn quota coding agent.",
+    step2Title: "Clone repo trên VPS hoặc bật GitHub Actions",
+    step2Note: "Đảm bảo máy có Python 3.12, <code>uv</code> và <code>ffmpeg</code>. Chạy <code>uv sync</code> 1 lần đầu.",
+    step3Title: "Tạo file .env (VPS) hoặc GitHub Repository Secrets",
+    step3NoteBase: "Dán các biến Env bên dưới vào <code>.env</code> hoặc Settings → Secrets and variables → Actions.",
+    step4Title: "Đặt lịch chạy mỗi giờ (Crontab / Workflow)",
+    step4Note: () => `Dùng cron <code>0 * * * *</code> để kiểm tra hàng chờ, gọi API render ngoài hoặc kích hoạt CLI agent của bạn:`,
+    copyBtn: "Copy lệnh Cron / Script",
+  },
+};
+
+function _buildCloudWizardEnvBlock(provider, backend) {
+  const baseBlock = (state.settings.cloud_env_block || `REMOTE_APP_URL=${getLiveAppOrigin()}\nWORKER_API_TOKEN=`).trim();
+  const lines = [baseBlock, `WORKER_PROVIDER=${provider}`, `RENDER_BACKEND=${backend}`];
+  if (backend === "veo_api") {
+    lines.push("GEMINI_API_KEY=<dán_API_Key_AI_Studio_của_bạn>");
+    lines.push("VEO_MODEL=veo-3.0-generate-preview");
+  } else if (backend === "muse_api") {
+    lines.push("EXTERNAL_VIDEO_API_URL=https://api.muse.ai/v1/generate");
+    lines.push("EXTERNAL_VIDEO_API_KEY=<dán_Bearer_Token_của_bạn>");
   }
+  return lines.join("\n");
+}
+
+function openCloudWizard(defaultProvider = null, defaultBackend = null) {
+  const provEl = document.getElementById("cw-provider");
+  const backEl = document.getElementById("cw-backend");
+  if (provEl && defaultProvider) provEl.value = defaultProvider;
+  if (backEl && defaultBackend) backEl.value = defaultBackend;
+  const inp = document.getElementById("cw-name");
+  if (inp) inp.value = "";
   const repoEl = document.getElementById("cw-repo");
   if (repoEl && state.settings.cloud_repo_url) repoEl.textContent = state.settings.cloud_repo_url;
   refreshCloudWizardPrompt();
@@ -2340,18 +2439,217 @@ function openCloudWizard() {
 }
 
 function refreshCloudWizardPrompt() {
-  const cloudCount = state.agents.filter(a => a.kind === "antigravity_cloud").length;
-  const fallback = `Cloud-Acc-${cloudCount + 1}`;
-  const raw = ((document.getElementById("cw-name")?.value || fallback).trim() || fallback).replace(/"/g, "");
-  const slug = raw.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || `cloud-acc-${cloudCount + 1}`;
-  const cmd = `Run Mode A (One-Shot Cloud Poll) in .agents/skills/run-video-batch/SKILL.md: call \`uv run python -m app.remote_worker cloud-check --worker-id ${slug} --name "${raw}"\`, stop immediately if should_run is false, otherwise process queued jobs and call \`uv run python -m app.remote_worker cloud-done <command_id> --worker-id ${slug}\``;
-  const el = document.getElementById("cw-cmd");
-  if (el) el.textContent = cmd;
+  const provider = document.getElementById("cw-provider")?.value || "antigravity_cloud";
+  const backend = document.getElementById("cw-backend")?.value || "auto";
+  const cfg = CLOUD_WIZARD_PROVIDERS[provider] || CLOUD_WIZARD_PROVIDERS.antigravity_cloud;
+  const cloudCount = state.agents.filter(a => isCloudAgent(a)).length + 1;
+
+  const inp = document.getElementById("cw-name");
+  if (inp) inp.placeholder = cfg.placeholder(cloudCount);
+  const fallback = cfg.defaultName(cloudCount);
+  const raw = ((inp?.value || fallback).trim() || fallback).replace(/"/g, "");
+  const slug = raw.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || `cloud-worker-${cloudCount}`;
+
+  const setTxt = (id, v) => { const e = document.getElementById(id); if (e) e.textContent = v; };
+  const setHtml = (id, v) => { const e = document.getElementById(id); if (e) e.innerHTML = v; };
+
+  setTxt("cw-step1-title", cfg.step1Title);
+  setHtml("cw-step1-note", cfg.step1Note);
+  const linkEl = document.getElementById("cw-open-link");
+  if (linkEl) {
+    linkEl.href = cfg.url;
+    linkEl.textContent = cfg.btnText;
+  }
+  setTxt("cw-step2-title", cfg.step2Title);
+  setHtml("cw-step2-note", cfg.step2Note);
+  setTxt("cw-step3-title", cfg.step3Title);
+
+  const envBlock = _buildCloudWizardEnvBlock(provider, backend);
+  setTxt("cw-env-preview", envBlock);
+
+  const backendEnvNote = backend === "veo_api"
+    ? " Thay <code>GEMINI_API_KEY</code> bằng key từ <strong>aistudio.google.com/apikey</strong> (hoặc bấm nút <strong>Lưu sẵn API Key trong App</strong> để mọi Engine tự dùng chung)."
+    : (backend === "muse_api"
+      ? " Điền Endpoint &amp; Token của Muse AI / Kling / Webhook vào Env, hoặc bấm <strong>Lưu sẵn API Key trong App</strong> để mọi Engine tự kéo cấu hình."
+      : (backend === "auto"
+        ? " Chế độ <strong>Tự động</strong>: ý tưởng thường sẽ tự code 3D (0 phí API); ý tưởng chọn nguồn Veo / Muse / Kling sẽ tự gọi API ngoài."
+        : " Chế độ <strong>Code 3D</strong> không cần API Key ngoài — chạy hoàn toàn bằng quota của Cloud Agent."));
+  setHtml("cw-step3-note", cfg.step3NoteBase + backendEnvNote);
+
+  const addSrcBtn = document.getElementById("cw-btn-add-source");
+  if (addSrcBtn) {
+    addSrcBtn.style.display = backend === "code_3d" ? "none" : "inline-flex";
+  }
+
+  setHtml("cw-step4-title", cfg.step4Title);
+  setHtml("cw-step4-note", cfg.step4Note(raw));
+  setTxt("cw-copy-btn", cfg.copyBtn);
+
+  let backendHint = "";
+  if (backend === "veo_api") {
+    backendHint = " For every claimed job, use Branch B (`render-external <job_id> --provider veo_api --prompt-file <work_dir>/video_prompt.txt --winner <English winner>`) to generate video via Google Veo 3 API, then audit `qa_sheet.jpg` + `memory_checks` and `push`.";
+  } else if (backend === "muse_api") {
+    backendHint = " For every claimed job, use Branch B (`render-external <job_id> --provider muse_api --prompt-file <work_dir>/video_prompt.txt --winner <English winner>`) to generate video via Muse AI / external REST API, then audit `qa_sheet.jpg` + `memory_checks` and `push`.";
+  } else if (backend === "code_3d") {
+    backendHint = " Use Branch A (custom 3D WebGL `scene.html` / Python `sim.py`) for every claimed job.";
+  } else {
+    backendHint = " Automatically choose Branch A (Code 3D) or Branch B (`render-external` for Veo/Muse/Kling/Webhook) based on each claimed job's `source_config.kind`.";
+  }
+
+  let cmd = "";
+  if (provider === "custom_cloud") {
+    const extProv = backend === "muse_api" ? "muse_api" : "veo_api";
+    cmd = [
+      `# Crontab (0 * * * *) or GitHub Actions step:`,
+      `RES=$(uv run python -m app.remote_worker cloud-check --worker-id "${slug}" --name "${raw}" --provider custom_cloud --render-backend "${backend}")`,
+      `echo "$RES" | grep -q '"should_run": true' || exit 0`,
+      `CMD_ID=$(echo "$RES" | python3 -c "import sys,json; print(json.load(sys.stdin).get('command_id',''))")`,
+      `# Claim + render via ${backend === "code_3d" ? "your CLI coding agent (codex/claude/agy)" : `external API (${extProv})`}:`,
+      backend === "code_3d"
+        ? `agy -p 'Follow .agents/skills/run-video-batch/SKILL.md Mode A for worker ${slug} (command_id='$CMD_ID')'`
+        : `uv run python -m app.remote_worker claim --worker-id "${slug}" && uv run python -m app.remote_worker render-external <job_id> --provider ${extProv}`,
+      `uv run python -m app.remote_worker cloud-done "$CMD_ID" --worker-id "${slug}" --status DONE`,
+    ].join("\n");
+  } else {
+    cmd = `Run Mode A (One-Shot Cloud Poll) in .agents/skills/run-video-batch/SKILL.md: first run \`uv run python -m app.remote_worker cloud-check --worker-id ${slug} --name "${raw}" --provider ${provider} --render-backend ${backend}\`. If should_run is false, stop immediately. Otherwise process queued jobs.${backendHint} Always finish by calling \`uv run python -m app.remote_worker cloud-done <command_id> --worker-id ${slug}\`.`;
+  }
+  setTxt("cw-cmd", cmd);
 }
 
 function copyCloudEnv() {
-  const block = state.settings.cloud_env_block || `REMOTE_APP_URL=${window.location.origin}\nWORKER_API_TOKEN=`;
-  copyText(block);
+  const provider = document.getElementById("cw-provider")?.value || "antigravity_cloud";
+  const backend = document.getElementById("cw-backend")?.value || "auto";
+  copyText(_buildCloudWizardEnvBlock(provider, backend));
+}
+
+function openSourceFromWizard() {
+  const backend = document.getElementById("cw-backend")?.value || "veo_api";
+  closeModal("cloud-wizard-modal");
+  openSourceModal(backend === "muse_api" ? "muse_api" : "veo_api");
+}
+
+const SOURCE_KIND_PRESETS = {
+  veo_api: {
+    namePlaceholder: "VD: Google Veo 3 Studio",
+    modelPlaceholder: "veo-3.0-generate-preview",
+    modelDefault: "veo-3.0-generate-preview",
+    urlLabel: "Gemini API Base URL (để trống dùng mặc định)",
+    urlPlaceholder: "https://generativelanguage.googleapis.com/v1beta",
+    tokenLabel: "Gemini API Key (hoặc để trống nếu đặt GEMINI_API_KEY trong Env)",
+    tokenPlaceholder: "AIza...",
+    showModel: true,
+    showUrl: true,
+    showToken: true,
+    hint: "<strong>Google Veo 3:</strong> Khi Cloud Agent (Antigravity / Codex / Claude) claim ý tưởng chọn nguồn này, nó sẽ tự viết prompt tiếng Anh + đính kèm ảnh tham chiếu <code>ref_1</code>, gọi Veo 3 tạo video rồi tự cắt Part, chèn Bio CTA, Watermark, QA &amp; đẩy lên duyệt.",
+  },
+  muse_api: {
+    namePlaceholder: "VD: Muse AI Studio",
+    modelPlaceholder: "VD: muse-video-v1 (tùy chọn)",
+    modelDefault: "",
+    urlLabel: "Endpoint URL của Muse AI / REST Video API",
+    urlPlaceholder: "https://api.muse.ai/v1/generate",
+    tokenLabel: "Bearer Token / API Key",
+    tokenPlaceholder: "sk-... hoặc để trống nếu đặt EXTERNAL_VIDEO_API_KEY trong Env",
+    showModel: true,
+    showUrl: true,
+    showToken: true,
+    hint: "<strong>Muse AI / REST API:</strong> App/Agent gửi POST JSON (<code>title</code>, <code>prompt</code>, <code>aspect_ratio: \"9:16\"</code>, <code>reference_images</code>) và nhận trực tiếp file <code>video/mp4</code>, JSON <code>video_url</code>, hoặc <code>status_url</code> để tự poll đến khi xong.",
+  },
+  kling_api: {
+    namePlaceholder: "VD: Kling / Runway Video API",
+    modelPlaceholder: "VD: kling-v2-master / gen4_turbo",
+    modelDefault: "",
+    urlLabel: "Endpoint URL (trực tiếp hoặc qua gateway/n8n)",
+    urlPlaceholder: "https://...",
+    tokenLabel: "Bearer Token / API Key",
+    tokenPlaceholder: "Token xác thực",
+    showModel: true,
+    showUrl: true,
+    showToken: true,
+    hint: "<strong>Kling / Runway / Luma:</strong> Hỗ trợ gọi trực tiếp endpoint trả về <code>video_url</code> hoặc <code>status_url</code> (có thể nối qua fal.ai / Replicate / n8n webhook) rồi chạy trọn bộ hậu kỳ 9:16 + QA + Drive.",
+  },
+  custom_webhook: {
+    namePlaceholder: "VD: n8n Video Pipeline / GPU Server",
+    modelPlaceholder: "Tùy chọn",
+    modelDefault: "",
+    urlLabel: "Webhook URL (POST JSON)",
+    urlPlaceholder: "https://your-n8n.com/webhook/render-video",
+    tokenLabel: "Bearer Token (tùy chọn)",
+    tokenPlaceholder: "Tùy chọn",
+    showModel: true,
+    showUrl: true,
+    showToken: true,
+    hint: "<strong>Custom Webhook:</strong> Nhận POST JSON chứa kịch bản EN + ảnh tham chiếu, trả về file MP4 hoặc JSON <code>{\"video_url\": \"...\"}</code>.",
+  },
+  flow_dropin: {
+    namePlaceholder: "VD: Google Flow / Muse Web Drop-in",
+    modelPlaceholder: "",
+    modelDefault: "",
+    urlLabel: "URL mở nhanh trang tạo video (tùy chọn)",
+    urlPlaceholder: "https://labs.google/fx/tools/flow",
+    tokenLabel: "",
+    tokenPlaceholder: "",
+    showModel: false,
+    showUrl: true,
+    showToken: false,
+    hint: "<strong>Web Drop-in (0 API key):</strong> Bạn tạo video trên web Google Flow / Muse rồi thả file <code>.mp4</code> vào ý tưởng để app tự cắt Part, chèn Bio CTA &amp; Watermark.",
+  },
+  antigravity_code: {
+    namePlaceholder: "VD: Code Agent 3D WebGL (0 API key)",
+    modelPlaceholder: "pro",
+    modelDefault: "pro",
+    urlLabel: "",
+    urlPlaceholder: "",
+    tokenLabel: "",
+    tokenPlaceholder: "",
+    showModel: false,
+    showUrl: false,
+    showToken: false,
+    hint: "<strong>Code 3D/2D (0 phí API):</strong> Cloud Agent (Antigravity / Codex / Claude) tự viết code mô phỏng game 3D WebGL / Python rồi render 1080×1920.",
+  },
+};
+
+function openSourceModal(defaultKind = "veo_api") {
+  const kindEl = document.getElementById("src-kind");
+  if (kindEl) kindEl.value = defaultKind || "veo_api";
+  const nameEl = document.getElementById("src-name");
+  const modelEl = document.getElementById("src-model");
+  const urlEl = document.getElementById("src-url");
+  const tokEl = document.getElementById("src-token");
+  if (nameEl) nameEl.value = "";
+  if (urlEl) urlEl.value = "";
+  if (tokEl) tokEl.value = "";
+  if (modelEl) modelEl.value = "";
+  onSourceKindChange();
+  openModal("source-modal");
+}
+
+function onSourceKindChange() {
+  const kind = document.getElementById("src-kind")?.value || "veo_api";
+  const p = SOURCE_KIND_PRESETS[kind] || SOURCE_KIND_PRESETS.muse_api;
+  const nameEl = document.getElementById("src-name");
+  const modelEl = document.getElementById("src-model");
+  const urlEl = document.getElementById("src-url");
+  const tokEl = document.getElementById("src-token");
+  if (nameEl) nameEl.placeholder = p.namePlaceholder;
+  if (modelEl) {
+    modelEl.placeholder = p.modelPlaceholder;
+    if (!modelEl.value && p.modelDefault) modelEl.value = p.modelDefault;
+  }
+  if (urlEl) urlEl.placeholder = p.urlPlaceholder;
+  if (tokEl) tokEl.placeholder = p.tokenPlaceholder;
+  const ul = document.getElementById("src-url-label");
+  if (ul && p.urlLabel) ul.textContent = p.urlLabel;
+  const tl = document.getElementById("src-token-label");
+  if (tl && p.tokenLabel) tl.textContent = p.tokenLabel;
+  const mw = document.getElementById("src-model-wrap");
+  if (mw) mw.style.display = p.showModel ? "block" : "none";
+  const uw = document.getElementById("src-url-wrap");
+  if (uw) uw.style.display = p.showUrl ? "block" : "none";
+  const tw = document.getElementById("src-token-wrap");
+  if (tw) tw.style.display = p.showToken ? "block" : "none";
+  const hint = document.getElementById("src-kind-hint");
+  if (hint) hint.innerHTML = p.hint;
 }
 
 function copySchedulePrompt() {
@@ -2454,27 +2752,32 @@ function genIntakeKey() {
   toast("Đã tạo key mới — bấm Lưu để kích hoạt.");
 }
 
-async function confirmAddSource() {
+async function confirmAddSource(btnEl) {
   const name = document.getElementById("src-name").value.trim();
   if (!name) return toast("Nhập tên nguồn render.");
-  try {
-    await api("/api/video-sources", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name,
-        kind: document.getElementById("src-kind").value,
-        endpoint_url: document.getElementById("src-url").value.trim(),
-        auth_token: document.getElementById("src-token").value.trim(),
-      }),
-    });
-    closeModal("source-modal");
-    document.getElementById("src-name").value = "";
-    document.getElementById("src-url").value = "";
-    document.getElementById("src-token").value = "";
-    toast("Đã thêm nguồn render.");
-    await refreshAll();
-  } catch (e) { toast(e.message); }
+  const kind = document.getElementById("src-kind").value;
+  await withActionLock("add-source", btnEl, "Đang lưu...", async () => {
+    try {
+      await api("/api/video-sources", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name,
+          kind,
+          model_name: (document.getElementById("src-model")?.value || "").trim(),
+          endpoint_url: (document.getElementById("src-url")?.value || "").trim(),
+          auth_token: (document.getElementById("src-token")?.value || "").trim(),
+        }),
+      });
+      closeModal("source-modal");
+      document.getElementById("src-name").value = "";
+      if (document.getElementById("src-model")) document.getElementById("src-model").value = "";
+      document.getElementById("src-url").value = "";
+      document.getElementById("src-token").value = "";
+      toast("Đã thêm nguồn render — bạn có thể chọn nguồn này khi thêm ý tưởng mới.");
+      await refreshAll();
+    } catch (e) { toast(e.message); }
+  });
 }
 
 async function deleteSource(id) {

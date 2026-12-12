@@ -802,6 +802,7 @@ def api_worker_queued(batch_id: str | None = None, job_id: str | None = None):
     for j in raw_jobs:
         dj = _decorate_job(j)
         batch = db.get_batch(j["batch_id"])
+        src_cfg = db.get_video_source(j.get("source_provider") or "src_antigravity")
         out.append({
             "job_id": j["id"],
             "batch_id": j["batch_id"],
@@ -810,6 +811,8 @@ def api_worker_queued(batch_id: str | None = None, job_id: str | None = None):
             "brief": j["brief"],
             "image_urls": dj["image_urls"],
             "max_part_sec": j["max_part_sec"],
+            "source_provider": j.get("source_provider", "src_antigravity"),
+            "source_config": src_cfg,
             "status": j["status"],
             "attempt": j["attempt"],
             "user_note": j.get("user_note"),
@@ -1064,6 +1067,7 @@ def api_worker_claim(req: WorkerClaimReq):
     dj = _decorate_job(job)
     batch = db.get_batch(job["batch_id"])
     settings = db.get_settings()
+    src_cfg = db.get_video_source(job.get("source_provider") or "src_antigravity")
     db.append_job_log(job["id"], "LEASE", f"Claimed exclusively by worker '{req.worker_id}'")
     return {
         "claimed": True,
@@ -1088,6 +1092,7 @@ def api_worker_claim(req: WorkerClaimReq):
             "image_urls": dj["image_urls"],
             "max_part_sec": job["max_part_sec"],
             "source_provider": job.get("source_provider", "src_antigravity"),
+            "source_config": src_cfg,
             "claimed_by": job.get("claimed_by"),
             "lease_until": job.get("lease_until"),
             "attempt": job.get("attempt", 0),
@@ -1137,9 +1142,19 @@ def api_list_agents():
     }
 
 
+CLOUD_PROVIDER_LABELS: dict[str, str] = {
+    "antigravity_cloud": "Antigravity Cloud (Every hour)",
+    "codex_cloud": "OpenAI Codex Cloud",
+    "claude_cloud": "Claude Code Cloud",
+    "custom_cloud": "GitHub Actions / Custom Cron",
+}
+
+
 class CloudClaimReq(BaseModel):
     worker_id: str = "cloud-agy"
     name: str | None = None
+    provider: str = "antigravity_cloud"
+    render_backend: str = "auto"
 
 
 class CloudCompleteReq(BaseModel):
@@ -1150,7 +1165,7 @@ class CloudCompleteReq(BaseModel):
 
 @app.get("/api/worker/cloud-dispatch")
 def api_cloud_dispatch_peek():
-    """Lightweight check for Antigravity Cloud Automation (returns should_run=false if idle)."""
+    """Lightweight check for scheduled Cloud Agents (returns should_run=false if idle)."""
     cloud_cmds = db.list_pending_cloud_commands()
     pending = [c for c in cloud_cmds if c["status"] == "PENDING"]
     running = [c for c in cloud_cmds if c["status"] == "RUNNING"]
@@ -1168,24 +1183,45 @@ def api_cloud_dispatch_peek():
 def api_cloud_dispatch_claim(req: CloudClaimReq | None = None):
     """
     Atomically claim 1 one-shot Cloud Dispatch trigger AND auto-register/heartbeat this
-    Antigravity Cloud account in the Agents registry so it appears LIVE in the Web App!
+    scheduled Cloud Engine (Antigravity / Codex / Claude Code / Custom Cron) in Agents!
     """
     wid = (req.worker_id if req else "cloud-agy").strip() or "cloud-agy"
     wname = (req.name if req and req.name else wid).strip()
+    raw_prov = (req.provider if req else "antigravity_cloud").strip().lower()
+    prov_aliases = {
+        "antigravity": "antigravity_cloud",
+        "antigravity_cloud": "antigravity_cloud",
+        "codex": "codex_cloud",
+        "codex_cloud": "codex_cloud",
+        "claude": "claude_cloud",
+        "claude_code": "claude_cloud",
+        "claude_cloud": "claude_cloud",
+        "custom": "custom_cloud",
+        "cron": "custom_cloud",
+        "github_actions": "custom_cloud",
+        "custom_cloud": "custom_cloud",
+    }
+    provider_kind = prov_aliases.get(raw_prov, "antigravity_cloud")
+    render_backend = (req.render_backend if req else "auto").strip().lower() or "auto"
+    host_label = CLOUD_PROVIDER_LABELS.get(provider_kind, "Cloud Render Engine")
+    if render_backend and render_backend != "auto":
+        host_label = f"{host_label} · {render_backend}"
+
+    caps = ["antigravity_code", "webgl_3d", "ffmpeg_9x16", "gdrive", "cloud", provider_kind, f"backend:{render_backend}"]
     settings = db.get_settings()
     auto_pick = bool(settings.get("cloud_auto_pick_queued", True))
     cmd = db.claim_cloud_dispatch(worker_id=wid, auto_pick_queued=auto_pick)
     agent = db.upsert_agent_heartbeat(
         agent_id=wid,
         name=wname,
-        kind="antigravity_cloud",
-        hostname="Antigravity Cloud (Every hour)",
-        capabilities=["antigravity_code", "webgl_3d", "ffmpeg_9x16", "gdrive", "cloud"],
+        kind=provider_kind,
+        hostname=host_label,
+        capabilities=caps,
         state="BUSY" if cmd else "AVAILABLE",
         current_job_id=cmd.get("job_id") if cmd else None,
     )
     if not cmd:
-        return {"should_run": False, "command": None, "agent_registered": agent["id"]}
+        return {"should_run": False, "command": None, "agent_registered": agent["id"], "provider": provider_kind, "render_backend": render_backend}
     return {
         "should_run": True,
         "command_id": cmd["id"],
@@ -1195,6 +1231,8 @@ def api_cloud_dispatch_claim(req: CloudClaimReq | None = None):
         "note": cmd.get("note"),
         "trigger_source": cmd.get("trigger_source"),
         "agent_registered": agent["id"],
+        "provider": provider_kind,
+        "render_backend": render_backend,
     }
 
 
@@ -1214,7 +1252,7 @@ def api_cloud_dispatch_complete(cmd_id: str, req: CloudCompleteReq | None = None
                 agent_id=ag["id"],
                 name=ag.get("raw_name") or ag["name"],
                 kind=ag.get("kind") or "antigravity_cloud",
-                hostname=ag.get("hostname") or "Antigravity Cloud (Every hour)",
+                hostname=ag.get("hostname") or "Cloud Render Engine",
                 capabilities=ag.get("capabilities") or ["antigravity_code", "cloud"],
                 state="AVAILABLE",
                 current_job_id=None,
