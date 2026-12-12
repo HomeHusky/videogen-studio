@@ -1824,6 +1824,60 @@ details[open] > summary .chev {
   object-fit: contain;
   display: block;
 }
+
+/* Brand Kit Grid inside Settings */
+.brand-kit-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.brand-card {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+}
+.brand-card.wide { grid-column: 1 / -1; }
+.brand-card img {
+  width: 100%;
+  height: 120px;
+  object-fit: cover;
+  display: block;
+  cursor: pointer;
+  background: #141316;
+}
+.brand-card img.sq {
+  height: 150px;
+  object-fit: contain;
+  padding: 6px;
+}
+.wm-preview-checker {
+  height: 92px;
+  display: grid;
+  place-items: center;
+  padding: 12px;
+  cursor: pointer;
+  background-color: #1c1917;
+  background-image: radial-gradient(rgba(255,255,255,0.08) 1px, transparent 1px);
+  background-size: 12px 12px;
+}
+.wm-preview-checker img {
+  width: auto;
+  max-width: 100%;
+  height: 54px;
+  object-fit: contain;
+  background: transparent;
+}
+.brand-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px;
+  font-size: 12.5px;
+}
 .sched-caption {
   margin: 4px 0 6px;
   font-size: 12.5px;

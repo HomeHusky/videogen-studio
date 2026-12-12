@@ -14,6 +14,8 @@ from PIL import Image, ImageDraw
 
 from app.video_sdk.audio import synthesize_audio
 from app.video_sdk.rules import (
+    apply_video_watermark,
+    build_watermark_badge,
     pick_split_timestamps,
     render_cliffhanger_overlay,
     render_winner_overlay,
@@ -279,6 +281,10 @@ def run_simulation_harness(
     cta_pool: list[str] | None = None,
     log_cb: Callable[[str], None] | None = None,
     ref_image_path: Path | None = None,
+    watermark_enabled: bool = True,
+    watermark_text: str = "@husveo",
+    watermark_position: str = "top_left",
+    watermark_opacity: float = 0.62,
 ) -> HarnessResult:
     """
     Deterministic Rule-Enforcement Harness:
@@ -380,6 +386,8 @@ def run_simulation_harness(
                 seg_frame_count - 1,
             }
 
+            wm_badge = build_watermark_badge(watermark_text, watermark_opacity) if watermark_enabled else None
+
             def _part_frames():
                 nonlocal current_step
                 last_frame: Image.Image | None = None
@@ -390,6 +398,8 @@ def run_simulation_harness(
                     img = Image.new("RGB", (width, height), (10, 12, 20))
                     draw = ImageDraw.Draw(img)
                     sim.render(img, draw)
+                    if wm_badge is not None:
+                        apply_video_watermark(img, wm_badge, watermark_position)
                     last_frame = img
                     if local_i in sample_offsets:
                         qa_samples.append((f"P{part_num} t={sim.time:.1f}s", img.copy()))
@@ -409,6 +419,8 @@ def run_simulation_harness(
                         ov = render_cliffhanger_overlay(
                             last_frame, cta_text or f"Part {part_num + 1} in bio!", part_num, total_parts, prog
                         )
+                    if wm_badge is not None:
+                        apply_video_watermark(ov, wm_badge, watermark_position)
                     if h_i == hold_frames - 1:
                         tag = f"P{part_num} END (WINNER)" if is_final else f"P{part_num} END (CTA)"
                         qa_samples.append((tag, ov.copy()))

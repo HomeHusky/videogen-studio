@@ -58,6 +58,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "auto_run_time": "06:00",
     "cloud_auto_pick_queued": os.getenv("CLOUD_AUTO_PICK_QUEUED", "true").lower() == "true",
     "cta_pool": DEFAULT_CTA_POOL,
+    "watermark_enabled": os.getenv("WATERMARK_ENABLED", "true").lower() == "true",
+    "watermark_text": os.getenv("WATERMARK_TEXT", "@husveo"),
+    "watermark_position": os.getenv("WATERMARK_POSITION", "top_left"),  # top_left | top_right | bottom_left
+    "watermark_opacity": float(os.getenv("WATERMARK_OPACITY", "0.62")),
     "gdrive_enabled": os.getenv("GDRIVE_ENABLED", "false").lower() == "true",
     "gdrive_folder_id": os.getenv("GDRIVE_FOLDER_ID", ""),
     "gdrive_auth_mode": os.getenv("GDRIVE_AUTH_MODE", "oauth"),  # oauth | service_account

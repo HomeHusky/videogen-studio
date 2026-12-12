@@ -39,6 +39,8 @@ from app.video_sdk.harness import (
     _pipe_frames_to_mp4,
 )
 from app.video_sdk.rules import (
+    apply_video_watermark,
+    build_watermark_badge,
     pick_split_timestamps,
     render_cliffhanger_overlay,
     render_winner_overlay,
@@ -121,6 +123,10 @@ async def _cdp_run_web_scene(
     cta_pool: list[str],
     ref_image_path: Path | None,
     log: Callable[[str], None],
+    watermark_enabled: bool = True,
+    watermark_text: str = "@husveo",
+    watermark_position: str = "top_left",
+    watermark_opacity: float = 0.62,
 ) -> HarnessResult:
     cdp_port = _free_port()
     prof_dir = Path(tempfile.mkdtemp(prefix="vg_webgl_"))
@@ -312,6 +318,8 @@ async def _cdp_run_web_scene(
             qa_samples: list[tuple[str, Image.Image]] = []
             parts_out: list[dict[str, Any]] = []
 
+            wm_badge = build_watermark_badge(watermark_text, watermark_opacity) if watermark_enabled else None
+
             for part_idx, (t_start, t_end) in enumerate(segments, start=1):
                 is_final = part_idx == total_parts
                 end_frame = int(round(t_end * fps))
@@ -342,6 +350,8 @@ async def _cdp_run_web_scene(
                     img = Image.open(io.BytesIO(base64.b64decode(shot["data"]))).convert("RGB")
                     if img.size != (width, height):
                         img = img.resize((width, height), Image.Resampling.BILINEAR)
+                    if wm_badge is not None:
+                        apply_video_watermark(img, wm_badge, watermark_position)
                     part_frames.append(img)
                     last_img = img
                     if local_i in sample_targets:
@@ -355,6 +365,8 @@ async def _cdp_run_web_scene(
                         ov = render_winner_overlay(last_img, winner, prog)
                     else:
                         ov = render_cliffhanger_overlay(last_img, cta_text or "", part_idx, total_parts, prog)
+                    if wm_badge is not None:
+                        apply_video_watermark(ov, wm_badge, watermark_position)
                     part_frames.append(ov)
                     if h_i == hold_frames - 1:
                         qa_samples.append(
@@ -440,6 +452,10 @@ def run_web_simulation_harness(
     cta_pool: list[str] | None = None,
     log_cb: Callable[[str], None] | None = None,
     ref_image_path: Path | None = None,
+    watermark_enabled: bool = True,
+    watermark_text: str = "@husveo",
+    watermark_position: str = "top_left",
+    watermark_opacity: float = 0.62,
 ) -> HarnessResult:
     """
     Synchronous entrypoint matching `run_simulation_harness` for `scene.html` (Three.js/WebGL).
@@ -485,6 +501,10 @@ def run_web_simulation_harness(
                     cta_pool=cta_pool,
                     ref_image_path=ref_image_path,
                     log=log,
+                    watermark_enabled=watermark_enabled,
+                    watermark_text=watermark_text,
+                    watermark_position=watermark_position,
+                    watermark_opacity=watermark_opacity,
                 )
             )
         finally:

@@ -195,6 +195,12 @@ def cmd_render(args: argparse.Namespace) -> None:
         use_web = True
 
     min_sec = int(settings.get("min_part_seconds", 30))
+    wm_kwargs = {
+        "watermark_enabled": bool(settings.get("watermark_enabled", True)),
+        "watermark_text": str(settings.get("watermark_text") or "@husveo"),
+        "watermark_position": str(settings.get("watermark_position") or "top_left"),
+        "watermark_opacity": float(settings.get("watermark_opacity", 0.62)),
+    }
     if use_web:
         if not scene_html.exists():
             raise SystemExit(f"Missing scene.html at {scene_html}")
@@ -209,6 +215,7 @@ def cmd_render(args: argparse.Namespace) -> None:
             fps=int(args.fps or 30),
             cta_pool=settings.get("cta_pool"),
             ref_image_path=ref_img,
+            **wm_kwargs,
         )
     else:
         if not sim_path.exists():
@@ -224,6 +231,7 @@ def cmd_render(args: argparse.Namespace) -> None:
             fps=int(args.fps or 30),
             cta_pool=settings.get("cta_pool"),
             ref_image_path=ref_img,
+            **wm_kwargs,
         )
     if not res.ok or not res.parts:
         print(json.dumps({"ok": False, "error": res.error}, indent=2, ensure_ascii=False))

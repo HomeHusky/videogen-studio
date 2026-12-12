@@ -409,6 +409,13 @@ function renderCounts() {
   }
 
   // Information Scent Badges on collapsed Settings accordions
+  const scWm = document.getElementById("scent-wm");
+  if (scWm) {
+    const on = state.settings.watermark_enabled !== false;
+    const txt = state.settings.watermark_text || "@husveo";
+    scWm.textContent = on ? `${txt} · Bật` : "Tắt";
+    scWm.className = on ? "acc-scent ok" : "acc-scent";
+  }
   const scRules = document.getElementById("scent-rules");
   if (scRules) {
     scRules.textContent = `${state.settings.min_part_seconds || 30}–${state.settings.max_part_seconds || 45}s · QA≥${state.settings.min_qa_score || 80}`;
@@ -2080,6 +2087,12 @@ function populateSettings() {
   document.getElementById("set-agy-model").value = s.antigravity_model || "pro";
   const cap = document.getElementById("set-cloud-auto-pick");
   if (cap) cap.checked = s.cloud_auto_pick_queued !== false;
+  const wmEn = document.getElementById("set-wm-enabled");
+  if (wmEn) wmEn.checked = s.watermark_enabled !== false;
+  const wmTx = document.getElementById("set-wm-text");
+  if (wmTx) wmTx.value = s.watermark_text || "@husveo";
+  const wmPos = document.getElementById("set-wm-pos");
+  if (wmPos) wmPos.value = s.watermark_position || "top_left";
   const minP = document.getElementById("set-min-part");
   if (minP) minP.value = s.min_part_seconds || 30;
   document.getElementById("set-max-part").value = s.max_part_seconds || 45;
@@ -2112,6 +2125,9 @@ async function saveSettings(btnEl) {
       ai_auth_mode: "antigravity_native",
       antigravity_model: document.getElementById("set-agy-model").value,
       cloud_auto_pick_queued: document.getElementById("set-cloud-auto-pick")?.checked !== false,
+      watermark_enabled: document.getElementById("set-wm-enabled")?.checked !== false,
+      watermark_text: (document.getElementById("set-wm-text")?.value || "@husveo").trim() || "@husveo",
+      watermark_position: document.getElementById("set-wm-pos")?.value || "top_left",
       min_part_seconds: Number(document.getElementById("set-min-part")?.value || 30),
       max_part_seconds: Number(document.getElementById("set-max-part").value),
       min_qa_score: Number(document.getElementById("set-min-qa").value),

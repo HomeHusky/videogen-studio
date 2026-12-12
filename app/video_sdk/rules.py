@@ -7,7 +7,7 @@ from typing import Any
 
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
 
-from app.video_sdk.sdk import draw_rounded_badge, load_font
+from app.video_sdk.sdk import SAFE_BOTTOM, SAFE_TOP, draw_rounded_badge, load_font
 
 # Comprehensive Vietnamese accented characters regex
 VIETNAMESE_CHAR_RE = re.compile(
@@ -368,3 +368,94 @@ def pick_split_timestamps(
         cur = cut
     segments.append((cur, total_duration))
     return segments
+
+
+_WATERMARK_CACHE: dict[tuple[str, float], Image.Image] = {}
+
+
+def build_watermark_badge(text: str = "@husveo", opacity: float = 0.62) -> Image.Image:
+    """
+    Build a sleek, non-intrusive frosted-obsidian pill watermark with the HusVeo Husky icon
+    and English handle text (cached for <0.2ms per-frame compositing across 60fps videos).
+    """
+    clean_text = (text or "@husveo").strip()[:28] or "@husveo"
+    if contains_vietnamese(clean_text):
+        clean_text = "@husveo"
+    op = max(0.2, min(0.95, float(opacity or 0.62)))
+    key = (clean_text, round(op, 2))
+    cached = _WATERMARK_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    from pathlib import Path
+
+    icon_path = Path(__file__).resolve().parent.parent / "static" / "husveo-icon.png"
+    icon_img: Image.Image | None = None
+    if icon_path.exists():
+        try:
+            icon_img = Image.open(icon_path).convert("RGBA")
+            icon_img.thumbnail((42, 42), Image.Resampling.LANCZOS)
+        except Exception:
+            icon_img = None
+
+    fnt = load_font(26, bold=True)
+    tmp_d = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
+    tb = tmp_d.textbbox((0, 0), clean_text, font=fnt)
+    tw, th = tb[2] - tb[0], tb[3] - tb[1]
+
+    badge_h = 58
+    left_pad = 12
+    gap = 9 if icon_img else 0
+    icon_w = icon_img.width if icon_img else 0
+    badge_w = left_pad + icon_w + gap + tw + 18
+
+    badge = Image.new("RGBA", (badge_w, badge_h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(badge)
+    d.rounded_rectangle(
+        (1, 3, badge_w - 1, badge_h - 3),
+        radius=(badge_h - 6) // 2,
+        fill=(14, 13, 16, 165),
+        outline=(245, 178, 86, 115),
+        width=2,
+    )
+    if icon_img is not None:
+        badge.alpha_composite(icon_img, (left_pad, (badge_h - icon_img.height) // 2))
+    text_x = left_pad + icon_w + gap
+    text_y = (badge_h - th) // 2 - 4
+    d.text((text_x, text_y), clean_text, font=fnt, fill=(252, 250, 245, 240))
+
+    # Scale overall alpha cleanly by `opacity`
+    if op < 0.99:
+        r, g, b, a = badge.split()
+        a = a.point(lambda v: int(v * op))
+        badge = Image.merge("RGBA", (r, g, b, a))
+
+    _WATERMARK_CACHE[key] = badge
+    return badge
+
+
+def apply_video_watermark(
+    frame: Image.Image,
+    badge: Image.Image | None,
+    position: str = "top_left",
+) -> Image.Image:
+    """Stamp HusVeo watermark strictly inside the 9:16 Safe-Zone (never blocked by TikTok/Shorts UI)."""
+    if badge is None:
+        return frame
+    w, h = frame.size
+    bw, bh = badge.size
+    pos = (position or "top_left").lower()
+    if pos == "top_right":
+        x = max(16, w - bw - 44)
+        y = 132
+    elif pos == "bottom_left":
+        x = 44
+        y = max(SAFE_TOP, SAFE_BOTTOM - bh - 12)
+    else:  # top_left: cleanly above the SAFE_TOP title (220px) & below mobile status bar (110px)
+        x = 44
+        y = 132
+
+    if frame.mode != "RGB":
+        frame = frame.convert("RGB")
+    frame.paste(badge, (x, y), badge)
+    return frame

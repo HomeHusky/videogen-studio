@@ -355,6 +355,82 @@
       <details class="settings-acc">
         <summary>
           <div>
+            <div class="acc-title">Brand Kit &amp; Watermark Video <span id="scent-wm" class="acc-scent ok">@husveo · Bật</span></div>
+            <div class="acc-sub">Tự gắn watermark Husky vào mọi video · Tải Banner YouTube, Facebook &amp; Avatar</div>
+          </div>
+          <span class="chev">▾</span>
+        </summary>
+        <div class="acc-body">
+          <div class="toggle-line">
+            <div>
+              <div style="font-weight:600;font-size:13.5px;">Tự động gắn Watermark vào mọi video mới</div>
+              <div class="muted-sm">Gắn nhẹ trong vùng Safe-Zone (không bị UI TikTok / Shorts che)</div>
+            </div>
+            <label class="switch"><input id="set-wm-enabled" type="checkbox" checked /><span class="slider"></span></label>
+          </div>
+
+          <div class="field-row-2">
+            <div>
+              <label class="field-label" for="set-wm-text">Chữ Watermark (EN / @handle)</label>
+              <input id="set-wm-text" type="text" value="@husveo" placeholder="@husveo" />
+            </div>
+            <div>
+              <label class="field-label" for="set-wm-pos">Vị trí Watermark</label>
+              <select id="set-wm-pos">
+                <option value="top_left">Góc trên trái (Khuyên dùng)</option>
+                <option value="top_right">Góc trên phải</option>
+                <option value="bottom_left">Góc dưới trái (Trên caption)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="sub-divider"></div>
+          <div class="field-label" style="margin-bottom:6px;">Tải nhanh bộ nhận diện kênh HusVeo</div>
+          <div class="brand-kit-grid">
+            <div class="brand-card wide">
+              <img src="/static/brand/husveo-banner-youtube.png" alt="YouTube Banner" onclick="openSheet('/static/brand/husveo-banner-youtube.png')" />
+              <div class="brand-card-foot">
+                <div><strong>Banner YouTube</strong><div class="muted-sm mono">2560×1440</div></div>
+                <a class="btn-chip primary" href="/static/brand/husveo-banner-youtube.png" download="husveo-banner-youtube.png">Tải PNG</a>
+              </div>
+            </div>
+            <div class="brand-card wide">
+              <img src="/static/brand/husveo-banner-facebook.png" alt="Facebook Cover" onclick="openSheet('/static/brand/husveo-banner-facebook.png')" />
+              <div class="brand-card-foot">
+                <div><strong>Ảnh bìa Facebook</strong><div class="muted-sm mono">1640×624</div></div>
+                <a class="btn-chip primary" href="/static/brand/husveo-banner-facebook.png" download="husveo-banner-facebook.png">Tải PNG</a>
+              </div>
+            </div>
+            <div class="brand-card">
+              <img src="/static/brand/husveo-avatar-dark.png" alt="Avatar Tối" class="sq" onclick="openSheet('/static/brand/husveo-avatar-dark.png')" />
+              <div class="brand-card-foot">
+                <div><strong>Avatar Tối</strong><div class="muted-sm mono">1024×1024</div></div>
+                <a class="btn-chip" href="/static/brand/husveo-avatar-dark.png" download="husveo-avatar-dark.png">Tải</a>
+              </div>
+            </div>
+            <div class="brand-card">
+              <img src="/static/brand/husveo-avatar-light.png" alt="Avatar Sáng" class="sq" onclick="openSheet('/static/brand/husveo-avatar-light.png')" />
+              <div class="brand-card-foot">
+                <div><strong>Avatar Sáng</strong><div class="muted-sm mono">1024×1024</div></div>
+                <a class="btn-chip" href="/static/brand/husveo-avatar-light.png" download="husveo-avatar-light.png">Tải</a>
+              </div>
+            </div>
+            <div class="brand-card wide">
+              <div class="wm-preview-checker" onclick="openSheet('/static/brand/husveo-watermark.png')">
+                <img src="/static/brand/husveo-watermark.png" alt="Video Watermark PNG" />
+              </div>
+              <div class="brand-card-foot">
+                <div><strong>Video Watermark PNG (Nền trong suốt)</strong><div class="muted-sm">Dùng tự động hoặc kéo thả CapCut</div></div>
+                <a class="btn-chip" href="/static/brand/husveo-watermark.png" download="husveo-watermark.png">Tải PNG</a>
+              </div>
+            </div>
+          </div>
+        </div>
+      </details>
+
+      <details class="settings-acc">
+        <summary>
+          <div>
             <div class="acc-title">Luật video &amp; QA <span id="scent-rules" class="acc-scent">30–45s · QA≥80</span></div>
             <div class="acc-sub">Giới hạn Part, điểm QA tối thiểu &amp; câu CTA tiếng Anh</div>
           </div>
