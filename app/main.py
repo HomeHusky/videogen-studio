@@ -565,7 +565,7 @@ def api_approve_job(job_id: str, req: ApproveReq | None = None):
 
 
 class RevisionReq(BaseModel):
-    feedback: str = ""
+    feedback: str | None = ""
     run_now: bool = False
     agent_id: str = "any"
 
@@ -1508,7 +1508,7 @@ def api_create_memory_rule(req: MemoryRuleCreateReq):
     rule = db.create_memory_rule(
         topic=req.topic,
         rule_text=req.rule_text.strip(),
-        rationale=req.rationale.strip() or "Quy tắc do người dùng thêm trực tiếp",
+        rationale=(req.rationale or "").strip(),
     )
     return {"ok": True, "rule": rule, **_build_memory_payload()}
 

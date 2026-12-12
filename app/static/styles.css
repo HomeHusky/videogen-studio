@@ -1942,11 +1942,6 @@ details[open] > summary .chev {
   line-height: 1.45;
   color: var(--ink);
 }
-.mem-rationale {
-  font-size: 12px;
-  color: var(--muted);
-  line-height: 1.4;
-}
 .mem-conflict {
   font-size: 12px;
   color: #b45309;

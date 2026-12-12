@@ -1863,7 +1863,6 @@ function renderMemoryView() {
             </div>
           </div>
           <div class="mem-rule-text">${esc(r.rule_text)}</div>
-          ${r.rationale ? `<div class="mem-rationale">${esc(r.rationale)}</div>` : ""}
           ${r.conflict_flag ? `
             <div class="mem-conflict">
               <span>⚠ Phát hiện mâu thuẫn với quy tắc khác — hãy kiểm tra, sửa hoặc tắt 1 bản.</span>
@@ -1924,7 +1923,6 @@ function openMemoryRuleModal(ruleId = null) {
   document.getElementById("mem-modal-title").textContent = rule ? "Sửa quy tắc Memory" : "Thêm quy tắc Memory";
   document.getElementById("mem-topic").value = rule ? (rule.topic || "GENERAL") : "VISUAL";
   document.getElementById("mem-rule-text").value = rule ? rule.rule_text : "";
-  document.getElementById("mem-rationale").value = rule ? (rule.rationale || "") : "";
   openModal("memory-rule-modal");
 }
 
@@ -1934,7 +1932,6 @@ async function saveMemoryRule(btnEl) {
   const payload = {
     topic: document.getElementById("mem-topic").value,
     rule_text,
-    rationale: document.getElementById("mem-rationale").value.trim(),
   };
   await withActionLock("save-mem-rule", btnEl, "Đang lưu...", async () => {
     try {

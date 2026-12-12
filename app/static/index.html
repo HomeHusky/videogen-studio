@@ -735,10 +735,10 @@
   <div id="regen-modal" class="modal-bg" onclick="if(event.target===this) closeModal('regen-modal')">
     <div class="modal">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-        <h3 style="margin:0;">Chưa đồng ý · Gửi Feedback</h3>
+        <h3 style="margin:0;">Chưa đồng ý · Trả về hàng chờ</h3>
         <span id="regen-ver-pill" class="pill">v1</span>
       </div>
-      <p class="muted-sm" style="margin:6px 0 10px;">Có thể <strong>để trống</strong> nếu chỉ muốn render lại theo bộ <strong>Memory</strong> đã cập nhật. Nếu nhập thêm, feedback sẽ được cộng dồn xuyên các version.</p>
+      <p class="muted-sm" style="margin:6px 0 10px;">Có thể <strong>để trống</strong> rồi bấm <strong>Trả về hàng chờ</strong> để render lại với bộ <strong>Memory</strong> mới nhất. Nếu nhập thêm, feedback sẽ được cộng dồn xuyên các version.</p>
 
       <div id="regen-history" class="fb-history-box" style="display:none;"></div>
 
@@ -749,12 +749,12 @@
         <button type="button" class="chip-btn" onclick="addRegenChip('Đoạn kết thúc cần tối giản, sạch và có bên thắng rõ ràng sau khi clear hết.')">+ Kết thúc sạch hơn</button>
         <button type="button" class="chip-btn" onclick="addRegenChip('Âm thanh va chạm chưa đã tai, tăng hiệu ứng hitstop và tiếng nổ.')">+ Âm thanh &amp; hitstop</button>
       </div>
-      <textarea id="regen-note" placeholder="Tùy chọn: để trống để render lại với Memory mới nhất, hoặc ghi thêm điểm cần sửa..."></textarea>
+      <textarea id="regen-note" placeholder="Không bắt buộc — để trống để dùng Memory mới nhất, hoặc ghi thêm điểm cần sửa..."></textarea>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;flex-wrap:wrap;">
         <button type="button" class="btn btn-ghost" onclick="closeModal('regen-modal')">Hủy</button>
         <button type="button" id="btn-regen-now" class="btn" onclick="confirmRevision(true, this)">
           <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
-          <span>Lưu &amp; Chạy ngay</span>
+          <span>Chạy lại ngay</span>
         </button>
         <button type="button" id="btn-regen-queue" class="btn btn-primary" onclick="confirmRevision(false, this)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
@@ -783,10 +783,6 @@
         <div>
           <label class="field-label" for="mem-rule-text">Nội dung quy tắc (Agent sẽ đọc trực tiếp khi render)</label>
           <textarea id="mem-rule-text" placeholder="VD: Luôn render bàn cờ gỗ óc chó 3D nghiêng đúng góc ảnh gốc, không dùng mặt phẳng 2D..."></textarea>
-        </div>
-        <div>
-          <label class="field-label" for="mem-rationale">Ghi chú / Lý do (tùy chọn)</label>
-          <input id="mem-rationale" type="text" placeholder="VD: Đã kiểm chứng qua 3 video Xiangqi" />
         </div>
       </div>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
