@@ -350,8 +350,6 @@ def _sync_missing_previews(client: httpx.Client) -> None:
         for j in pending:
             jid = j["id"]
             work_dir = local_by_id.get(jid) or local_by_title.get((j.get("title") or "").strip().lower())
-            if not work_dir:
-                continue
             for part in j.get("parts") or []:
                 vurl = part.get("video_url") or ""
                 pidx = int(part.get("part_index") or 1)
@@ -364,20 +362,51 @@ def _sync_missing_previews(client: httpx.Client) -> None:
                         needs_upload = False
                 if not needs_upload:
                     continue
-                cand = work_dir / f"preview_part_{pidx}.mp4"
-                if not cand.exists():
-                    raw_mp4 = work_dir / f"part_{pidx}.mp4"
-                    if raw_mp4.exists():
+
+                cand: Path | None = None
+                if work_dir:
+                    c_prev = work_dir / f"preview_part_{pidx}.mp4"
+                    if not c_prev.exists():
+                        raw_mp4 = work_dir / f"part_{pidx}.mp4"
+                        if raw_mp4.exists():
+                            try:
+                                client.post(
+                                    f"/api/worker/jobs/{jid}/parts/{pidx}/sync-progress",
+                                    json={"pct": 15, "stage": "PC đang nén bản preview mobile..."},
+                                )
+                            except Exception:
+                                pass
+                            from app.remote_worker import _make_mobile_preview
+                            c_prev = _make_mobile_preview(raw_mp4, c_prev)
+                    if c_prev.exists():
+                        cand = c_prev
+
+                # Auto-restore from Google Drive if missing locally on PC & gdrive_file_id exists!
+                if cand is None and part.get("gdrive_file_id"):
+                    fid = str(part["gdrive_file_id"]).strip()
+                    dl_dir = REMOTE_WORK_DIR / jid
+                    dl_dir.mkdir(parents=True, exist_ok=True)
+                    raw_dl = dl_dir / f"part_{pidx}.mp4"
+                    gdrive_bin = shutil.which("gdrive")
+                    if gdrive_bin:
                         try:
                             client.post(
                                 f"/api/worker/jobs/{jid}/parts/{pidx}/sync-progress",
-                                json={"pct": 15, "stage": "PC đang nén bản preview mobile..."},
+                                json={"pct": 10, "stage": "Đang tải từ Google Drive để khôi phục..."},
                             )
                         except Exception:
                             pass
-                        from app.remote_worker import _make_mobile_preview
-                        cand = _make_mobile_preview(raw_mp4, cand)
-                if cand.exists():
+                        proc = subprocess.run(
+                            [gdrive_bin, "readonly", "download", fid, str(raw_dl)],
+                            capture_output=True,
+                            text=True,
+                            timeout=90,
+                        )
+                        if proc.returncode == 0 and raw_dl.exists() and raw_dl.stat().st_size > 2048:
+                            from app.remote_worker import _make_mobile_preview
+                            cand = _make_mobile_preview(raw_dl, dl_dir / f"preview_part_{pidx}.mp4")
+
+                if cand and cand.exists():
                     try:
                         client.post(
                             f"/api/worker/jobs/{jid}/parts/{pidx}/sync-progress",
@@ -393,13 +422,14 @@ def _sync_missing_previews(client: httpx.Client) -> None:
                         )
                     if up.status_code == 200:
                         print(f"[AgentDaemon] Auto-restored preview for {jid} part {pidx}", flush=True)
-            qa_jpg = work_dir / "qa_sheet.jpg"
-            if qa_jpg.exists() and not j.get("qa_sheet_url"):
-                with open(qa_jpg, "rb") as fp:
-                    client.post(
-                        f"/api/worker/jobs/{jid}/qa-sheet",
-                        files={"file": ("qa_sheet.jpg", fp, "image/jpeg")},
-                    )
+            if work_dir:
+                qa_jpg = work_dir / "qa_sheet.jpg"
+                if qa_jpg.exists() and not j.get("qa_sheet_url"):
+                    with open(qa_jpg, "rb") as fp:
+                        client.post(
+                            f"/api/worker/jobs/{jid}/qa-sheet",
+                            files={"file": ("qa_sheet.jpg", fp, "image/jpeg")},
+                        )
     except Exception:
         pass
 

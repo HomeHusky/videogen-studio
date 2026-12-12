@@ -194,13 +194,81 @@ def _decorate_job(j: dict[str, Any]) -> dict[str, Any]:
     return j
 
 
+def _try_restore_part_from_gdrive(
+    part_id: str,
+    job_id: str,
+    part_index: int,
+    gdrive_file_id: str | None,
+) -> Path | None:
+    """
+    Auto-restore a missing preview MP4 directly from Google Drive (authorized OAuth if configured,
+    or anyone-with-link download), then persist into PostgreSQL media_blobs + local stream cache.
+    """
+    fid = (gdrive_file_id or "").strip()
+    if not fid:
+        return None
+    cache_dir = STAGING_DIR / "_vcache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cache_path = cache_dir / f"gdrive_{part_id}.mp4"
+    if cache_path.exists() and cache_path.stat().st_size > 2048:
+        return cache_path
+
+    raw_bytes: bytes | None = None
+    # 1. Try authorized Google Drive API if server has OAuth/service-account creds
+    try:
+        from app.integrations.gdrive import _build_drive_service
+
+        settings = db.get_settings()
+        svc = _build_drive_service(settings)
+        data = svc.files().get_media(fileId=fid).execute()
+        if isinstance(data, (bytes, bytearray)) and b"ftyp" in data[:64]:
+            raw_bytes = bytes(data)
+    except Exception:
+        raw_bytes = None
+
+    # 2. Fallback: public/anyone-with-link Drive direct download
+    if raw_bytes is None:
+        try:
+            r = httpx.get(
+                f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t",
+                follow_redirects=True,
+                timeout=35.0,
+            )
+            if r.status_code == 200 and len(r.content) > 2048 and b"ftyp" in r.content[:64]:
+                raw_bytes = r.content
+        except Exception:
+            raw_bytes = None
+
+    if not raw_bytes:
+        return None
+
+    tmp = cache_dir / f"gdrive_{part_id}.mp4.tmp"
+    tmp.write_bytes(raw_bytes)
+    tmp.replace(cache_path)
+
+    # Persist into PostgreSQL if <= 15 MB so Render restarts never lose it again
+    if len(raw_bytes) <= 15 * 1024 * 1024:
+        try:
+            stored_ref = db.upsert_video_preview_blob(
+                job_id, part_index, base64.b64encode(raw_bytes).decode("ascii")
+            )
+            with db.get_conn() as conn:
+                conn.execute("UPDATE video_parts SET file_path = ? WHERE id = ?", (stored_ref, part_id))
+        except Exception:
+            pass
+    return cache_path
+
+
 @app.get("/api/parts/{part_id}/stream")
 def api_stream_part(part_id: str):
     with db.get_conn() as conn:
-        row = conn.execute("SELECT file_path FROM video_parts WHERE id = ?", (part_id,)).fetchone()
-    if not row or not row["file_path"]:
+        row = conn.execute(
+            "SELECT job_id, part_index, file_path, gdrive_file_id FROM video_parts WHERE id = ?",
+            (part_id,),
+        ).fetchone()
+    if not row:
         raise HTTPException(404, "Preview video not found")
-    fp = str(row["file_path"])
+    fp = str(row["file_path"] or "")
     if fp.startswith("db://"):
         blob_key = fp[5:]
         blob_id = blob_key.split(".", 1)[0]
@@ -209,15 +277,26 @@ def api_stream_part(part_id: str):
         cache_path = cache_dir / f"{blob_id}.mp4"
         if not cache_path.exists() or cache_path.stat().st_size < 1024:
             blob = db.get_media_blob(blob_id)
-            if not blob or not blob.get("data_b64"):
+            if blob and blob.get("data_b64"):
+                tmp_cache = cache_dir / f"{blob_id}.mp4.tmp"
+                tmp_cache.write_bytes(base64.b64decode(blob["data_b64"]))
+                tmp_cache.replace(cache_path)
+            else:
+                restored = _try_restore_part_from_gdrive(
+                    part_id, row["job_id"], int(row["part_index"] or 1), row.get("gdrive_file_id")
+                )
+                if restored:
+                    return FileResponse(restored, media_type="video/mp4")
                 raise HTTPException(404, "Preview video blob missing")
-            tmp_cache = cache_dir / f"{blob_id}.mp4.tmp"
-            tmp_cache.write_bytes(base64.b64decode(blob["data_b64"]))
-            tmp_cache.replace(cache_path)
         return FileResponse(cache_path, media_type="video/mp4")
-    if not Path(fp).exists():
-        raise HTTPException(404, "Preview video not found")
-    return FileResponse(fp, media_type="video/mp4")
+    if fp and Path(fp).exists():
+        return FileResponse(fp, media_type="video/mp4")
+    restored = _try_restore_part_from_gdrive(
+        part_id, row["job_id"], int(row["part_index"] or 1), row.get("gdrive_file_id")
+    )
+    if restored:
+        return FileResponse(restored, media_type="video/mp4")
+    raise HTTPException(404, "Preview video not found")
 
 
 @app.get("/api/health")
