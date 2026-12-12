@@ -167,7 +167,7 @@
       <div class="section-bar mem-header-bar">
         <div style="min-width:0;">
           <h1 class="section-title">Memory</h1>
-          <p class="section-sub hide-mobile">Tổng hợp feedback xuyên các version thành bộ quy tắc Đúng / Sai cho mọi Agent.</p>
+          <p class="section-sub hide-mobile">Tổng hợp feedback xuyên các version thành bộ quy tắc đọc trực tiếp cho mọi Agent.</p>
         </div>
         <div class="mem-header-actions">
           <button type="button" class="btn btn-sm" onclick="openMemoryRuleModal()">
@@ -189,9 +189,11 @@
 
       <div class="filter-bar" id="mem-filters">
         <button class="filter-pill active" onclick="setMemFilter('ALL', this)">Tất cả</button>
-        <button class="filter-pill" onclick="setMemFilter('DO', this)">✓ Đúng / Nên giữ</button>
-        <button class="filter-pill" onclick="setMemFilter('DONT', this)">✕ Sai / Cần tránh</button>
-        <button class="filter-pill" onclick="setMemFilter('TUNE', this)">⚙ Tinh chỉnh</button>
+        <button class="filter-pill" onclick="setMemFilter('VISUAL', this)">🎨 Đồ họa</button>
+        <button class="filter-pill" onclick="setMemFilter('PHYSICS', this)">⚡ Vật lý</button>
+        <button class="filter-pill" onclick="setMemFilter('AUDIO', this)">🔊 Âm thanh</button>
+        <button class="filter-pill" onclick="setMemFilter('ENDING', this)">🎬 Kết thúc</button>
+        <button class="filter-pill" onclick="setMemFilter('TEXT', this)">Aa Chữ</button>
         <button class="filter-pill" onclick="setMemFilter('CONFLICT', this)">⚠ Mâu thuẫn</button>
       </div>
 
@@ -719,26 +721,16 @@
     <div class="modal">
       <h3 id="mem-modal-title" style="margin:0 0 10px;">Thêm quy tắc Memory</h3>
       <div style="display:flex;flex-direction:column;gap:10px;">
-        <div class="field-row-2">
-          <div>
-            <label class="field-label" for="mem-polarity">Phân loại</label>
-            <select id="mem-polarity">
-              <option value="DO">✓ Đúng / Nên giữ (DO)</option>
-              <option value="DONT">✕ Sai / Cần tránh (DONT)</option>
-              <option value="TUNE">⚙ Tinh chỉnh (TUNE)</option>
-            </select>
-          </div>
-          <div>
-            <label class="field-label" for="mem-topic">Chủ đề</label>
-            <select id="mem-topic">
-              <option value="VISUAL">Đồ họa 3D / Ánh sáng</option>
-              <option value="PHYSICS">Vật lý / Nhịp độ</option>
-              <option value="AUDIO">Âm thanh / SFX</option>
-              <option value="ENDING">Kết thúc / CTA / 30s</option>
-              <option value="TEXT">Chữ / Safe-zone</option>
-              <option value="GENERAL">Chung</option>
-            </select>
-          </div>
+        <div>
+          <label class="field-label" for="mem-topic">Chủ đề</label>
+          <select id="mem-topic">
+            <option value="VISUAL">Đồ họa 3D / Ánh sáng</option>
+            <option value="PHYSICS">Vật lý / Nhịp độ</option>
+            <option value="AUDIO">Âm thanh / SFX</option>
+            <option value="ENDING">Kết thúc / CTA / 30s</option>
+            <option value="TEXT">Chữ / Safe-zone</option>
+            <option value="GENERAL">Chung</option>
+          </select>
         </div>
         <div>
           <label class="field-label" for="mem-rule-text">Nội dung quy tắc (Agent sẽ đọc trực tiếp khi render)</label>

@@ -69,7 +69,7 @@ uv run python -m app.remote_worker claim --worker-id "${WORKER_ID:-cloud-agy}"
    ```bash
    uv run python -m app.remote_worker status <job_id> CODING --stage CODER --msg "Antigravity designing custom game simulation"
    ```
-2. Call `read_file` on EVERY downloaded image in `job.image_paths`. Read `job.brief`, `job.max_part_sec`, `job.feedback_history` (ALL cumulative feedbacks from `v1`, `v2`, ... — NEVER regress any prior version fix!), AND EVERY item in `memory.rules` (`memory.do`, `memory.dont`, `memory.tune` — active distilled global Memory rules curated by the user). Read the actual user intent in each `rule_text` carefully (even if an older rule's auto-classified polarity tag looks unusual, follow the clear intent of `rule_text`).
+2. Call `read_file` on EVERY downloaded image in `job.image_paths`. Read `job.brief`, `job.max_part_sec`, `job.feedback_history` (ALL cumulative feedbacks from `v1`, `v2`, ... — NEVER regress any prior version fix!), AND EVERY active rule in `memory.rules` (`id`, `topic`, `rule_text` — read each rule verbatim as written by the user).
 3. Write custom `scene.html` (3D WebGL/Three.js) or `sim.py` (`BaseGameSim` + `gfx3d`) into `<job.work_dir>/` obeying every applicable active Memory rule and every accumulated feedback item, with pentatonic/SFX audio, 2s visual hook, escalating mechanics, and true full-clear winner.
 
 ### Step 3: Render via Rule-Enforcement Harness (Self-debug up to 3 tries)

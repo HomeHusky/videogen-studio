@@ -995,7 +995,7 @@ function renderReviewList() {
               <div class="mem-audit-row ${!isOk && !isNa ? "is-fail" : ""}">
                 <div class="mem-audit-head">
                   <span class="mem-audit-st ${cls}">${lbl}</span>
-                  <span class="mem-audit-tag">${esc(it.polarity || "DO")} · ${esc(it.topic || "GENERAL")}</span>
+                  <span class="mem-audit-tag">${esc(TOPIC_LABELS[it.topic] || it.topic || "✦ Chung")}</span>
                 </div>
                 <div class="mem-audit-rule">${esc(it.rule_text || it.id)}</div>
                 ${it.note ? `<div class="mem-audit-note">${esc(it.note)}</div>` : ""}
@@ -1699,27 +1699,24 @@ function renderMemoryView() {
 
   let list = state.memoryRules || [];
   if (state.memFilter === "CONFLICT") list = list.filter(r => r.conflict_flag);
-  else if (state.memFilter !== "ALL") list = list.filter(r => r.polarity === state.memFilter);
+  else if (state.memFilter !== "ALL") list = list.filter(r => (r.topic || "GENERAL") === state.memFilter);
 
   if (!list.length) {
     rulesWrap.innerHTML = `
       <div class="empty">
         <h3>Chưa có quy tắc Memory nào</h3>
-        <p>Mỗi khi bạn bấm <strong>Chưa đồng ý</strong> và ghi feedback ở tab Duyệt, bấm <strong>✦ Tổng hợp Feedback</strong> tại đây để gom thành bộ quy tắc Đúng / Sai cho mọi Agent.</p>
+        <p>Mỗi khi bạn bấm <strong>Chưa đồng ý</strong> và ghi feedback ở tab Duyệt, bấm <strong>✦ Tổng hợp</strong> tại đây để gom thành bộ quy tắc cho mọi Agent.</p>
       </div>`;
   } else {
     rulesWrap.innerHTML = list.map(r => {
-      const polBadge = r.polarity === "DO"
-        ? `<span class="pill ok">✓ Đúng / Nên giữ</span>`
-        : (r.polarity === "DONT" ? `<span class="pill danger">✕ Sai / Cần tránh</span>` : `<span class="pill warn">⚙ Tinh chỉnh</span>`);
       const topicLbl = TOPIC_LABELS[r.topic] || TOPIC_LABELS.GENERAL;
       return `
         <div class="mem-card ${r.active ? "" : "is-muted"}">
           <div class="mem-card-top">
             <div class="mem-badges">
-              ${polBadge}
-              <span class="pill">${topicLbl}</span>
+              <span class="pill ${r.active ? "brand" : ""}">${topicLbl}</span>
               <span class="pill mono">×${r.evidence_count || 1}</span>
+              ${r.active ? `<span class="pill ok">Đang áp</span>` : `<span class="pill">Tạm tắt</span>`}
             </div>
             <div class="mem-actions">
               <button type="button" class="btn-chip" onclick="openMemoryRuleModal('${esc(r.id)}')">${ICO.edit}<span>Sửa</span></button>
@@ -1790,8 +1787,7 @@ function openMemoryRuleModal(ruleId = null) {
   state.editingMemoryRuleId = ruleId;
   const rule = ruleId ? (state.memoryRules || []).find(r => r.id === ruleId) : null;
   document.getElementById("mem-modal-title").textContent = rule ? "Sửa quy tắc Memory" : "Thêm quy tắc Memory";
-  document.getElementById("mem-polarity").value = rule ? rule.polarity : "DO";
-  document.getElementById("mem-topic").value = rule ? rule.topic : "VISUAL";
+  document.getElementById("mem-topic").value = rule ? (rule.topic || "GENERAL") : "VISUAL";
   document.getElementById("mem-rule-text").value = rule ? rule.rule_text : "";
   document.getElementById("mem-rationale").value = rule ? (rule.rationale || "") : "";
   openModal("memory-rule-modal");
@@ -1801,7 +1797,6 @@ async function saveMemoryRule(btnEl) {
   const rule_text = document.getElementById("mem-rule-text").value.trim();
   if (!rule_text) return toast("Nhập nội dung quy tắc.");
   const payload = {
-    polarity: document.getElementById("mem-polarity").value,
     topic: document.getElementById("mem-topic").value,
     rule_text,
     rationale: document.getElementById("mem-rationale").value.trim(),

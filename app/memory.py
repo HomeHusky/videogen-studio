@@ -14,27 +14,6 @@ _STOPWORDS = {
     "clip", "phan", "doan", "can", "nen", "phai",
 }
 
-_DONT_CUES = (
-    "khong ", "ko ", "k ", "dung ", "tranh ", "bo ", "cam ", "xau", "sida", "loi ",
-    "sai ", "mat ", "thieu ", "roi ", "cham qua", "nhanh qua", "qua dai", "qua ngan",
-    "qua nhanh", "qua cham", "qua nho", "qua to", "bi cat", "bi che", "bi lech",
-    "bi mat", "khong giong", "khac hinh", "don't", "dont", "avoid", "never", "ugly",
-    "wrong", "broken", "bad ", "remove", "stop ",
-)
-
-_TUNE_CUES = (
-    "tang ", "giam ", "them ", "chinh ", "doi ", "sua ", "to hon", "nho hon",
-    "ro hon", "ro net", "nhanh hon", "cham hon", "kich tinh", "manh hon", "muot hon",
-    "sang hon", "toi hon", "gan hon", "xa hon", "canh giua", "dieu chinh",
-    "faster", "slower", "louder", "brighter", "bigger", "smaller", "tune", "adjust",
-)
-
-_DO_CUES = (
-    "dep", "tot", "chuan", "dung ", "giu ", "giu nguyen", "giong hinh", "giong anh",
-    "phai ", "nen ", "luon ", "hop ly", "ok ", "on ", "xuat sac", "clear", "3d",
-    "keep", "must", "always", "good", "great", "match reference",
-)
-
 _TOPIC_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
     ("VISUAL", (
         "3d", "2d", "do hoa", "anh goc", "hinh", "mau", "anh sang", "bloom", "bong",
@@ -113,21 +92,6 @@ def _split_clauses(text: str) -> list[str]:
     return out
 
 
-def _classify_polarity(clause: str) -> str:
-    f = f" {_fold(clause)} "
-    dont_hits = sum(1 for kw in _DONT_CUES if kw in f)
-    tune_hits = sum(1 for kw in _TUNE_CUES if kw in f)
-    do_hits = sum(1 for kw in _DO_CUES if kw in f)
-
-    if dont_hits > 0 and dont_hits >= do_hits:
-        return "DONT"
-    if tune_hits > 0 and tune_hits >= do_hits:
-        return "TUNE"
-    if do_hits > 0:
-        return "DO"
-    return "TUNE"
-
-
 def _classify_topic(clause: str) -> str:
     f = f" {_fold(clause)} "
     best_topic = "GENERAL"
@@ -140,28 +104,26 @@ def _classify_topic(clause: str) -> str:
     return best_topic
 
 
-def _has_semantic_conflict(clause_a: str, pol_a: str, topic_a: str, clause_b: str, pol_b: str, topic_b: str) -> bool:
+def _has_semantic_conflict(clause_a: str, topic_a: str, clause_b: str, topic_b: str) -> bool:
     if topic_a != topic_b:
         return False
-    fa, fb = _fold(clause_a), _fold(clause_b)
+    fa, fb = f" {_fold(clause_a)} ", f" {_fold(clause_b)} "
     # Opposite directional words on the same topic
     for w1, w2 in _OPPOSITE_PAIRS:
-        if (w1 in fa and w2 in fb) or (w2 in fa and w1 in fb):
+        p1, p2 = f" {w1} ", f" {w2} "
+        if (p1 in fa and p2 in fb) or (p2 in fa and p1 in fb):
             if _similarity(clause_a, clause_b) >= 0.25 or topic_a in ("PHYSICS", "VISUAL", "ENDING"):
                 return True
-    # High overlap with opposite DO vs DONT polarity
-    if {pol_a, pol_b} == {"DO", "DONT"} and _similarity(clause_a, clause_b) >= 0.42:
-        return True
     return False
 
 
 def consolidate_feedbacks(reprocess_all: bool = False) -> dict[str, Any]:
     """
-    Distills raw user feedbacks into clean, deduplicated claude-mem style memory rules:
-    - Groups into DO (Đúng / Nên giữ), DONT (Sai / Cần tránh), TUNE (Tinh chỉnh)
+    Distills raw user feedbacks into clean, deduplicated topic-tagged memory rules:
+    - Keeps user wording verbatim without error-prone DO/DONT/TUNE auto-labeling
     - Tags by domain (VISUAL, PHYSICS, AUDIO, ENDING, TEXT, GENERAL)
     - Merges duplicate observations and increments evidence_count
-    - Flags contradicting rules so the user can review and keep the right preference
+    - Flags contradicting directional rules so the user can review and keep the right preference
     """
     entries = db.list_feedback_entries(status=None if reprocess_all else "NEW", limit=300)
     if not entries:
@@ -186,16 +148,13 @@ def consolidate_feedbacks(reprocess_all: bool = False) -> dict[str, Any]:
         clauses = _split_clauses(fb.get("feedback_text") or "")
 
         for clause in clauses:
-            pol = _classify_polarity(clause)
             topic = _classify_topic(clause)
 
-            # 1. Check duplicate/similar rule of same polarity (NEVER merge semantic opposites!)
+            # 1. Check duplicate/similar rule (NEVER merge semantic opposites!)
             best_match: dict[str, Any] | None = None
             best_sim = 0.0
             for r in existing_rules:
-                if r["polarity"] != pol:
-                    continue
-                if _has_semantic_conflict(clause, pol, topic, r["rule_text"], r["polarity"], r["topic"]):
+                if _has_semantic_conflict(clause, topic, r["rule_text"], r["topic"]):
                     continue
                 sim = _similarity(clause, r["rule_text"])
                 if sim > best_sim:
@@ -227,7 +186,7 @@ def consolidate_feedbacks(reprocess_all: bool = False) -> dict[str, Any]:
             for r in existing_rules:
                 if not r.get("active"):
                     continue
-                if _has_semantic_conflict(clause, pol, topic, r["rule_text"], r["polarity"], r["topic"]):
+                if _has_semantic_conflict(clause, topic, r["rule_text"], r["topic"]):
                     conflict_with = r
                     break
 
@@ -245,7 +204,6 @@ def consolidate_feedbacks(reprocess_all: bool = False) -> dict[str, Any]:
                 conflict_with["conflict_flag"] = True
 
             new_rule = db.create_memory_rule(
-                polarity=pol,
                 topic=topic,
                 rule_text=clause,
                 rationale=rationale,

@@ -1417,9 +1417,6 @@ def _build_memory_payload() -> dict[str, Any]:
             "total_feedbacks": len(feedbacks),
             "active_rules": sum(1 for r in rules if r.get("active")),
             "total_rules": len(rules),
-            "do_count": sum(1 for r in rules if r.get("active") and r.get("polarity") == "DO"),
-            "dont_count": sum(1 for r in rules if r.get("active") and r.get("polarity") == "DONT"),
-            "tune_count": sum(1 for r in rules if r.get("active") and r.get("polarity") == "TUNE"),
             "conflict_count": sum(1 for r in rules if r.get("conflict_flag")),
         },
     }
@@ -1441,7 +1438,6 @@ def api_consolidate_memory(req: ConsolidateReq | None = None):
 
 
 class MemoryRuleCreateReq(BaseModel):
-    polarity: str = "DO"  # DO | DONT | TUNE
     topic: str = "GENERAL"  # VISUAL | PHYSICS | AUDIO | ENDING | TEXT | GENERAL
     rule_text: str
     rationale: str = ""
@@ -1452,7 +1448,6 @@ def api_create_memory_rule(req: MemoryRuleCreateReq):
     if not req.rule_text.strip():
         raise HTTPException(400, "Nội dung quy tắc không được để trống")
     rule = db.create_memory_rule(
-        polarity=req.polarity,
         topic=req.topic,
         rule_text=req.rule_text.strip(),
         rationale=req.rationale.strip() or "Quy tắc do người dùng thêm trực tiếp",
@@ -1461,7 +1456,6 @@ def api_create_memory_rule(req: MemoryRuleCreateReq):
 
 
 class MemoryRulePatchReq(BaseModel):
-    polarity: str | None = None
     topic: str | None = None
     rule_text: str | None = None
     rationale: str | None = None

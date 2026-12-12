@@ -1446,7 +1446,6 @@ def list_memory_rules(active_only: bool = False) -> list[dict[str, Any]]:
 
 
 def create_memory_rule(
-    polarity: str,
     topic: str,
     rule_text: str,
     rationale: str = "",
@@ -1454,12 +1453,13 @@ def create_memory_rule(
     source_feedback_ids: list[str] | None = None,
     conflict_flag: bool = False,
     active: bool = True,
+    polarity: str = "RULE",
 ) -> dict[str, Any]:
     rid = new_id("mem")
     now = utc_now()
-    pol = (polarity or "DO").upper()
-    if pol not in ("DO", "DONT", "TUNE"):
-        pol = "DO"
+    pol = (polarity or "RULE").upper()
+    if pol not in ("RULE", "DO", "DONT", "TUNE"):
+        pol = "RULE"
     top = (topic or "GENERAL").upper()
     with get_conn() as conn:
         conn.execute(
@@ -1524,13 +1524,9 @@ def delete_memory_rule(rule_id: str) -> None:
 def get_active_memory_digest() -> dict[str, Any]:
     rules = list_memory_rules(active_only=True)
     return {
-        "do": [r["rule_text"] for r in rules if r["polarity"] == "DO"],
-        "dont": [r["rule_text"] for r in rules if r["polarity"] == "DONT"],
-        "tune": [r["rule_text"] for r in rules if r["polarity"] == "TUNE"],
         "rules": [
             {
                 "id": r["id"],
-                "polarity": r["polarity"],
                 "topic": r["topic"],
                 "rule_text": r["rule_text"],
                 "evidence_count": r["evidence_count"],

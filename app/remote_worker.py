@@ -366,7 +366,6 @@ def evaluate_memory_audit(
 
         items.append({
             "id": rid,
-            "polarity": str(rule.get("polarity") or "DO").upper(),
             "topic": str(rule.get("topic") or "GENERAL").upper(),
             "rule_text": str(rule.get("rule_text") or ""),
             "status": status,
