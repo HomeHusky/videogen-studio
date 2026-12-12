@@ -619,7 +619,7 @@ function renderAgents() {
     return;
   }
 
-  const sig = state.agents.map(a => `${a.id}:${a.name}:${a.live_status}:${a.schedule_enabled}:${a.schedule_time}:${a.quota?.gemini_5h ?? ""}:${a.quota?.gemini_weekly ?? ""}:${a.quota?.used_5h ?? ""}:${a.quota?.limit_5h ?? ""}:${a.quota?.used_7d ?? ""}:${a.quota?.limit_7d ?? ""}:${a.quota?.exhausted ? 1 : 0}`).join("|");
+  const sig = state.agents.map(a => `${a.id}:${a.name}:${a.live_status}:${a.schedule_enabled}:${a.schedule_time}:${a.quota?.gemini_5h ?? ""}:${a.quota?.gemini_weekly ?? ""}`).join("|");
   if (listEl.dataset.sig === sig) return;
   listEl.dataset.sig = sig;
 
@@ -628,23 +628,13 @@ function renderAgents() {
     const cls = a.live_status === "AVAILABLE" ? "ok" : (a.live_status === "BUSY" ? "brand" : "");
     const label = a.live_status === "AVAILABLE" ? (isCloud ? "☁ Cloud Online" : "Sẵn sàng") : (a.live_status === "BUSY" ? "Đang chạy" : "Offline");
     const seen = a.seconds_since_seen < 60 ? `${a.seconds_since_seen}s` : `${Math.round(a.seconds_since_seen / 60)}p`;
-    const qs = getAgentQuotaSummary(a);
-    let quotaText = "";
-    if (qs) {
-      if (qs.isEstimated) {
-        quotaText = qs.exhausted
-          ? `Hết quota${qs.reset ? ` (hồi ${qs.reset})` : ""} · 5h: ${qs.used5}/${qs.lim5}`
-          : `5h còn ${qs.rem5}/${qs.lim5} (${qs.g5}%)${qs.reset ? ` · hồi ${qs.reset}` : ""} · 7n còn ${qs.rem7}/${qs.lim7}`;
-      } else {
-        quotaText = qs.exhausted
-          ? `Hết quota${qs.reset ? ` (reset ${qs.reset})` : ""}`
-          : `5h ${qs.g5}%${qs.reset ? ` (${qs.reset})` : ""} · Tuần ${qs.gw}%`;
-      }
-    }
+    const qs = !isCloud ? getAgentQuotaSummary(a) : null;
     const quotaHtml = qs ? `
       <div class="quota-mini">
         <div class="quota-bar ${qs.cls}"><span style="width:${Math.max(4, qs.eff)}%"></span></div>
-        <span class="mono" style="${qs.exhausted ? "color:var(--danger);font-weight:700;" : ""}">${quotaText}</span>
+        <span class="mono" style="${qs.exhausted ? "color:var(--danger);font-weight:700;" : ""}">
+          ${qs.exhausted ? `Hết quota${qs.reset ? ` (reset ${qs.reset})` : ""}` : `5h ${qs.g5}%${qs.reset ? ` (${qs.reset})` : ""} · Tuần ${qs.gw}%`}
+        </span>
       </div>` : "";
     const subMeta = a.custom_name && a.raw_name && a.custom_name !== a.raw_name
       ? `${a.id} · ${a.hostname || a.raw_name} · ${seen} trước`
@@ -662,7 +652,7 @@ function renderAgents() {
             </div>
           </div>
           <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;flex-wrap:wrap;">
-            <button type="button" class="btn-chip" onclick="openAgentEditModal('${esc(a.id)}')" title="Đổi tên theo email & chỉnh định mức quota">${ICO.edit}<span>Sửa</span></button>
+            <button type="button" class="btn-chip" onclick="openAgentEditModal('${esc(a.id)}')" title="Đổi tên theo email">${ICO.edit}<span>Đổi tên</span></button>
             ${isCloud
               ? `<span class="pill mono">Giờ chẵn</span>`
               : `<button type="button" class="btn btn-primary btn-sm" ${a.live_status === "OFFLINE" ? 'disabled title="Agent đang offline"' : ""} onclick="triggerAgentNow('${esc(a.id)}', this)">${a.live_status === "OFFLINE" ? "Offline" : "Chạy PC"}</button>`}
@@ -679,76 +669,25 @@ function openAgentEditModal(agentId) {
   const ag = state.agents.find(a => a.id === agentId);
   if (!ag) return;
   state.editingAgentId = agentId;
-  const isCloud = ag.kind === "antigravity_cloud";
-  const titleEl = document.getElementById("ag-edit-title");
-  if (titleEl) titleEl.textContent = isCloud ? "Đổi tên Email & Quota Cloud" : "Đổi tên Engine";
   const nameEl = document.getElementById("ag-edit-name");
   if (nameEl) nameEl.value = ag.custom_name || ag.name || "";
-  const cloudBox = document.getElementById("ag-edit-cloud-quota");
-  if (cloudBox) cloudBox.style.display = isCloud ? "flex" : "none";
-  if (isCloud) {
-    const l5 = document.getElementById("ag-edit-lim5");
-    const l7 = document.getElementById("ag-edit-lim7");
-    if (l5) l5.value = ag.quota_limit_5h || ag.quota?.limit_5h || 6;
-    if (l7) l7.value = ag.quota_limit_weekly || ag.quota?.limit_7d || 35;
-    const exBtn = document.getElementById("btn-ag-mark-exhausted");
-    if (exBtn) {
-      const isEx = !!ag.quota?.manual_exhausted;
-      exBtn.textContent = isEx ? "Gỡ báo hết quota" : "Đánh dấu hết quota (5h)";
-      exBtn.dataset.mode = isEx ? "clear" : "exhaust";
-    }
-  }
   openModal("agent-edit-modal");
-  setTimeout(() => nameEl?.focus(), 60);
-}
-
-function applyCloudQuotaPreset(lim5, lim7) {
-  const l5 = document.getElementById("ag-edit-lim5");
-  const l7 = document.getElementById("ag-edit-lim7");
-  if (l5) l5.value = lim5;
-  if (l7) l7.value = lim7;
+  setTimeout(() => { nameEl?.focus(); nameEl?.select?.(); }, 60);
 }
 
 async function saveAgentProfile(btnEl) {
   const aid = state.editingAgentId;
   if (!aid) return;
-  const ag = state.agents.find(a => a.id === aid);
   const custom_name = (document.getElementById("ag-edit-name")?.value || "").trim();
-  const payload = { custom_name };
-  if (ag && ag.kind === "antigravity_cloud") {
-    payload.quota_limit_5h = Math.max(1, Number(document.getElementById("ag-edit-lim5")?.value || 6));
-    payload.quota_limit_weekly = Math.max(1, Number(document.getElementById("ag-edit-lim7")?.value || 35));
-  }
   await withActionLock(`agent-edit:${aid}`, btnEl, "Đang lưu...", async () => {
     try {
       await api(`/api/agents/${encodeURIComponent(aid)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ custom_name }),
       });
       closeModal("agent-edit-modal");
-      toast(custom_name ? `Đã cập nhật Engine: ${custom_name}` : "Đã cập nhật Engine.");
-      await refreshAll();
-    } catch (e) { toast(e.message); }
-  });
-}
-
-async function quickAgentQuotaAction(kind, btnEl) {
-  const aid = state.editingAgentId;
-  if (!aid) return;
-  const mode = kind === "exhaust" ? (btnEl?.dataset?.mode || "exhaust") : "reset";
-  const payload = mode === "reset"
-    ? { reset_usage_5h: true }
-    : (mode === "clear" ? { mark_exhausted: false } : { mark_exhausted: true });
-  await withActionLock(`agent-quota:${aid}`, btnEl, "Đang cập nhật...", async () => {
-    try {
-      await api(`/api/agents/${encodeURIComponent(aid)}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      closeModal("agent-edit-modal");
-      toast(mode === "reset" ? "Đã đặt lại bộ đếm 5h về 0." : (mode === "clear" ? "Đã gỡ cảnh báo hết quota." : "Đã đánh dấu hết quota trong 5h."));
+      toast(custom_name ? `Đã đổi tên Engine: ${custom_name}` : "Đã cập nhật tên Engine.");
       await refreshAll();
     } catch (e) { toast(e.message); }
   });
@@ -2269,25 +2208,22 @@ function buildIntakePrompt(batchName) {
     auto_run: false,
     items: [
       {
-        title: "Tên game (EN/VI ngắn gọn)",
-        brief: "Mô tả luật chơi tiếng Việt, đối kháng giữa các phe, cách thắng rõ ràng và điểm cao trào...",
+        title: "...",
+        brief: "...",
         max_part_sec: 45,
         images: [
           { url: "https://..." },
-          { filename: "concept.png", base64: "data:image/png;base64,..." },
+          { filename: "ref.png", base64: "data:image/png;base64,..." },
         ],
       },
     ],
   });
   return [
-    "Bạn là trợ lý lên chiến lược & kịch bản game short-video cho VideoGen Studio (HusVeo).",
-    "Khi tôi chốt ý tưởng game (kèm ảnh minh họa nếu có), hãy đẩy thẳng vào hàng chờ Ý tưởng bằng HTTP POST:",
-    `- Endpoint: POST ${base}/api/intake/ideas`,
-    `- Header: X-API-Key: ${key} (hoặc Authorization: Bearer ${key})`,
-    "- Content-Type: application/json",
-    `- JSON mẫu: ${sampleJson}`,
-    `- Xem danh sách batch & trạng thái hiện tại: GET ${base}/api/intake/status`,
-    "Quy tắc nội dung: brief viết tiếng Việt dễ hiểu, nhưng tên phe / chữ hiển thị trong video phải thiết kế theo hướng 100% tiếng Anh, có bên thắng rõ ràng (tự clear thật, không cắt ngang theo đồng hồ).",
+    `POST ${base}/api/intake/ideas`,
+    `Header: X-API-Key: ${key}`,
+    "Content-Type: application/json",
+    `Body JSON: ${sampleJson}`,
+    `GET ${base}/api/intake/status`,
   ].join("\n");
 }
 

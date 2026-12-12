@@ -755,14 +755,11 @@ def api_get_settings():
     effective_intake_key = (s.get("intake_api_key") or "").strip() or WORKER_API_TOKEN
     s["intake_effective_key"] = effective_intake_key
     s["intake_ai_prompt"] = (
-        "Bạn là trợ lý lên chiến lược & kịch bản game short-video cho VideoGen Studio.\n"
-        "Khi tôi chốt ý tưởng game (kèm ảnh minh họa nếu có), hãy đẩy thẳng vào hàng chờ lịch chạy bằng HTTP POST:\n"
-        f"- Endpoint: POST {PUBLIC_APP_URL}/api/intake/ideas\n"
-        f"- Header: X-API-Key: {effective_intake_key} (hoặc Authorization: Bearer {effective_intake_key})\n"
-        "- Content-Type: application/json\n"
-        '- JSON mẫu: {"batch_name":"Batch AI","auto_run":false,"items":[{"title":"Tên game","brief":"Mô tả luật chơi tiếng Việt, đối kháng, có bên thắng, cao trào...","max_part_sec":45,"images":[{"url":"https://..."},{"filename":"concept.png","base64":"data:image/png;base64,..."}]}]}\n'
-        f"- Xem danh sách batch & trạng thái hiện tại: GET {PUBLIC_APP_URL}/api/intake/status\n"
-        "Quy tắc nội dung: brief viết tiếng Việt dễ hiểu, nhưng tên phe/chữ trong game thiết kế theo hướng xuất video 100% tiếng Anh và luôn có bên thắng rõ ràng."
+        f"POST {PUBLIC_APP_URL}/api/intake/ideas\n"
+        f"Header: X-API-Key: {effective_intake_key}\n"
+        "Content-Type: application/json\n"
+        'Body JSON: {"batch_name":"Batch AI","auto_run":false,"items":[{"title":"...","brief":"...","max_part_sec":45,"images":[{"url":"https://..."},{"filename":"ref.png","base64":"data:image/png;base64,..."}]}]}\n'
+        f"GET {PUBLIC_APP_URL}/api/intake/status"
     )
     s["raw_imports_dir"] = str(RAW_IMPORTS_DIR)
     s["schedule_prompt"] = (

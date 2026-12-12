@@ -1070,69 +1070,6 @@ def _hydrate_agent(row: dict[str, Any], usage: dict[str, Any] | None = None) -> 
         d["live_status"] = "BUSY"
     else:
         d["live_status"] = "AVAILABLE"
-
-    # Compute estimated rolling 5h/7d quota for Cloud Engines when live CLI quota is unavailable
-    has_live_quota = isinstance(d["quota"], dict) and (
-        d["quota"].get("gemini_5h") is not None or d["quota"].get("gemini_weekly") is not None
-    )
-    if d.get("kind") == "antigravity_cloud" and not has_live_quota:
-        st = usage or {}
-        used_5h = int(st.get("used_5h") or 0)
-        used_7d = int(st.get("used_7d") or 0)
-        rem_5h = max(0, limit_5h - used_5h)
-        rem_7d = max(0, limit_7d - used_7d)
-        pct_5h = round(rem_5h * 100 / limit_5h)
-        pct_7d = round(rem_7d * 100 / limit_7d)
-
-        reset_5h: str | None = None
-        if st.get("oldest_5h"):
-            try:
-                odt = datetime.fromisoformat(st["oldest_5h"])
-                if odt.tzinfo is None:
-                    odt = odt.replace(tzinfo=timezone.utc)
-                reset_5h = (odt + timedelta(hours=5)).isoformat()
-            except Exception:
-                reset_5h = None
-
-        reset_7d: str | None = None
-        if st.get("oldest_7d"):
-            try:
-                odt7 = datetime.fromisoformat(st["oldest_7d"])
-                if odt7.tzinfo is None:
-                    odt7 = odt7.replace(tzinfo=timezone.utc)
-                reset_7d = (odt7 + timedelta(days=7)).isoformat()
-            except Exception:
-                reset_7d = None
-
-        manual_exhausted = False
-        ex_until = str(d.get("quota_exhausted_until") or "").strip()
-        if ex_until:
-            try:
-                ex_dt = datetime.fromisoformat(ex_until)
-                if ex_dt.tzinfo is None:
-                    ex_dt = ex_dt.replace(tzinfo=timezone.utc)
-                if ex_dt > now_dt:
-                    manual_exhausted = True
-                    reset_5h = ex_dt.isoformat()
-            except Exception:
-                pass
-
-        is_exhausted = manual_exhausted or pct_5h <= 0 or pct_7d <= 0
-        d["quota"] = {
-            "source": "estimated_cloud",
-            "gemini_5h": 0 if manual_exhausted else pct_5h,
-            "gemini_weekly": pct_7d,
-            "gemini_5h_reset": reset_5h,
-            "gemini_weekly_reset": reset_7d,
-            "used_5h": used_5h,
-            "limit_5h": limit_5h,
-            "remaining_5h": 0 if manual_exhausted else rem_5h,
-            "used_7d": used_7d,
-            "limit_7d": limit_7d,
-            "remaining_7d": rem_7d,
-            "exhausted": is_exhausted,
-            "manual_exhausted": manual_exhausted,
-        }
     return d
 
 
