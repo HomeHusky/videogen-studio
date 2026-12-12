@@ -317,7 +317,22 @@ function getAgentQuotaSummary(a) {
   const eff = Math.min(g5, gw);
   const reset = g5 <= gw ? formatResetHHMM(q.gemini_5h_reset) : formatResetHHMM(q.gemini_weekly_reset);
   const cls = eff <= 0 ? "danger" : (eff <= 20 ? "warn" : "ok");
-  return { g5, gw, eff, reset, cls, exhausted: !!q.exhausted || eff <= 0 };
+  return {
+    g5,
+    gw,
+    eff,
+    reset,
+    cls,
+    exhausted: !!q.exhausted || eff <= 0,
+    isEstimated: q.source === "estimated_cloud",
+    used5: q.used_5h ?? 0,
+    lim5: q.limit_5h ?? a?.quota_limit_5h ?? 6,
+    rem5: q.remaining_5h ?? Math.max(0, (q.limit_5h ?? 6) - (q.used_5h ?? 0)),
+    used7: q.used_7d ?? 0,
+    lim7: q.limit_7d ?? a?.quota_limit_weekly ?? 35,
+    rem7: q.remaining_7d ?? Math.max(0, (q.limit_7d ?? 35) - (q.used_7d ?? 0)),
+    manualExhausted: !!q.manual_exhausted,
+  };
 }
 
 function renderCounts() {
@@ -556,7 +571,7 @@ function renderAgents() {
     return;
   }
 
-  const sig = state.agents.map(a => `${a.id}:${a.live_status}:${a.schedule_enabled}:${a.schedule_time}:${a.quota?.gemini_5h ?? ""}:${a.quota?.gemini_weekly ?? ""}`).join("|");
+  const sig = state.agents.map(a => `${a.id}:${a.name}:${a.live_status}:${a.schedule_enabled}:${a.schedule_time}:${a.quota?.gemini_5h ?? ""}:${a.quota?.gemini_weekly ?? ""}:${a.quota?.used_5h ?? ""}:${a.quota?.limit_5h ?? ""}:${a.quota?.used_7d ?? ""}:${a.quota?.limit_7d ?? ""}:${a.quota?.exhausted ? 1 : 0}`).join("|");
   if (listEl.dataset.sig === sig) return;
   listEl.dataset.sig = sig;
 
@@ -566,13 +581,26 @@ function renderAgents() {
     const label = a.live_status === "AVAILABLE" ? (isCloud ? "☁ Cloud Online" : "Sẵn sàng") : (a.live_status === "BUSY" ? "Đang chạy" : "Offline");
     const seen = a.seconds_since_seen < 60 ? `${a.seconds_since_seen}s` : `${Math.round(a.seconds_since_seen / 60)}p`;
     const qs = getAgentQuotaSummary(a);
+    let quotaText = "";
+    if (qs) {
+      if (qs.isEstimated) {
+        quotaText = qs.exhausted
+          ? `Hết quota${qs.reset ? ` (hồi ${qs.reset})` : ""} · 5h: ${qs.used5}/${qs.lim5}`
+          : `5h còn ${qs.rem5}/${qs.lim5} (${qs.g5}%)${qs.reset ? ` · hồi ${qs.reset}` : ""} · 7n còn ${qs.rem7}/${qs.lim7}`;
+      } else {
+        quotaText = qs.exhausted
+          ? `Hết quota${qs.reset ? ` (reset ${qs.reset})` : ""}`
+          : `5h ${qs.g5}%${qs.reset ? ` (${qs.reset})` : ""} · Tuần ${qs.gw}%`;
+      }
+    }
     const quotaHtml = qs ? `
       <div class="quota-mini">
         <div class="quota-bar ${qs.cls}"><span style="width:${Math.max(4, qs.eff)}%"></span></div>
-        <span class="mono" style="${qs.exhausted ? "color:var(--danger);font-weight:700;" : ""}">
-          ${qs.exhausted ? `Hết quota${qs.reset ? ` (reset ${qs.reset})` : ""}` : `5h ${qs.g5}%${qs.reset ? ` (${qs.reset})` : ""} · Tuần ${qs.gw}%`}
-        </span>
+        <span class="mono" style="${qs.exhausted ? "color:var(--danger);font-weight:700;" : ""}">${quotaText}</span>
       </div>` : "";
+    const subMeta = a.custom_name && a.raw_name && a.custom_name !== a.raw_name
+      ? `${a.id} · ${a.hostname || a.raw_name} · ${seen} trước`
+      : `${a.hostname || a.id} · ${seen} trước`;
     return `
       <div class="agent-card">
         <div class="agent-top">
@@ -582,10 +610,11 @@ function renderAgents() {
               <span class="pill ${cls}"><span class="dot"></span>${label}</span>
             </div>
             <div class="mono" style="font-size:11px;color:var(--quiet);margin-top:2px;">
-              ${esc(a.hostname || a.id)} · ${seen} trước
+              ${esc(subMeta)}
             </div>
           </div>
-          <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;">
+          <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;flex-wrap:wrap;">
+            <button type="button" class="btn-chip" onclick="openAgentEditModal('${esc(a.id)}')" title="Đổi tên theo email & chỉnh định mức quota">${ICO.edit}<span>Sửa</span></button>
             ${isCloud
               ? `<span class="pill mono">Giờ chẵn</span>`
               : `<button type="button" class="btn btn-primary btn-sm" ${a.live_status === "OFFLINE" ? 'disabled title="Agent đang offline"' : ""} onclick="triggerAgentNow('${esc(a.id)}', this)">${a.live_status === "OFFLINE" ? "Offline" : "Chạy PC"}</button>`}
@@ -596,6 +625,85 @@ function renderAgents() {
       </div>
     `;
   }).join("");
+}
+
+function openAgentEditModal(agentId) {
+  const ag = state.agents.find(a => a.id === agentId);
+  if (!ag) return;
+  state.editingAgentId = agentId;
+  const isCloud = ag.kind === "antigravity_cloud";
+  const titleEl = document.getElementById("ag-edit-title");
+  if (titleEl) titleEl.textContent = isCloud ? "Đổi tên Email & Quota Cloud" : "Đổi tên Engine";
+  const nameEl = document.getElementById("ag-edit-name");
+  if (nameEl) nameEl.value = ag.custom_name || ag.name || "";
+  const cloudBox = document.getElementById("ag-edit-cloud-quota");
+  if (cloudBox) cloudBox.style.display = isCloud ? "flex" : "none";
+  if (isCloud) {
+    const l5 = document.getElementById("ag-edit-lim5");
+    const l7 = document.getElementById("ag-edit-lim7");
+    if (l5) l5.value = ag.quota_limit_5h || ag.quota?.limit_5h || 6;
+    if (l7) l7.value = ag.quota_limit_weekly || ag.quota?.limit_7d || 35;
+    const exBtn = document.getElementById("btn-ag-mark-exhausted");
+    if (exBtn) {
+      const isEx = !!ag.quota?.manual_exhausted;
+      exBtn.textContent = isEx ? "Gỡ báo hết quota" : "Đánh dấu hết quota (5h)";
+      exBtn.dataset.mode = isEx ? "clear" : "exhaust";
+    }
+  }
+  openModal("agent-edit-modal");
+  setTimeout(() => nameEl?.focus(), 60);
+}
+
+function applyCloudQuotaPreset(lim5, lim7) {
+  const l5 = document.getElementById("ag-edit-lim5");
+  const l7 = document.getElementById("ag-edit-lim7");
+  if (l5) l5.value = lim5;
+  if (l7) l7.value = lim7;
+}
+
+async function saveAgentProfile(btnEl) {
+  const aid = state.editingAgentId;
+  if (!aid) return;
+  const ag = state.agents.find(a => a.id === aid);
+  const custom_name = (document.getElementById("ag-edit-name")?.value || "").trim();
+  const payload = { custom_name };
+  if (ag && ag.kind === "antigravity_cloud") {
+    payload.quota_limit_5h = Math.max(1, Number(document.getElementById("ag-edit-lim5")?.value || 6));
+    payload.quota_limit_weekly = Math.max(1, Number(document.getElementById("ag-edit-lim7")?.value || 35));
+  }
+  await withActionLock(`agent-edit:${aid}`, btnEl, "Đang lưu...", async () => {
+    try {
+      await api(`/api/agents/${encodeURIComponent(aid)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      closeModal("agent-edit-modal");
+      toast(custom_name ? `Đã cập nhật Engine: ${custom_name}` : "Đã cập nhật Engine.");
+      await refreshAll();
+    } catch (e) { toast(e.message); }
+  });
+}
+
+async function quickAgentQuotaAction(kind, btnEl) {
+  const aid = state.editingAgentId;
+  if (!aid) return;
+  const mode = kind === "exhaust" ? (btnEl?.dataset?.mode || "exhaust") : "reset";
+  const payload = mode === "reset"
+    ? { reset_usage_5h: true }
+    : (mode === "clear" ? { mark_exhausted: false } : { mark_exhausted: true });
+  await withActionLock(`agent-quota:${aid}`, btnEl, "Đang cập nhật...", async () => {
+    try {
+      await api(`/api/agents/${encodeURIComponent(aid)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      closeModal("agent-edit-modal");
+      toast(mode === "reset" ? "Đã đặt lại bộ đếm 5h về 0." : (mode === "clear" ? "Đã gỡ cảnh báo hết quota." : "Đã đánh dấu hết quota trong 5h."));
+      await refreshAll();
+    } catch (e) { toast(e.message); }
+  });
 }
 
 async function saveAgentSchedule(agentId) {
@@ -1994,16 +2102,22 @@ async function copyText(txt) {
 function openCloudWizard() {
   const cloudCount = state.agents.filter(a => a.kind === "antigravity_cloud").length;
   const inp = document.getElementById("cw-name");
-  if (inp) inp.value = `Cloud-Acc-${cloudCount + 1}`;
+  if (inp) {
+    inp.value = "";
+    inp.placeholder = `VD: acc${cloudCount + 1}@gmail.com`;
+  }
   const repoEl = document.getElementById("cw-repo");
   if (repoEl && state.settings.cloud_repo_url) repoEl.textContent = state.settings.cloud_repo_url;
   refreshCloudWizardPrompt();
   openModal("cloud-wizard-modal");
+  setTimeout(() => inp?.focus(), 60);
 }
 
 function refreshCloudWizardPrompt() {
-  const raw = (document.getElementById("cw-name")?.value || "Cloud-Acc-1").trim() || "Cloud-Acc-1";
-  const slug = raw.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "cloud-acc-1";
+  const cloudCount = state.agents.filter(a => a.kind === "antigravity_cloud").length;
+  const fallback = `Cloud-Acc-${cloudCount + 1}`;
+  const raw = ((document.getElementById("cw-name")?.value || fallback).trim() || fallback).replace(/"/g, "");
+  const slug = raw.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || `cloud-acc-${cloudCount + 1}`;
   const cmd = `Run Mode A (One-Shot Cloud Poll) in .agents/skills/run-video-batch/SKILL.md: call \`uv run python -m app.remote_worker cloud-check --worker-id ${slug} --name "${raw}"\`, stop immediately if should_run is false, otherwise process queued jobs and call \`uv run python -m app.remote_worker cloud-done <command_id> --worker-id ${slug}\``;
   const el = document.getElementById("cw-cmd");
   if (el) el.textContent = cmd;

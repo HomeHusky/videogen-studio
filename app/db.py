@@ -291,6 +291,15 @@ def init_db() -> None:
             updated_at TEXT NOT NULL
         )
         """,
+        """
+        CREATE TABLE IF NOT EXISTS agent_usage_events (
+            id TEXT PRIMARY KEY,
+            agent_id TEXT NOT NULL,
+            job_id TEXT,
+            event_type TEXT NOT NULL DEFAULT 'render',
+            created_at TEXT NOT NULL
+        )
+        """,
     ]
 
     with get_conn() as conn:
@@ -321,8 +330,15 @@ def init_db() -> None:
                 conn.execute(f"ALTER TABLE publish_tasks ADD COLUMN {col_name} {col_def}")
 
         agent_cols = _existing_columns(conn, "agents")
-        if "quota_json" not in agent_cols:
-            conn.execute("ALTER TABLE agents ADD COLUMN quota_json TEXT NOT NULL DEFAULT '{}'")
+        for col_name, col_def in [
+            ("quota_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ("custom_name", "TEXT"),
+            ("quota_limit_5h", "INTEGER NOT NULL DEFAULT 6"),
+            ("quota_limit_weekly", "INTEGER NOT NULL DEFAULT 35"),
+            ("quota_exhausted_until", "TEXT"),
+        ]:
+            if col_name not in agent_cols:
+                conn.execute(f"ALTER TABLE agents ADD COLUMN {col_name} {col_def}")
 
         # Seed default built-in video sources if none exist
         cnt = conn.fetchone("SELECT COUNT(*) AS c FROM video_sources")
@@ -729,6 +745,10 @@ def claim_next_job(
             "UPDATE jobs SET status = 'CLAIMED', claimed_by = ?, lease_until = ?, updated_at = ? WHERE id = ?",
             (worker_id, lease_until, now, row["id"]),
         )
+        conn.execute(
+            "INSERT INTO agent_usage_events(id, agent_id, job_id, event_type, created_at) VALUES (?, ?, ?, 'render', ?)",
+            (new_id("use"), worker_id, row["id"], now),
+        )
         updated = conn.fetchone("SELECT * FROM jobs WHERE id = ?", (row["id"],))
         assert updated is not None
         return _hydrate_job(conn, updated)
@@ -923,6 +943,46 @@ def update_publish_task(task_id: str, **kwargs: Any) -> None:
 
 # --- Connected Agents Registry & Command Queue (Manual Run + Per-Agent Schedule) ---
 
+def _get_agent_usage_map(conn: _Conn, agent_id: str | None = None) -> dict[str, dict[str, Any]]:
+    """Aggregate rolling 5-hour and 7-day render usage counts per agent_id."""
+    now_dt = datetime.now(timezone.utc)
+    cutoff_7d = (now_dt - timedelta(days=7)).isoformat()
+    cutoff_5h = (now_dt - timedelta(hours=5)).isoformat()
+    if agent_id:
+        rows = conn.fetchall(
+            "SELECT agent_id, created_at FROM agent_usage_events WHERE agent_id = ? AND created_at >= ? ORDER BY created_at ASC",
+            (agent_id, cutoff_7d),
+        )
+    else:
+        rows = conn.fetchall(
+            "SELECT agent_id, created_at FROM agent_usage_events WHERE created_at >= ? ORDER BY created_at ASC",
+            (cutoff_7d,),
+        )
+    out: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        aid = str(r["agent_id"])
+        ts = str(r["created_at"] or "")
+        st = out.setdefault(aid, {"used_5h": 0, "used_7d": 0, "oldest_5h": None, "oldest_7d": None})
+        st["used_7d"] += 1
+        if st["oldest_7d"] is None:
+            st["oldest_7d"] = ts
+        if ts >= cutoff_5h:
+            st["used_5h"] += 1
+            if st["oldest_5h"] is None:
+                st["oldest_5h"] = ts
+    return out
+
+
+def record_agent_usage(agent_id: str, job_id: str | None = None, event_type: str = "render") -> None:
+    if not (agent_id or "").strip():
+        return
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT INTO agent_usage_events(id, agent_id, job_id, event_type, created_at) VALUES (?, ?, ?, ?, ?)",
+            (new_id("use"), agent_id.strip(), job_id, event_type, utc_now()),
+        )
+
+
 def upsert_agent_heartbeat(
     agent_id: str,
     name: str,
@@ -970,10 +1030,11 @@ def upsert_agent_heartbeat(
                 (agent_id, name, kind, hostname, caps_json, state, current_job_id, now, q_json or "{}", now),
             )
         row = conn.fetchone("SELECT * FROM agents WHERE id = ?", (agent_id,))
-    return _hydrate_agent(row) if row else {}
+        usage = _get_agent_usage_map(conn, agent_id).get(agent_id)
+    return _hydrate_agent(row, usage) if row else {}
 
 
-def _hydrate_agent(row: dict[str, Any]) -> dict[str, Any]:
+def _hydrate_agent(row: dict[str, Any], usage: dict[str, Any] | None = None) -> dict[str, Any]:
     d = dict(row)
     d["capabilities"] = json.loads(d.pop("capabilities_json", "[]") or "[]")
     try:
@@ -981,11 +1042,24 @@ def _hydrate_agent(row: dict[str, Any]) -> dict[str, Any]:
     except Exception:
         d["quota"] = {}
     d["schedule_enabled"] = bool(d.get("schedule_enabled"))
+    raw_name = str(d.get("name") or d.get("id") or "")
+    custom_name = str(d.get("custom_name") or "").strip()
+    d["raw_name"] = raw_name
+    d["custom_name"] = custom_name
+    if custom_name:
+        d["name"] = custom_name
+
+    limit_5h = max(1, int(d.get("quota_limit_5h") or 6))
+    limit_7d = max(1, int(d.get("quota_limit_weekly") or 35))
+    d["quota_limit_5h"] = limit_5h
+    d["quota_limit_weekly"] = limit_7d
+
+    now_dt = datetime.now(timezone.utc)
     try:
         last_dt = datetime.fromisoformat(d["last_seen_at"])
         if last_dt.tzinfo is None:
             last_dt = last_dt.replace(tzinfo=timezone.utc)
-        age_sec = max(0, int((datetime.now(timezone.utc) - last_dt).total_seconds()))
+        age_sec = max(0, int((now_dt - last_dt).total_seconds()))
     except Exception:
         age_sec = 9999
     d["seconds_since_seen"] = age_sec
@@ -996,19 +1070,137 @@ def _hydrate_agent(row: dict[str, Any]) -> dict[str, Any]:
         d["live_status"] = "BUSY"
     else:
         d["live_status"] = "AVAILABLE"
+
+    # Compute estimated rolling 5h/7d quota for Cloud Engines when live CLI quota is unavailable
+    has_live_quota = isinstance(d["quota"], dict) and (
+        d["quota"].get("gemini_5h") is not None or d["quota"].get("gemini_weekly") is not None
+    )
+    if d.get("kind") == "antigravity_cloud" and not has_live_quota:
+        st = usage or {}
+        used_5h = int(st.get("used_5h") or 0)
+        used_7d = int(st.get("used_7d") or 0)
+        rem_5h = max(0, limit_5h - used_5h)
+        rem_7d = max(0, limit_7d - used_7d)
+        pct_5h = round(rem_5h * 100 / limit_5h)
+        pct_7d = round(rem_7d * 100 / limit_7d)
+
+        reset_5h: str | None = None
+        if st.get("oldest_5h"):
+            try:
+                odt = datetime.fromisoformat(st["oldest_5h"])
+                if odt.tzinfo is None:
+                    odt = odt.replace(tzinfo=timezone.utc)
+                reset_5h = (odt + timedelta(hours=5)).isoformat()
+            except Exception:
+                reset_5h = None
+
+        reset_7d: str | None = None
+        if st.get("oldest_7d"):
+            try:
+                odt7 = datetime.fromisoformat(st["oldest_7d"])
+                if odt7.tzinfo is None:
+                    odt7 = odt7.replace(tzinfo=timezone.utc)
+                reset_7d = (odt7 + timedelta(days=7)).isoformat()
+            except Exception:
+                reset_7d = None
+
+        manual_exhausted = False
+        ex_until = str(d.get("quota_exhausted_until") or "").strip()
+        if ex_until:
+            try:
+                ex_dt = datetime.fromisoformat(ex_until)
+                if ex_dt.tzinfo is None:
+                    ex_dt = ex_dt.replace(tzinfo=timezone.utc)
+                if ex_dt > now_dt:
+                    manual_exhausted = True
+                    reset_5h = ex_dt.isoformat()
+            except Exception:
+                pass
+
+        is_exhausted = manual_exhausted or pct_5h <= 0 or pct_7d <= 0
+        d["quota"] = {
+            "source": "estimated_cloud",
+            "gemini_5h": 0 if manual_exhausted else pct_5h,
+            "gemini_weekly": pct_7d,
+            "gemini_5h_reset": reset_5h,
+            "gemini_weekly_reset": reset_7d,
+            "used_5h": used_5h,
+            "limit_5h": limit_5h,
+            "remaining_5h": 0 if manual_exhausted else rem_5h,
+            "used_7d": used_7d,
+            "limit_7d": limit_7d,
+            "remaining_7d": rem_7d,
+            "exhausted": is_exhausted,
+            "manual_exhausted": manual_exhausted,
+        }
     return d
 
 
 def list_agents() -> list[dict[str, Any]]:
     with get_conn() as conn:
         rows = conn.fetchall("SELECT * FROM agents ORDER BY last_seen_at DESC")
-    return [_hydrate_agent(r) for r in rows]
+        umap = _get_agent_usage_map(conn)
+    return [_hydrate_agent(r, umap.get(str(r["id"]))) for r in rows]
 
 
 def get_agent(agent_id: str) -> dict[str, Any] | None:
     with get_conn() as conn:
         row = conn.fetchone("SELECT * FROM agents WHERE id = ?", (agent_id,))
-    return _hydrate_agent(row) if row else None
+        usage = _get_agent_usage_map(conn, agent_id).get(agent_id) if row else None
+    return _hydrate_agent(row, usage) if row else None
+
+
+def update_agent_profile(
+    agent_id: str,
+    custom_name: str | None = None,
+    quota_limit_5h: int | None = None,
+    quota_limit_weekly: int | None = None,
+    mark_exhausted: bool | None = None,
+    reset_usage_5h: bool = False,
+) -> dict[str, Any] | None:
+    sets: list[str] = []
+    vals: list[Any] = []
+    if custom_name is not None:
+        cleaned = custom_name.strip()
+        sets.append("custom_name = ?")
+        vals.append(cleaned if cleaned else None)
+    if quota_limit_5h is not None:
+        sets.append("quota_limit_5h = ?")
+        vals.append(max(1, min(200, int(quota_limit_5h))))
+    if quota_limit_weekly is not None:
+        sets.append("quota_limit_weekly = ?")
+        vals.append(max(1, min(1000, int(quota_limit_weekly))))
+    if mark_exhausted is True:
+        sets.append("quota_exhausted_until = ?")
+        vals.append((datetime.now(timezone.utc) + timedelta(hours=5)).isoformat())
+    elif mark_exhausted is False or reset_usage_5h:
+        sets.append("quota_exhausted_until = ?")
+        vals.append(None)
+
+    with get_conn() as conn:
+        existing = conn.fetchone("SELECT id FROM agents WHERE id = ?", (agent_id,))
+        if not existing:
+            return None
+        if sets:
+            vals.append(agent_id)
+            conn.execute(f"UPDATE agents SET {', '.join(sets)} WHERE id = ?", vals)
+        if reset_usage_5h:
+            cutoff_5h = (datetime.now(timezone.utc) - timedelta(hours=5)).isoformat()
+            conn.execute(
+                "DELETE FROM agent_usage_events WHERE agent_id = ? AND created_at >= ?",
+                (agent_id, cutoff_5h),
+            )
+        row = conn.fetchone("SELECT * FROM agents WHERE id = ?", (agent_id,))
+        usage = _get_agent_usage_map(conn, agent_id).get(agent_id)
+    return _hydrate_agent(row, usage) if row else None
+
+
+def mark_agent_quota_exhausted(agent_id: str, hours: float = 5.0) -> None:
+    if not (agent_id or "").strip():
+        return
+    until = (datetime.now(timezone.utc) + timedelta(hours=max(0.5, float(hours)))).isoformat()
+    with get_conn() as conn:
+        conn.execute("UPDATE agents SET quota_exhausted_until = ? WHERE id = ?", (until, agent_id.strip()))
 
 
 def update_agent_schedule(
@@ -1029,7 +1221,8 @@ def update_agent_schedule(
                 (1 if schedule_enabled else 0, schedule_time.strip(), agent_id),
             )
         row = conn.fetchone("SELECT * FROM agents WHERE id = ?", (agent_id,))
-    return _hydrate_agent(row) if row else None
+        usage = _get_agent_usage_map(conn, agent_id).get(agent_id) if row else None
+    return _hydrate_agent(row, usage) if row else None
 
 
 def mark_agent_scheduled_today(agent_id: str, date_str: str) -> None:
@@ -1039,6 +1232,7 @@ def mark_agent_scheduled_today(agent_id: str, date_str: str) -> None:
 
 def delete_agent(agent_id: str) -> None:
     with get_conn() as conn:
+        conn.execute("DELETE FROM agent_usage_events WHERE agent_id = ?", (agent_id,))
         conn.execute("DELETE FROM agents WHERE id = ?", (agent_id,))
 
 

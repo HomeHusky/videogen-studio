@@ -887,12 +887,12 @@
         <div class="w-step">
           <div class="w-num">1</div>
           <div class="w-body">
-            <div class="w-title">Đặt tên Engine &amp; mở Antigravity bằng account Google mới</div>
+            <div class="w-title">Nhập Email tài khoản Google (tên Engine) &amp; mở Antigravity</div>
             <div style="display:flex;gap:8px;align-items:center;margin-top:6px;">
-              <input id="cw-name" type="text" value="Cloud-Acc-2" oninput="refreshCloudWizardPrompt()" placeholder="VD: Cloud-Acc-2" />
+              <input id="cw-name" type="text" value="" oninput="refreshCloudWizardPrompt()" placeholder="VD: myaccount@gmail.com" />
               <a class="btn btn-sm" href="https://antigravity.google.com" target="_blank">Mở Web ↗</a>
             </div>
-            <div class="muted-sm">Mở trên Profile Chrome khác / trình duyệt ẩn danh rồi đăng nhập Google Pro mới.</div>
+            <div class="muted-sm">Đặt đúng theo email để dễ theo dõi quota từng tài khoản. Mở trên Profile Chrome khác / ẩn danh rồi đăng nhập Google Pro mới.</div>
           </div>
         </div>
 
@@ -923,7 +923,7 @@
           <div class="w-num">4</div>
           <div class="w-body">
             <div class="w-title">Menu trái → <strong>Automations</strong> → bấm <strong>+ New</strong> (KHÔNG gõ vào khung chat)</div>
-            <div class="muted-sm" style="margin-top:4px;">Tên: đặt trùng tên Engine (VD: <code>VideoGen Cloud - Cloud-Acc-1</code>) · Repo: <code>HomeHusky/videogen-studio</code> · Trigger: <strong>Every hour</strong> · Dán Prompt bên dưới rồi bấm <strong>Create</strong>:</div>
+            <div class="muted-sm" style="margin-top:4px;">Tên: đặt trùng email (VD: <code>VideoGen - myaccount@gmail.com</code>) · Repo: <code>HomeHusky/videogen-studio</code> · Trigger: <strong>Every hour</strong> · Dán Prompt bên dưới rồi bấm <strong>Create</strong>:</div>
             <div id="cw-cmd" class="code-snippet" style="margin-top:6px;max-height:84px;overflow:auto;"></div>
             <div style="display:flex;gap:8px;align-items:center;margin-top:6px;flex-wrap:wrap;">
               <button type="button" class="btn btn-ink btn-sm" onclick="copyText(document.getElementById('cw-cmd').textContent)">Copy Prompt cho Automations</button>
@@ -931,6 +931,49 @@
             </div>
           </div>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: EDIT AGENT DISPLAY NAME (EMAIL) & CLOUD QUOTA -->
+  <div id="agent-edit-modal" class="modal-bg" onclick="if(event.target===this) closeModal('agent-edit-modal')">
+    <div class="modal">
+      <h3 id="ag-edit-title" style="margin:0 0 10px;">Sửa tên Engine &amp; Quota</h3>
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        <div>
+          <label class="field-label" for="ag-edit-name">Tên hiển thị / Email tài khoản</label>
+          <input id="ag-edit-name" type="text" placeholder="VD: myaccount@gmail.com" />
+          <div class="muted-sm" style="margin-top:4px;">Tên này được giữ cố định trong ứng dụng, không bị ghi đè khi Cloud đồng bộ giờ chẵn.</div>
+        </div>
+
+        <div id="ag-edit-cloud-quota" style="display:flex;flex-direction:column;gap:10px;padding-top:6px;border-top:1px solid var(--line);">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <span class="field-label" style="margin:0;">Định mức ước tính (Cloud)</span>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="btn-chip" onclick="applyCloudQuotaPreset(3, 15)">Free (3/5h)</button>
+              <button type="button" class="btn-chip" onclick="applyCloudQuotaPreset(6, 35)">Pro (6/5h)</button>
+              <button type="button" class="btn-chip" onclick="applyCloudQuotaPreset(15, 90)">Ultra (15/5h)</button>
+            </div>
+          </div>
+          <div class="field-row-2">
+            <div>
+              <label class="field-label" for="ag-edit-lim5">Số video / 5 giờ</label>
+              <input id="ag-edit-lim5" type="number" min="1" max="200" value="6" />
+            </div>
+            <div>
+              <label class="field-label" for="ag-edit-lim7">Số video / 7 ngày</label>
+              <input id="ag-edit-lim7" type="number" min="1" max="1000" value="35" />
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" id="btn-ag-mark-exhausted" class="btn btn-sm" onclick="quickAgentQuotaAction('exhaust', this)">Đánh dấu hết quota (5h)</button>
+            <button type="button" id="btn-ag-reset-5h" class="btn btn-sm" onclick="quickAgentQuotaAction('reset', this)">Đặt lại lượt 5h về 0</button>
+          </div>
+        </div>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
+        <button type="button" class="btn btn-ghost" onclick="closeModal('agent-edit-modal')">Hủy</button>
+        <button type="button" id="btn-save-agent-edit" class="btn btn-primary" onclick="saveAgentProfile(this)">Lưu thay đổi</button>
       </div>
     </div>
   </div>

@@ -1175,9 +1175,12 @@ def api_cloud_dispatch_complete(cmd_id: str, req: CloudCompleteReq | None = None
     if req and req.worker_id:
         ag = db.get_agent(req.worker_id)
         if ag:
+            low_msg = msg.lower()
+            if st.upper() == "FAILED" and any(k in low_msg for k in ("quota", "rate limit", "429", "exhausted", "hết quota")):
+                db.mark_agent_quota_exhausted(ag["id"], hours=5.0)
             db.upsert_agent_heartbeat(
                 agent_id=ag["id"],
-                name=ag["name"],
+                name=ag.get("raw_name") or ag["name"],
                 kind=ag.get("kind") or "antigravity_cloud",
                 hostname=ag.get("hostname") or "Antigravity Cloud (Every hour)",
                 capabilities=ag.get("capabilities") or ["antigravity_code", "cloud"],
@@ -1229,6 +1232,29 @@ class AgentScheduleReq(BaseModel):
 @app.post("/api/agents/{agent_id}/schedule")
 def api_agent_schedule(agent_id: str, req: AgentScheduleReq):
     ag = db.update_agent_schedule(agent_id, req.schedule_enabled, req.schedule_time)
+    if not ag:
+        raise HTTPException(404, "Agent not found")
+    return {"ok": True, "agent": ag}
+
+
+class AgentProfilePatchReq(BaseModel):
+    custom_name: str | None = None
+    quota_limit_5h: int | None = None
+    quota_limit_weekly: int | None = None
+    mark_exhausted: bool | None = None
+    reset_usage_5h: bool = False
+
+
+@app.patch("/api/agents/{agent_id}")
+def api_patch_agent(agent_id: str, req: AgentProfilePatchReq):
+    ag = db.update_agent_profile(
+        agent_id=agent_id,
+        custom_name=req.custom_name,
+        quota_limit_5h=req.quota_limit_5h,
+        quota_limit_weekly=req.quota_limit_weekly,
+        mark_exhausted=req.mark_exhausted,
+        reset_usage_5h=req.reset_usage_5h,
+    )
     if not ag:
         raise HTTPException(404, "Agent not found")
     return {"ok": True, "agent": ag}
