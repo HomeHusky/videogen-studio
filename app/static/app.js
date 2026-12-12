@@ -816,12 +816,19 @@ function toggleChannel(accId) {
 function renderBatchSelect() {
   const sel = document.getElementById("batch-select");
   const compSel = document.getElementById("composer-batch-select");
+  const renBtn = document.getElementById("btn-rename-batch");
+  const delBtn = document.getElementById("btn-delete-batch");
   const totalJobs = state.jobs.length;
   if (!state.batches.length) {
     if (sel) sel.innerHTML = `<option value="__ALL__">Chưa có batch</option>`;
     if (compSel) compSel.innerHTML = `<option value="">Tự tạo batch mới</option>`;
+    if (renBtn) renBtn.style.display = "none";
+    if (delBtn) delBtn.style.display = "none";
     return;
   }
+  const hasSpecific = !!(state.selectedBatchId && state.selectedBatchId !== "__ALL__" && state.batches.some(b => b.id === state.selectedBatchId));
+  if (renBtn) renBtn.style.display = hasSpecific ? "inline-flex" : "none";
+  if (delBtn) delBtn.style.display = hasSpecific ? "inline-flex" : "none";
   if (sel) {
     sel.innerHTML = [
       `<option value="__ALL__" ${state.selectedBatchId === "__ALL__" ? "selected" : ""}>Tất cả Batch · gom nhóm (${totalJobs})</option>`,
@@ -1000,9 +1007,9 @@ function renderJobsList() {
               <span class="muted-sm mono">${bJobs.length} video</span>
             </div>
             <div class="batch-group-actions" onclick="event.stopPropagation()">
-              ${localOk && qCnt > 0 ? `<button type="button" class="btn-chip primary" onclick="runBatchById('${b.id}', this)" title="Chạy batch này trên PC ngay">${ICO.play}<span>Chạy</span></button>` : ""}
-              <button type="button" class="icon-chip" onclick="renameBatchPrompt('${b.id}', ${JSON.stringify(b.name)})" title="Đổi tên batch" aria-label="Đổi tên batch">${ICO.edit}</button>
-              <button type="button" class="icon-chip danger" onclick="deleteBatchConfirm('${b.id}', ${JSON.stringify(b.name)}, ${bJobs.length})" title="Xóa batch" aria-label="Xóa batch">${ICO.trash}</button>
+              ${localOk && qCnt > 0 ? `<button type="button" class="btn-chip primary" onclick="event.preventDefault(); event.stopPropagation(); runBatchById('${esc(b.id)}', this)" title="Chạy batch này trên PC ngay">${ICO.play}<span>Chạy</span></button>` : ""}
+              <button type="button" class="btn-chip" onclick="renameBatchById('${esc(b.id)}', event)" title="Đổi tên batch" aria-label="Đổi tên batch">${ICO.edit}<span>Sửa tên</span></button>
+              <button type="button" class="icon-chip danger" onclick="deleteBatchById('${esc(b.id)}', event)" title="Xóa batch" aria-label="Xóa batch">${ICO.trash}</button>
             </div>
           </summary>
           <div class="batch-group-body">
@@ -1529,12 +1536,41 @@ async function deleteJob(jobId) {
   );
 }
 
+function renameBatchById(batchId, ev) {
+  if (ev) { ev.preventDefault(); ev.stopPropagation(); }
+  const b = state.batches.find(x => x.id === batchId);
+  if (!b) return toast("Không tìm thấy batch.");
+  renameBatchPrompt(b.id, b.name);
+}
+
+function deleteBatchById(batchId, ev) {
+  if (ev) { ev.preventDefault(); ev.stopPropagation(); }
+  const b = state.batches.find(x => x.id === batchId);
+  if (!b) return toast("Không tìm thấy batch.");
+  const cnt = state.jobs.filter(j => j.batch_id === b.id).length;
+  deleteBatchConfirm(b.id, b.name, cnt);
+}
+
+function renameSelectedBatch() {
+  if (!state.selectedBatchId || state.selectedBatchId === "__ALL__") {
+    return toast("Hãy chọn 1 batch cụ thể để đổi tên.");
+  }
+  renameBatchById(state.selectedBatchId);
+}
+
+function deleteSelectedBatch() {
+  if (!state.selectedBatchId || state.selectedBatchId === "__ALL__") {
+    return toast("Hãy chọn 1 batch cụ thể để xóa.");
+  }
+  deleteBatchById(state.selectedBatchId);
+}
+
 function renameBatchPrompt(batchId, currentName) {
   state.renameBatchId = batchId;
   const inp = document.getElementById("rename-batch-input");
   if (inp) inp.value = currentName || "";
   openModal("rename-batch-modal");
-  setTimeout(() => inp?.focus(), 60);
+  setTimeout(() => { inp?.focus(); inp?.select?.(); }, 60);
 }
 
 async function confirmRenameBatch(btnEl) {
@@ -2096,8 +2132,25 @@ async function publishNow(taskId, btnEl) {
 }
 
 async function copyText(txt) {
-  try { await navigator.clipboard.writeText(txt); toast("Đã copy."); }
-  catch { toast("Không copy được tự động."); }
+  try {
+    await navigator.clipboard.writeText(txt);
+    toast("Đã copy.");
+    return;
+  } catch {}
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = txt;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    toast(ok ? "Đã copy." : "Không copy được tự động.");
+  } catch {
+    toast("Không copy được tự động.");
+  }
 }
 function openCloudWizard() {
   const cloudCount = state.agents.filter(a => a.kind === "antigravity_cloud").length;
@@ -2131,9 +2184,89 @@ function copyCloudEnv() {
 function copySchedulePrompt() {
   if (state.settings.schedule_prompt) copyText(state.settings.schedule_prompt);
 }
-function copyIntakePrompt() {
-  if (state.settings.intake_ai_prompt) copyText(state.settings.intake_ai_prompt);
+function getLiveAppOrigin() {
+  const loc = window.location.origin || "";
+  if (loc && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(loc)) {
+    return loc.replace(/\/+$/, "");
+  }
+  return (state.settings.public_app_url || loc || "https://videogen-studio.onrender.com").replace(/\/+$/, "");
 }
+
+function getLiveIntakeEndpoint() {
+  return `${getLiveAppOrigin()}/api/intake/ideas`;
+}
+
+function getLiveIntakeOpenApiUrl() {
+  return `${getLiveAppOrigin()}/api/intake/openapi.json`;
+}
+
+function getDefaultIntakeBatchName() {
+  if (state.selectedBatchId && state.selectedBatchId !== "__ALL__") {
+    const b = state.batches.find(x => x.id === state.selectedBatchId);
+    if (b && b.name) return b.name;
+  }
+  return state.batches[0]?.name || "Batch AI";
+}
+
+function buildIntakePrompt(batchName) {
+  const base = getLiveAppOrigin();
+  const key = document.getElementById("set-intake-key")?.value.trim() || state.settings.intake_effective_key || "<API_KEY>";
+  const bName = (batchName || getDefaultIntakeBatchName() || "Batch AI").trim();
+  const sampleJson = JSON.stringify({
+    batch_name: bName,
+    auto_run: false,
+    items: [
+      {
+        title: "Tên game (EN/VI ngắn gọn)",
+        brief: "Mô tả luật chơi tiếng Việt, đối kháng giữa các phe, cách thắng rõ ràng và điểm cao trào...",
+        max_part_sec: 45,
+        images: [
+          { url: "https://..." },
+          { filename: "concept.png", base64: "data:image/png;base64,..." },
+        ],
+      },
+    ],
+  });
+  return [
+    "Bạn là trợ lý lên chiến lược & kịch bản game short-video cho VideoGen Studio (HusVeo).",
+    "Khi tôi chốt ý tưởng game (kèm ảnh minh họa nếu có), hãy đẩy thẳng vào hàng chờ Ý tưởng bằng HTTP POST:",
+    `- Endpoint: POST ${base}/api/intake/ideas`,
+    `- Header: X-API-Key: ${key} (hoặc Authorization: Bearer ${key})`,
+    "- Content-Type: application/json",
+    `- JSON mẫu: ${sampleJson}`,
+    `- Xem danh sách batch & trạng thái hiện tại: GET ${base}/api/intake/status`,
+    "Quy tắc nội dung: brief viết tiếng Việt dễ hiểu, nhưng tên phe / chữ hiển thị trong video phải thiết kế theo hướng 100% tiếng Anh, có bên thắng rõ ràng (tự clear thật, không cắt ngang theo đồng hồ).",
+  ].join("\n");
+}
+
+function copyIntakePrompt() {
+  const txt = buildIntakePrompt(getDefaultIntakeBatchName());
+  copyText(txt);
+}
+
+function openIntakePromptModal() {
+  const inp = document.getElementById("intake-modal-batch");
+  const dl = document.getElementById("intake-batch-datalist");
+  if (dl) {
+    dl.innerHTML = (state.batches || []).map(b => `<option value="${esc(b.name)}"></option>`).join("");
+  }
+  if (inp) inp.value = getDefaultIntakeBatchName();
+  refreshIntakePromptModal();
+  openModal("intake-prompt-modal");
+}
+
+function refreshIntakePromptModal() {
+  const bName = document.getElementById("intake-modal-batch")?.value || getDefaultIntakeBatchName();
+  const ta = document.getElementById("intake-modal-prompt");
+  if (ta) ta.value = buildIntakePrompt(bName);
+}
+
+function copyIntakePromptFromModal() {
+  const ta = document.getElementById("intake-modal-prompt");
+  const txt = ta?.value || buildIntakePrompt(getDefaultIntakeBatchName());
+  copyText(txt);
+}
+
 function copyIntakeKey() {
   const k = document.getElementById("set-intake-key")?.value.trim() || state.settings.intake_effective_key || "";
   if (k) copyText(k);

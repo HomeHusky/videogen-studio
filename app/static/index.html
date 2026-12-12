@@ -60,6 +60,12 @@
           <button type="button" class="icon-btn ctrl-square" onclick="openNewBatchModal()" title="Tạo batch mới" aria-label="Tạo batch mới">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14M5 12h14"/></svg>
           </button>
+          <button type="button" id="btn-rename-batch" class="icon-btn ctrl-square" style="display:none;" onclick="renameSelectedBatch()" title="Đổi tên batch đang chọn" aria-label="Đổi tên batch đang chọn">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+          </button>
+          <button type="button" id="btn-delete-batch" class="icon-btn ctrl-square danger-icon" style="display:none;" onclick="deleteSelectedBatch()" title="Xóa batch đang chọn" aria-label="Xóa batch đang chọn">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>
+          </button>
         </div>
 
         <div class="control-pair" id="pc-run-pair">
@@ -78,6 +84,18 @@
           <span id="hourly-countdown-txt">☁ Lượt tự render giờ chẵn tiếp theo...</span>
         </div>
         <span id="hourly-countdown-pill" class="pill mono">--p</span>
+      </div>
+
+      <!-- Quick Copy Prompt for External AI (ChatGPT / Gemini / Claude) -->
+      <div class="intake-quick-bar">
+        <div class="intake-quick-left">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/></svg>
+          <span>Prompt cho AI ngoài đẩy ý tưởng vào hàng chờ</span>
+        </div>
+        <div class="intake-quick-actions">
+          <button type="button" class="btn btn-primary btn-sm" onclick="copyIntakePrompt()">Copy Prompt AI</button>
+          <button type="button" class="btn btn-sm" onclick="openIntakePromptModal()">Xem &amp; chọn Batch</button>
+        </div>
       </div>
 
       <!-- Mobile Trigger for Collapsible Composer (Hidden on Desktop) -->
@@ -657,13 +675,43 @@
   <div id="rename-batch-modal" class="modal-bg" onclick="if(event.target===this) closeModal('rename-batch-modal')">
     <div class="modal">
       <h3 style="margin:0;">Đổi tên batch</h3>
-      <input id="rename-batch-input" type="text" placeholder="Nhập tên batch mới..." style="margin-top:10px;" />
+      <input id="rename-batch-input" type="text" placeholder="Nhập tên batch mới..." style="margin-top:10px;" onkeydown="if(event.key==='Enter'){event.preventDefault();confirmRenameBatch(document.getElementById('btn-confirm-rename-batch'));}" />
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">
         <button type="button" class="btn btn-ghost" onclick="closeModal('rename-batch-modal')">Hủy</button>
         <button type="button" id="btn-confirm-rename-batch" class="btn btn-primary" onclick="confirmRenameBatch(this)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"/></svg>
           <span>Lưu tên mới</span>
         </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: COPY PROMPT FOR EXTERNAL AI (INTAKE API) -->
+  <div id="intake-prompt-modal" class="modal-bg" onclick="if(event.target===this) closeModal('intake-prompt-modal')">
+    <div class="modal">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+        <h3 style="margin:0;">Prompt cho AI ngoài đẩy ý tưởng</h3>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="closeModal('intake-prompt-modal')">Đóng</button>
+      </div>
+      <p class="muted-sm" style="margin:0 0 10px;">Dán prompt này vào ChatGPT, Gemini, Claude hoặc n8n. Khi bạn chốt kịch bản &amp; ảnh, AI sẽ tự gửi thẳng vào hàng chờ Ý tưởng.</p>
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        <div>
+          <label class="field-label" for="intake-modal-batch">Batch đích mặc định</label>
+          <input id="intake-modal-batch" type="text" placeholder="VD: Batch AI" oninput="refreshIntakePromptModal()" list="intake-batch-datalist" />
+          <datalist id="intake-batch-datalist"></datalist>
+        </div>
+        <div>
+          <label class="field-label" for="intake-modal-prompt">Nội dung Prompt (đã gắn sẵn Endpoint + API Key)</label>
+          <textarea id="intake-modal-prompt" readonly style="min-height:190px;font-family:var(--font-mono);font-size:11.5px;line-height:1.45;"></textarea>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between;">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm" onclick="copyText(getLiveIntakeEndpoint())">Copy Endpoint</button>
+            <button type="button" class="btn btn-sm" onclick="copyIntakeKey()">Copy API Key</button>
+            <button type="button" class="text-link" onclick="copyText(getLiveIntakeOpenApiUrl())">Copy OpenAPI URL</button>
+          </div>
+          <button type="button" class="btn btn-primary" onclick="copyIntakePromptFromModal()">Copy toàn bộ Prompt</button>
+        </div>
       </div>
     </div>
   </div>
