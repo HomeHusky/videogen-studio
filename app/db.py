@@ -296,6 +296,12 @@ def init_db() -> None:
         )
         """,
         """
+        CREATE TABLE IF NOT EXISTS muse_connector (
+            id INTEGER PRIMARY KEY, key_hash TEXT NOT NULL, paused INTEGER NOT NULL
+        )
+        """,
+        "INSERT INTO muse_connector VALUES (1, '', 0) ON CONFLICT(id) DO NOTHING",
+        """
         CREATE TABLE IF NOT EXISTS agent_usage_events (
             id TEXT PRIMARY KEY,
             agent_id TEXT NOT NULL,
@@ -319,6 +325,7 @@ def init_db() -> None:
             ("raw_video_path", "TEXT"),
             ("claimed_by", "TEXT"),
             ("lease_until", "TEXT"),
+            ("muse_receipt", "TEXT"),
             ("target_account_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
             ("feedback_history_json", "TEXT NOT NULL DEFAULT '[]'"),
             ("video_type", "TEXT NOT NULL DEFAULT 'silent_game'"),
@@ -329,6 +336,7 @@ def init_db() -> None:
             if col_name not in job_cols:
                 conn.execute(f"ALTER TABLE jobs ADD COLUMN {col_name} {col_def}")
 
+        conn.execute("CREATE INDEX IF NOT EXISTS jobs_muse_queue ON jobs(source_mode, status, created_at)")
         pub_cols = _existing_columns(conn, "publish_tasks")
         for col_name, col_def in [
             ("account_id", "TEXT"),

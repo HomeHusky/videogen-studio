@@ -572,7 +572,14 @@
         </details>
       </div>
 
-      <!-- Clean Collapsible Accordion Sections -->
+      <details class="settings-acc">
+        <summary><div class="acc-title">Muse Cloud · <span id="muse-status"></span></div></summary>
+        <div class="acc-body">
+          <p>Mỗi prompt tạo một clip dọc 9:16 dài 10 giây, không kèm ảnh. Tối đa 6 clip mỗi lượt.</p>
+          <button type="button" class="btn btn-sm" onclick="manageMuse('rotate')">Tạo / đổi API key</button>
+          <button type="button" class="btn btn-sm" id="muse-toggle" onclick="manageMuse(state.settings.muse_paused ? 'resume' : 'pause')"></button>
+        </div>
+      </details>
       <details class="settings-acc">
         <summary>
           <div>

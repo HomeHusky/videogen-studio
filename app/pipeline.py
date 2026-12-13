@@ -193,7 +193,7 @@ def _refresh_batch_status(batch_id: str) -> None:
     jobs = db.list_jobs(batch_id=batch_id)
     if not jobs:
         return
-    running_states = {"QUEUED", "CODING", "RENDERING", "QA_REVIEW", "REPAIRING", "UPLOADING_GDRIVE"}
+    running_states = {"MUSE_RENDERING", "QUEUED", "CODING", "RENDERING", "QA_REVIEW", "REPAIRING", "UPLOADING_GDRIVE"}
     if any(j["status"] in running_states for j in jobs):
         db.update_batch_status(batch_id, "RUNNING")
     else:

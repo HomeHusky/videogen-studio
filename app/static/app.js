@@ -168,6 +168,7 @@ function renderInitialSkeletons() {
 
 const STATUS_VI = {
   QUEUED: ["Chờ chạy", ""],
+  MUSE_RENDERING: ["Muse đang tạo video", "brand"],
   CLAIMED: ["Worker đã nhận", "brand"],
   AWAITING_VIDEO: ["Chờ file .mp4", "warn"],
   CODING: ["Đang viết game...", "brand"],
@@ -369,6 +370,7 @@ async function _doRefreshAll() {
     state.jobs = jRes.jobs || [];
     state.publishTasks = pRes.tasks || [];
     state.settings = sRes || {};
+    updateMuseControls(state.settings);
     state.videoSources = vsRes.sources || [];
     state.socialAccounts = saRes.accounts || [];
     state.agents = agRes.agents || [];
@@ -878,10 +880,11 @@ function renderSourcesAndChannels() {
   const sel = document.getElementById("job-source-provider");
   if (sel) {
     const cur = sel.value || "src_antigravity";
-    const optsHtml = state.videoSources.map(s =>
+    const sources = [...state.videoSources, {id: "muse_hook", name: "Muse Cloud · 10s · 9:16 · chỉ văn bản"}];
+    const optsHtml = sources.map(s =>
       `<option value="${esc(s.id)}">${esc(s.name)}</option>`
     ).join("");
-    const valid = state.videoSources.some(s => s.id === cur) ? cur : (state.videoSources[0]?.id || "");
+    const valid = sources.some(s => s.id === cur) ? cur : (state.videoSources[0]?.id || "");
     setSelectOptionsIfChanged(sel, optsHtml, valid);
   }
   const vSel = document.getElementById("voice-source-provider");
@@ -1052,7 +1055,7 @@ function renderSingleJobRow(j) {
     ? `<img src="${j.image_urls[0]}" alt="" />`
     : esc((j.title || "H")[0].toUpperCase());
   const isDropin = j.source_mode === "external_dropin";
-  const isRunning = ["CODING", "RENDERING", "QA_REVIEW", "REPAIRING", "UPLOADING_GDRIVE"].includes(j.status);
+  const isRunning = ["MUSE_RENDERING", "CODING", "RENDERING", "QA_REVIEW", "REPAIRING", "UPLOADING_GDRIVE"].includes(j.status);
   const lastLog = j.logs && j.logs.length ? j.logs[j.logs.length - 1] : null;
   const logOpen = !!state.openLogByJob[j.id];
   const dropinOpen = !!state.openDropinByJob[j.id];
@@ -1747,7 +1750,7 @@ async function submitJob(ev) {
       state.stagedFiles = [];
       renderThumbs();
       toggleComposer(false);
-      toast("Đã thêm vào hàng chờ — Cloud sẽ tự render ở giờ chẵn tiếp theo.");
+      toast(providerId === "muse_hook" ? "Đã thêm vào hàng chờ Muse Cloud." : "Đã thêm vào hàng chờ — Cloud sẽ tự render ở giờ chẵn tiếp theo.");
       await refreshAll();
     } catch (e) { toast(e.message); }
   });
@@ -1882,6 +1885,7 @@ function openEditJob(jobId) {
   state.editNewFiles = [];
   document.getElementById("edit-job-title").value = job.title || "";
   document.getElementById("edit-job-brief").value = job.brief || "";
+  document.getElementById("edit-job-max-part").disabled = job.source_mode === "muse_hook";
   document.getElementById("edit-job-max-part").value = job.max_part_sec || 45;
   document.getElementById("edit-job-requeue").checked = ["FAILED", "QA_FAILED", "REJECTED"].includes(job.status);
   const bSel = document.getElementById("edit-job-batch");
@@ -3495,3 +3499,19 @@ renderInitialSkeletons();
 refreshAll();
 adjustPollCadence();
 setInterval(updateHourlyCountdown, 15000);
+
+function updateMuseControls(s) {
+  document.getElementById("muse-status").textContent = s.muse_paused ? "Đã tạm dừng" : s.muse_configured ? "Đã tạo key" : "Chưa tạo key";
+  document.getElementById("muse-toggle").textContent = s.muse_paused ? "Tiếp tục nhận job" : "Tạm dừng nhận job";
+}
+
+async function manageMuse(action) {
+  if (action === "rotate" && !confirm("Key cũ sẽ mất hiệu lực ngay. Tạo key mới cho Muse?")) return;
+  try {
+    const result = await api('/api/muse/manage/' + action, {
+      method: "POST", headers: {"X-Muse-Admin": "1"}
+    });
+    if (result.key) window.prompt("Chỉ hiển thị một lần. Sao chép vào trang bảo mật của Muse.", result.key);
+    await refreshAll();
+  } catch (e) { toast(e.message); }
+}

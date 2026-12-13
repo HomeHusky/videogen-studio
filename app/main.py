@@ -23,7 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel
 
-from app import auth, db, pipeline
+from app import auth, db, muse, pipeline
 from app.agents.antigravity_bridge import get_antigravity_bridge_status
 from app.agents.coder import build_external_video_prompt
 from app.config import (
@@ -53,6 +53,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="HusVeo — Autonomous Short-Video Studio", lifespan=lifespan)
+app.include_router(muse.router)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 app.mount("/media", StaticFiles(directory=str(DATA_DIR)), name="media")
 
@@ -65,6 +66,7 @@ async def auth_guard(request: Request, call_next):
         "/api/auth/login",
         "/api/auth/logout",
         "/api/health",
+        *muse.CONNECTOR_PATHS,
         "/api/webhooks/messenger",
         "/api/intake/openapi.json",
     )
@@ -479,6 +481,11 @@ async def api_create_job(
     except Exception:
         target_account_ids = []
 
+    if source_provider == "muse_hook":
+        if images or not title.strip() or not brief.strip():
+            raise HTTPException(400, "Muse cần tiêu đề và prompt văn bản, chưa hỗ trợ ảnh tham chiếu.")
+        max_part_sec = 10
+
     saved_paths: list[str] = []
     for idx, up in enumerate(images):
         if not up.filename:
@@ -489,7 +496,9 @@ async def api_create_job(
         saved_paths.append(_persist_image_bytes(raw, filename=up.filename or f"ref_{idx + 1}.jpg", kind="ref_image"))
 
     src = db.get_video_source(source_provider)
-    if src and src.get("kind") == "flow_dropin":
+    if source_provider == "muse_hook":
+        mode = "muse_hook"
+    elif src and src.get("kind") == "flow_dropin":
         mode = "external_dropin"
     elif source_mode == "external_dropin":
         mode = "external_dropin"
@@ -504,7 +513,7 @@ async def api_create_job(
         brief=brief.strip(),
         image_paths=saved_paths,
         platforms=platforms,
-        max_part_sec=max(15, min(90, int(max_part_sec))),
+        max_part_sec=10 if mode == "muse_hook" else max(15, min(90, int(max_part_sec))),
         source_mode=mode,
         source_provider=source_provider,
         target_account_ids=target_account_ids,
@@ -874,6 +883,13 @@ async def api_edit_job(
     if not title.strip() or not brief.strip():
         raise HTTPException(400, "Tên và kịch bản không được để trống")
 
+    if job["source_mode"] == "muse_hook":
+        if job["status"] == "MUSE_RENDERING" or job.get("parts"):
+            raise HTTPException(409, "Hãy tạo job mới để thay đổi video Muse đã nhận.")
+        if images:
+            raise HTTPException(400, "Muse chỉ hỗ trợ prompt văn bản.")
+        source_provider = None
+        max_part_sec = 10
     old_batch_id = job["batch_id"]
     new_batch_id = (batch_id or "").strip() or old_batch_id
     if new_batch_id != old_batch_id and not db.get_batch(new_batch_id):
@@ -912,7 +928,7 @@ async def api_edit_job(
         "title": title.strip(),
         "brief": brief.strip(),
         "batch_id": new_batch_id,
-        "max_part_sec": max(15, min(90, int(max_part_sec))),
+        "max_part_sec": 10 if job["source_mode"] == "muse_hook" else max(15, min(90, int(max_part_sec))),
         "image_paths": final_paths,
         "external_prompt": build_external_video_prompt(title.strip(), brief.strip(), int(max_part_sec)),
     }
@@ -955,6 +971,8 @@ def api_requeue_job(job_id: str):
     job = db.get_job(job_id)
     if not job:
         raise HTTPException(404, "Job not found")
+    if job["source_mode"] == "muse_hook" and (job.get("parts") or job["status"] == "MUSE_RENDERING"):
+        raise HTTPException(409, "Job Muse đang chạy hoặc đã có video.")
     db.update_job(
         job_id,
         status="QUEUED",
@@ -1021,6 +1039,10 @@ def api_publish_now(task_id: str):
 @app.get("/api/settings")
 def api_get_settings():
     s = db.get_settings()
+    with db.get_conn() as conn:
+        config = conn.fetchone("SELECT paused, key_hash FROM muse_connector WHERE id=1")
+        s["muse_paused"] = bool(config["paused"])
+        s["muse_configured"] = bool(config["key_hash"])
     s["has_gemini_key"] = bool((s.get("gemini_api_key") or "").strip())
     s["has_elevenlabs_key"] = bool((s.get("elevenlabs_api_key") or "").strip())
     s["antigravity_bridge"] = get_antigravity_bridge_status()
