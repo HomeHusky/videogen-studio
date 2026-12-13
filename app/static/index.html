@@ -563,20 +563,22 @@
         </button>
       </div>
 
-      <!-- Primary Settings Block: Muse Cloud -->
+      <!-- Primary Settings Block: Muse Cloud (Multi-Account Parallel) -->
       <div class="settings-primary">
         <div class="settings-primary-head">
           <div>
             <h3>Muse Cloud · <span id="muse-status"></span></h3>
-            <p class="muted-sm">Video dọc 9:16 dài 10–60 giây, kèm ảnh tham chiếu. Mỗi cảnh 10 giây viết thành 1 đoạn cách nhau 1 dòng trống. Tối đa 6 clip/lượt.</p>
+            <p class="muted-sm">Hỗ trợ nhiều tài khoản Muse chạy song song, tách riêng API key &amp; hạn mức quota. Mỗi cảnh 10s viết 1 đoạn cách nhau 1 dòng trống (10–60s).</p>
           </div>
           <div class="status-pills-inline">
             <span id="set-db-pill" class="pill"><span class="dot"></span>DB</span>
           </div>
         </div>
+        <div id="muse-workers-list" style="display:flex;flex-direction:column;gap:8px;"></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button type="button" class="btn btn-primary btn-sm" onclick="openQueueTools()">Giới hạn video / lượt</button>
-          <button type="button" class="btn btn-sm" onclick="manageMuse('rotate')">Tạo / đổi API key</button>
+          <button type="button" class="btn btn-primary btn-sm" onclick="addMuseWorker(this)">+ Thêm tài khoản Muse</button>
+          <button type="button" class="btn btn-sm" onclick="openMuseSetupModal()">Copy Prompt cài acc mới</button>
+          <button type="button" class="btn btn-sm" onclick="openQueueTools()">Giới hạn video / lượt</button>
           <button type="button" class="btn btn-sm" id="muse-toggle" onclick="manageMuse(state.settings.muse_paused ? 'resume' : 'pause')"></button>
         </div>
       </div>
@@ -1604,6 +1606,29 @@
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">
         <button type="button" class="btn btn-ghost" onclick="closeModal('bulk-pub-modal')">Hủy</button>
         <button type="button" id="btn-confirm-bulk-pub" class="btn btn-primary" onclick="confirmBulkPubUpdate(this)">Áp dụng</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: MUSE NEW ACCOUNT SETUP (API KEY + READY-TO-PASTE PROMPT) -->
+  <div id="muse-setup-modal" class="modal-bg" onclick="if(event.target===this) closeModal('muse-setup-modal')">
+    <div class="modal wide" style="max-width:600px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+        <h3 id="ms-title" style="margin:0;">Thiết lập tài khoản Muse mới</h3>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="closeModal('muse-setup-modal')">Đóng</button>
+      </div>
+      <div id="ms-key-wrap" style="display:none;margin-bottom:12px;padding:10px 12px;border-radius:12px;border:1px solid var(--brand);background:var(--brand-soft);">
+        <div style="font-size:12px;font-weight:700;margin-bottom:4px;">API Key riêng (chỉ hiển thị 1 lần — dán vào trang bảo mật của Muse, không dán vào chat):</div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <input id="ms-key-val" type="text" readonly class="mono" style="flex:1;" />
+          <button type="button" class="btn btn-primary btn-sm" onclick="copyText(document.getElementById('ms-key-val').value)">Copy Key</button>
+        </div>
+      </div>
+      <p class="muted-sm" style="margin:0 0 8px;">1. Chia sẻ thư mục Google Drive <strong>VideoGen_Pipeline</strong> cho tài khoản Google của Muse mới.<br />2. Dán prompt dưới đây vào chat chính của tài khoản Muse mới → nhập API Key vào trang bảo mật Muse gửi.</p>
+      <textarea id="ms-prompt" class="prompt-readonly-area" rows="12" readonly></textarea>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
+        <button type="button" class="btn btn-ghost" onclick="closeModal('muse-setup-modal')">Đóng</button>
+        <button type="button" class="btn btn-primary" onclick="copyText(document.getElementById('ms-prompt').value)">Copy Prompt cài Muse</button>
       </div>
     </div>
   </div>

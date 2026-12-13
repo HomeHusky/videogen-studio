@@ -307,6 +307,18 @@ def init_db() -> None:
         )
         """,
         """
+        CREATE TABLE IF NOT EXISTS muse_workers (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            key_hash TEXT NOT NULL,
+            paused INTEGER NOT NULL DEFAULT 0,
+            quota_paused_at TEXT,
+            worker_limit INTEGER NOT NULL DEFAULT 6,
+            last_seen_at TEXT,
+            created_at TEXT NOT NULL
+        )
+        """,
+        """
         CREATE TABLE IF NOT EXISTS agent_usage_events (
             id TEXT PRIMARY KEY,
             agent_id TEXT NOT NULL,
@@ -332,6 +344,7 @@ def init_db() -> None:
             ("lease_until", "TEXT"),
             ("muse_receipt", "TEXT"),
             ("muse_dispatch", "TEXT"),
+            ("muse_worker_id", "TEXT"),
             ("muse_versions", "TEXT NOT NULL DEFAULT '[]'"),
             ("target_account_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
             ("feedback_history_json", "TEXT NOT NULL DEFAULT '[]'"),
@@ -348,6 +361,12 @@ def init_db() -> None:
         for column in ("clip_limit", "video_limit", "worker_limit"):
             if column not in muse_cols:
                 conn.execute(f"ALTER TABLE muse_connector ADD COLUMN {column} INTEGER NOT NULL DEFAULT 6")
+        if "primary_paused" not in muse_cols:
+            conn.execute("ALTER TABLE muse_connector ADD COLUMN primary_paused INTEGER NOT NULL DEFAULT 0")
+        if "primary_quota_paused_at" not in muse_cols:
+            conn.execute("ALTER TABLE muse_connector ADD COLUMN primary_quota_paused_at TEXT")
+        if "primary_last_seen_at" not in muse_cols:
+            conn.execute("ALTER TABLE muse_connector ADD COLUMN primary_last_seen_at TEXT")
         pub_cols = _existing_columns(conn, "publish_tasks")
         for col_name, col_def in [
             ("account_id", "TEXT"),

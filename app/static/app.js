@@ -536,21 +536,23 @@ function renderCounts() {
   const ept = document.getElementById("engine-pill-txt");
   const museRendering = state.jobs.filter(j => j.status === "MUSE_RENDERING").length;
   const museQueued = state.jobs.filter(j => j.source_mode === "muse_hook" && j.status === "QUEUED").length;
+  const museWorkers = state.settings.muse_workers || [];
+  const activeMuseAccs = museWorkers.filter(w => w.configured && !w.paused).length;
   if (museRendering > 0) {
     ep.className = "pill brand";
     ept.textContent = `Muse đang tạo (${museRendering})`;
   } else if (!state.settings.muse_configured) {
     ep.className = "pill warn";
     ept.textContent = "Muse chưa kết nối";
-  } else if (state.settings.muse_paused) {
+  } else if (state.settings.muse_paused || activeMuseAccs === 0) {
     ep.className = "pill warn";
     ept.textContent = "Muse tạm dừng";
   } else if (museQueued > 0) {
     ep.className = "pill ok";
-    ept.textContent = `Muse · ${museQueued} chờ`;
+    ept.textContent = activeMuseAccs > 1 ? `Muse (${activeMuseAccs} acc) · ${museQueued} chờ` : `Muse · ${museQueued} chờ`;
   } else {
     ep.className = "pill ok";
-    ept.textContent = "Muse sẵn sàng";
+    ept.textContent = activeMuseAccs > 1 ? `Muse · ${activeMuseAccs} acc sẵn sàng` : "Muse sẵn sàng";
   }
 
   const spBox = document.getElementById("schedule-prompt-box");
@@ -1078,7 +1080,7 @@ function renderSingleJobRow(j) {
           <div class="row-head-line">
             <span class="row-title-text">${esc(j.title)}</span>
             ${pillHtml(j.status)}
-            ${j.source_mode === "muse_hook" ? `<span class="pill brand">Muse Cloud · ${clipCount(j)} clip</span>` : `<span class="muted-sm">${esc(state.videoSources.find(src => src.id === j.source_provider)?.name || j.source_provider)}</span>`}
+            ${j.source_mode === "muse_hook" ? `<span class="pill brand">Muse Cloud · ${clipCount(j)} clip${j.status === "MUSE_RENDERING" && j.muse_worker_id ? ` · ${esc((state.settings.muse_workers || []).find(w => w.id === j.muse_worker_id)?.name || j.muse_worker_id)}` : ""}</span>` : `<span class="muted-sm">${esc(state.videoSources.find(src => src.id === j.source_provider)?.name || j.source_provider)}</span>`}
           </div>
           <p class="row-brief">${esc(j.brief)}</p>
           <div class="row-meta">
@@ -4115,8 +4117,131 @@ adjustPollCadence();
 setInterval(updateHourlyCountdown, 15000);
 
 function updateMuseControls(s) {
-  document.getElementById("muse-status").textContent = s.muse_paused ? "Đã tạm dừng" : s.muse_configured ? "Đã tạo key" : "Chưa tạo key";
-  document.getElementById("muse-toggle").textContent = s.muse_paused ? "Tiếp tục nhận job" : "Tạm dừng nhận job";
+  const workers = s.muse_workers || [];
+  const activeCnt = workers.filter(w => w.configured && !w.paused).length;
+  const stEl = document.getElementById("muse-status");
+  if (stEl) {
+    stEl.textContent = s.muse_paused
+      ? "Đã tạm dừng tất cả"
+      : (s.muse_configured ? `${activeCnt}/${workers.length || 1} tài khoản sẵn sàng` : "Chưa tạo key");
+  }
+  const togEl = document.getElementById("muse-toggle");
+  if (togEl) togEl.textContent = s.muse_paused ? "Tiếp tục tất cả" : "Tạm dừng tất cả";
+
+  const listEl = document.getElementById("muse-workers-list");
+  if (listEl) {
+    const wSig = `${s.muse_paused ? 1 : 0}::` + workers.map(w =>
+      `${w.id}:${w.name}:${w.configured ? 1 : 0}:${w.paused ? 1 : 0}:${w.quota_paused_at || ""}:${w.active_jobs}:${w.worker_limit}`
+    ).join("|");
+    setHtmlIfChanged(listEl, wSig, workers.map(w => {
+      const badge = !w.configured
+        ? `<span class="pill warn">Chưa tạo key</span>`
+        : w.active_jobs > 0
+          ? `<span class="pill brand"><span class="dot"></span>Đang render (${w.active_jobs})</span>`
+          : w.quota_paused_at && w.paused
+            ? `<span class="pill danger">Hết quota (tạm dừng)</span>`
+            : w.paused
+              ? `<span class="pill warn">Tạm dừng</span>`
+              : `<span class="pill ok"><span class="dot"></span>Sẵn sàng</span>`;
+      return `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 12px;border-radius:12px;border:1px solid var(--line);background:var(--bg);">
+          <div style="min-width:0;">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-weight:600;font-size:13.5px;">
+              <span>${esc(w.name)}</span>
+              ${badge}
+              <span class="pill mono">limit=${Number(w.worker_limit || 6)}</span>
+            </div>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm" onclick="manageMuseWorker('${esc(w.id)}','${w.paused ? "resume" : "pause"}',this)">${w.paused ? "Tiếp tục" : "Tạm dừng"}</button>
+            <button type="button" class="btn btn-sm" onclick="manageMuseWorker('${esc(w.id)}','rotate',this)">Đổi key</button>
+            ${!w.is_primary ? `<button type="button" class="btn btn-danger-ghost btn-sm" onclick="deleteMuseWorker('${esc(w.id)}',this)">Xóa</button>` : ""}
+          </div>
+        </div>
+      `;
+    }).join(""));
+  }
+}
+
+function buildMuseWorkerPrompt() {
+  const base = `${getLiveAppOrigin()}/api/muse`;
+  return `Hãy thiết lập pipeline VideoGen Studio tự động cho tôi, giống cấu hình sau:
+
+- Backend: ${base}
+- Tạo custom connector lưu API key trong kho bảo mật, gửi qua header X-API-Key cho POST /jobs/claim, POST /jobs/result và GET /jobs/{job_id}/status. Gửi tôi trang nhập key an toàn, không nhận key trong chat.
+- Tạo hook poll GET /has-jobs công khai mỗi 60 giây, timeout 10 giây. has_jobs=false hoặc lỗi thì im lặng, không đánh thức agent, không tốn token. has_jobs=true với batch_id mới thì đánh thức worker.
+- Chưa bật hook cho đến khi tôi nhập key và xác nhận. Lượt thử đầu limit=1, video 10 giây; chỉ nâng limit khi tôi xác nhận.
+- limit là ngân sách clip, tối đa 6 clip/lượt. duration_seconds 10-60, mỗi segment khoảng 10 giây.
+- Chỉ xử lý job được claim trả về. Kiểm tra drive_filename trong thư mục Drive VideoGen_Pipeline trước khi render; bản _v2.mp4 là file mới, không ghi đè/không dùng lại drive_file_id cũ.
+- Nếu job có reference_image_url(s): tải ảnh HTTPS, dùng ảnh gốc cho mọi segment, segment sau nhận thêm frame cuối segment trước (FFmpeg trích) để giữ nhân vật/trang phục/phong cách/bối cảnh.
+- Áp dụng memory_rules như ràng buộc sáng tạo, đọc feedback_history để tránh lặp lỗi cũ. Ghép segment theo thứ tự bằng FFmpeg, crossfade hình/âm tại điểm nối, cắt đúng duration_seconds ±0,15 giây, đầu ra duy nhất một MP4 720x1280, 24fps, H.264 + AAC, chỉ upload file hoàn chỉnh.
+- Trước mỗi segment, trước upload và trước POST result, gọi GET /jobs/{job_id}/status: nếu exists=false/DELETED/CANCELLED thì dừng ngay, không upload, không POST result.
+- POST /jobs/result gồm batch_id, claim_id, job_id, status (DONE/FAILED/QUOTA_EXCEEDED), drive_file_id, drive_link, error, memory_checks (đủ mọi id trong memory_rules; NOT_APPLICABLE phải có note >= 4 ký tự; rules rỗng gửi []), qa_notes, winner (string ASCII tối đa 120 ký tự ghi tên bên thắng, hoặc null).
+- Hết quota: báo QUOTA_EXCEEDED và dừng cả lượt. Gửi result lỗi: retry cùng payload, không render lại.`;
+}
+
+function openMuseSetupModal(apiKey = null, workerName = "") {
+  document.getElementById("ms-title").textContent = workerName ? `Thiết lập ${workerName}` : "Prompt thiết lập tài khoản Muse mới";
+  const kw = document.getElementById("ms-key-wrap");
+  if (apiKey) {
+    kw.style.display = "block";
+    document.getElementById("ms-key-val").value = apiKey;
+  } else {
+    kw.style.display = "none";
+    document.getElementById("ms-key-val").value = "";
+  }
+  document.getElementById("ms-prompt").value = buildMuseWorkerPrompt();
+  openModal("muse-setup-modal");
+}
+
+async function addMuseWorker(btnEl) {
+  const nextNum = (state.settings.muse_workers?.length || 1) + 1;
+  const name = window.prompt("Đặt tên cho tài khoản Muse mới:", `Muse Acc ${nextNum}`);
+  if (!name || !name.trim()) return;
+  await withActionLock("add-mw", btnEl, "Đang tạo...", async () => {
+    try {
+      const r = await api("/api/muse/workers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Muse-Admin": "1" },
+        body: JSON.stringify({ name: name.trim() }),
+      });
+      await refreshAll();
+      openMuseSetupModal(r.key, r.worker?.name || name.trim());
+    } catch (e) { toast(e.message); }
+  });
+}
+
+async function manageMuseWorker(workerId, action, btnEl) {
+  if (action === "rotate" && !confirm("Key cũ của tài khoản này sẽ mất hiệu lực ngay. Tạo key mới?")) return;
+  await withActionLock(`mw:${workerId}:${action}`, btnEl, "...", async () => {
+    try {
+      const r = await api(`/api/muse/workers/${workerId}/${action}`, {
+        method: "POST",
+        headers: { "X-Muse-Admin": "1" },
+      });
+      await refreshAll();
+      if (r.key) {
+        const wName = (state.settings.muse_workers || []).find(w => w.id === workerId)?.name || workerId;
+        openMuseSetupModal(r.key, wName);
+      } else {
+        toast(action === "pause" ? "Đã tạm dừng tài khoản Muse." : "Đã tiếp tục nhận job.");
+      }
+    } catch (e) { toast(e.message); }
+  });
+}
+
+async function deleteMuseWorker(workerId, btnEl) {
+  if (!confirm("Xóa tài khoản Muse này? Nếu đang render, job sẽ trả về hàng chờ cho tài khoản khác nhận.")) return;
+  await withActionLock(`delmw:${workerId}`, btnEl, "...", async () => {
+    try {
+      await api(`/api/muse/workers/${workerId}`, {
+        method: "DELETE",
+        headers: { "X-Muse-Admin": "1" },
+      });
+      toast("Đã xóa tài khoản Muse.");
+      await refreshAll();
+    } catch (e) { toast(e.message); }
+  });
 }
 
 async function manageMuse(action) {
@@ -4125,7 +4250,7 @@ async function manageMuse(action) {
     const result = await api('/api/muse/manage/' + action, {
       method: "POST", headers: {"X-Muse-Admin": "1"}
     });
-    if (result.key) window.prompt("Chỉ hiển thị một lần. Sao chép vào trang bảo mật của Muse.", result.key);
+    if (result.key) openMuseSetupModal(result.key, "Muse chính");
     await refreshAll();
   } catch (e) { toast(e.message); }
 }

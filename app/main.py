@@ -1387,9 +1387,11 @@ def api_get_settings():
     s = db.get_settings()
     with db.get_conn() as conn:
         config = conn.fetchone("SELECT paused, key_hash, video_limit, clip_limit, worker_limit FROM muse_connector WHERE id=1")
+        workers = muse.list_workers_summary(conn)
         s["muse_limits"] = {k: config[k] for k in ("video_limit", "clip_limit", "worker_limit")}
         s["muse_paused"] = bool(config["paused"])
-        s["muse_configured"] = bool(config["key_hash"])
+        s["muse_workers"] = workers
+        s["muse_configured"] = any(w["configured"] for w in workers)
     s["has_gemini_key"] = bool((s.get("gemini_api_key") or "").strip())
     s["has_elevenlabs_key"] = bool((s.get("elevenlabs_api_key") or "").strip())
     s["antigravity_bridge"] = get_antigravity_bridge_status()

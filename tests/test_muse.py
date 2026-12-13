@@ -394,3 +394,52 @@ class MuseTest(unittest.TestCase):
         # Bulk delete
         d = self.admin.post("/api/publish-tasks/bulk-delete", json={"task_ids": tids})
         self.assertEqual(d.json()["deleted"], 2)
+
+    def test_multi_muse_parallel_and_quota_isolation(self):
+        # Add 2nd Muse account with its own key
+        w2_res = self.admin.post("/api/muse/workers", json={"name": "Muse Acc 2"})
+        self.assertEqual(w2_res.status_code, 200, w2_res.text)
+        w2_id = w2_res.json()["worker"]["id"]
+        h2 = {"X-API-Key": w2_res.json()["key"]}
+
+        # Create 2 jobs of 45s (5 clips each) so each worker takes 1 job at a time
+        j1 = self.create(max_part_sec=45)
+        j2 = self.create(max_part_sec=45)
+
+        # Worker 1 claims j1
+        d1 = self.poll()["batch_id"]
+        c1 = self.client.post("/api/muse/jobs/claim", headers=self.headers, json={"batch_id": d1, "limit": 6}).json()
+        self.assertEqual([j["job_id"] for j in c1["jobs"]], [j1])
+
+        # Worker 1 is busy, but Worker 2 is available -> has_jobs stays True for j2!
+        p2 = self.poll()
+        self.assertTrue(p2["has_jobs"])
+        self.assertEqual(p2["count"], 1)
+        # Worker 1 cannot double-claim while busy
+        self.assertEqual(self.client.post("/api/muse/jobs/claim", headers=self.headers, json={"batch_id": p2["batch_id"], "limit": 6}).json()["jobs"], [])
+        # Worker 2 claims j2 IN PARALLEL
+        c2 = self.client.post("/api/muse/jobs/claim", headers=h2, json={"batch_id": p2["batch_id"], "limit": 6}).json()
+        self.assertEqual([j["job_id"] for j in c2["jobs"]], [j2])
+        # Now BOTH workers are busy -> has_jobs is False
+        self.assertFalse(self.poll()["has_jobs"])
+
+        # Worker 1 hits QUOTA_EXCEEDED -> ONLY Worker 1 pauses, j1 returns to QUEUED
+        self.send(c1, "QUOTA_EXCEEDED").raise_for_status()
+        self.assertEqual(db.get_job(j1)["status"], "QUEUED")
+        # Worker 2 finishes j2 -> Worker 2 is free and picks up j1 even though Worker 1 is quota-paused!
+        self.client.post("/api/muse/jobs/result", headers=h2, json={
+            "batch_id": c2["batch_id"], "claim_id": c2["claim_id"], "job_id": j2,
+            "status": "DONE", "drive_file_id": "file2000000002",
+        }).raise_for_status()
+        p3 = self.poll()
+        self.assertTrue(p3["has_jobs"])
+        # Worker 1 is still paused and gets []
+        self.assertEqual(self.client.post("/api/muse/jobs/claim", headers=self.headers, json={"batch_id": p3["batch_id"], "limit": 6}).json()["jobs"], [])
+        # Worker 2 claims j1!
+        c3 = self.client.post("/api/muse/jobs/claim", headers=h2, json={"batch_id": p3["batch_id"], "limit": 6}).json()
+        self.assertEqual([j["job_id"] for j in c3["jobs"]], [j1])
+
+        # Deleting Worker 2 releases its in-flight job j1 back to QUEUED and revokes its key
+        self.admin.delete(f"/api/muse/workers/{w2_id}").raise_for_status()
+        self.assertEqual(db.get_job(j1)["status"], "QUEUED")
+        self.assertEqual(self.client.post("/api/muse/jobs/claim", headers=h2, json={"batch_id": p3["batch_id"], "limit": 6}).status_code, 401)
