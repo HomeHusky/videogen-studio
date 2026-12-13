@@ -50,6 +50,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "ai_auth_mode": os.getenv("AI_AUTH_MODE", "antigravity_native"),  # antigravity_native | api_key
     "antigravity_model": os.getenv("ANTIGRAVITY_MODEL", "pro"),  # pro | flash
     "gemini_api_key": os.getenv("GEMINI_API_KEY", ""),
+    "gemini_api_keys": os.getenv("GEMINI_API_KEYS", ""),
+    "gemini_text_model": os.getenv("GEMINI_TEXT_MODEL", "gemini-3-flash-preview"),
+    "openrouter_api_keys": os.getenv("OPENROUTER_API_KEYS", ""),
+    "openrouter_model": os.getenv("OPENROUTER_MODEL", "openrouter/free"),
     "groq_api_key": os.getenv("GROQ_API_KEY", ""),
     "groq_model": os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
     "coder_model": os.getenv("CODER_MODEL", "gemini-2.5-pro"),

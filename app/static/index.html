@@ -657,16 +657,34 @@
       <details class="settings-acc">
         <summary>
           <div>
-            <div class="acc-title">Groq AI · Tối ưu kịch bản theo khung <span id="scent-groq" class="acc-scent">Chưa có key</span></div>
-            <div class="acc-sub">Dùng key Groq (gsk_...) + model openai/gpt-oss-120b để tự chia &amp; tối ưu từng khung frame</div>
+            <div class="acc-title">AI Tối ưu kịch bản (Gemini · OpenRouter · Groq) <span id="scent-groq" class="acc-scent">Chưa có key</span></div>
+            <div class="acc-sub">Tự xoay vòng toàn bộ key Gemini &amp; OpenRouter miễn phí (hết hạn mức tự nhảy key kế tiếp)</div>
           </div>
           <span class="chev">▾</span>
         </summary>
         <div class="acc-body">
           <div class="field-row-2">
             <div>
-              <label class="field-label" for="set-groq-key">Groq API Key</label>
-              <input id="set-groq-key" type="password" placeholder="gsk_... (để trống nếu không đổi key cũ)" />
+              <label class="field-label" for="set-gemini-model">Model Gemini</label>
+              <input id="set-gemini-model" type="text" value="gemini-3-flash-preview" />
+            </div>
+            <div>
+              <label class="field-label" for="set-openrouter-model">Model OpenRouter</label>
+              <input id="set-openrouter-model" type="text" value="openrouter/free" />
+            </div>
+          </div>
+          <div>
+            <label class="field-label" for="set-gemini-keys">Danh sách Gemini API Keys (dạng label:key, cách nhau dấu phẩy hoặc xuống dòng)</label>
+            <textarea id="set-gemini-keys" rows="2" placeholder="Để trống nếu giữ nguyên bộ key đã lưu..."></textarea>
+          </div>
+          <div>
+            <label class="field-label" for="set-openrouter-keys">Danh sách OpenRouter API Keys (cách nhau dấu phẩy hoặc xuống dòng)</label>
+            <textarea id="set-openrouter-keys" rows="2" placeholder="Để trống nếu giữ nguyên bộ key đã lưu..."></textarea>
+          </div>
+          <div class="field-row-2">
+            <div>
+              <label class="field-label" for="set-groq-key">Groq API Key (tùy chọn)</label>
+              <input id="set-groq-key" type="password" placeholder="gsk_... (tùy chọn)" />
             </div>
             <div>
               <label class="field-label" for="set-groq-model">Model Groq</label>
@@ -678,13 +696,8 @@
               </datalist>
             </div>
           </div>
-          <div class="chip-row">
-            <button type="button" class="chip-btn" onclick="document.getElementById('set-groq-model').value='openai/gpt-oss-120b'">openai/gpt-oss-120b</button>
-            <button type="button" class="chip-btn" onclick="document.getElementById('set-groq-model').value='llama-3.3-70b-versatile'">llama-3.3-70b-versatile</button>
-            <button type="button" class="chip-btn" onclick="document.getElementById('set-groq-model').value='qwen/qwen3-32b'">qwen/qwen3-32b</button>
-          </div>
           <div>
-            <button type="button" class="btn btn-primary btn-sm" onclick="saveSettings(this)">Lưu cấu hình Groq AI</button>
+            <button type="button" class="btn btn-primary btn-sm" onclick="saveSettings(this)">Lưu cấu hình AI Pool</button>
           </div>
         </div>
       </details>

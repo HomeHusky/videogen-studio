@@ -2516,7 +2516,7 @@ async function optimizeEditJobScenes(btnEl) {
         body: JSON.stringify({ title, brief, total_seconds, frame_seconds, current_scenes }),
       });
       renderEditSceneBoxes(r.scenes || []);
-      toast(`Đã tối ưu ${(r.scenes || []).length} khung bằng ${r.model}.`);
+      toast(`Đã tối ưu ${(r.scenes || []).length} khung qua ${r.provider || r.model}.`);
     } catch (e) { toast(e.message); }
   });
 }
@@ -4124,14 +4124,26 @@ function populateSettings() {
   document.getElementById("set-tg-chat").value = s.telegram_chat_id || "";
   const inKey = document.getElementById("set-intake-key");
   if (inKey) inKey.value = s.intake_api_key || "";
+  const gm = document.getElementById("set-gemini-model");
+  if (gm) gm.value = s.gemini_text_model || "gemini-3-flash-preview";
+  const om = document.getElementById("set-openrouter-model");
+  if (om) om.value = s.openrouter_model || "openrouter/free";
+  const gk = document.getElementById("set-gemini-keys");
+  if (gk) gk.placeholder = s.gemini_key_count ? `Đang lưu ${s.gemini_key_count} Gemini key (nhập mới nếu muốn thay)` : "label:key, label2:key2...";
+  const ok = document.getElementById("set-openrouter-keys");
+  if (ok) ok.placeholder = s.openrouter_key_count ? `Đang lưu ${s.openrouter_key_count} OpenRouter key (nhập mới nếu muốn thay)` : "sk-or-v1-..., sk-or-v1-...";
   const gModel = document.getElementById("set-groq-model");
   if (gModel) gModel.value = s.groq_model || "openai/gpt-oss-120b";
   const gKey = document.getElementById("set-groq-key");
-  if (gKey) gKey.placeholder = s.has_groq_key ? "Đã lưu key Groq (nhập mới nếu muốn đổi)" : "gsk_...";
+  if (gKey) gKey.placeholder = s.has_groq_key ? "Đã lưu key Groq (nhập mới nếu muốn đổi)" : "gsk_... (tùy chọn)";
   const scGroq = document.getElementById("scent-groq");
   if (scGroq) {
-    scGroq.textContent = s.has_groq_key ? `${s.groq_model || "gpt-oss-120b"} · Đã nối` : "Chưa có key";
-    scGroq.className = s.has_groq_key ? "acc-scent ok" : "acc-scent";
+    const parts = [];
+    if (s.gemini_key_count) parts.push(`${s.gemini_key_count} Gemini`);
+    if (s.openrouter_key_count) parts.push(`${s.openrouter_key_count} OpenRouter`);
+    if (s.has_groq_key) parts.push("Groq");
+    scGroq.textContent = parts.length ? `${parts.join(" · ")} · Sẵn sàng` : "Chưa có key";
+    scGroq.className = parts.length ? "acc-scent ok" : "acc-scent";
   }
   const defPlats = new Set(s.default_platforms || ["youtube_shorts", "tiktok"]);
   document.querySelectorAll('input[name="def-plat"]').forEach(c => { c.checked = defPlats.has(c.value); });
@@ -4177,6 +4189,10 @@ async function saveSettings(btnEl) {
       telegram_bot_token: document.getElementById("set-tg-token").value.trim(),
       telegram_chat_id: document.getElementById("set-tg-chat").value.trim(),
       intake_api_key: (document.getElementById("set-intake-key")?.value || "").trim(),
+      gemini_api_keys: (document.getElementById("set-gemini-keys")?.value || "").trim(),
+      gemini_text_model: (document.getElementById("set-gemini-model")?.value || "gemini-3-flash-preview").trim() || "gemini-3-flash-preview",
+      openrouter_api_keys: (document.getElementById("set-openrouter-keys")?.value || "").trim(),
+      openrouter_model: (document.getElementById("set-openrouter-model")?.value || "openrouter/free").trim() || "openrouter/free",
       groq_api_key: (document.getElementById("set-groq-key")?.value || "").trim(),
       groq_model: (document.getElementById("set-groq-model")?.value || "openai/gpt-oss-120b").trim() || "openai/gpt-oss-120b",
       default_platforms: defPlats.length ? defPlats : ["youtube_shorts"],

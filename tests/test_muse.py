@@ -509,3 +509,42 @@ class MuseTest(unittest.TestCase):
         segs = claimed["jobs"][0]["segments"]
         self.assertEqual([s["duration_seconds"] for s in segs], [8, 8, 4])
         self.assertEqual([s["prompt"] for s in segs], ["F1", "F2", "F3"])
+
+    def test_ai_key_pool_rotation_and_failover(self):
+        from app import ai_pool
+        ai_pool._cooldown_until.clear()
+        ai_pool._rr_cursor.update({"gemini": 0, "openrouter": 0})
+        self.admin.post("/api/settings", json={
+            "gemini_api_keys": "acc1:AQ.testkey000001,acc2:AQ.testkey000002",
+            "openrouter_api_keys": "sk-or-v1-testkey000001,sk-or-v1-testkey000002",
+        }).raise_for_status()
+        cfg = self.admin.get("/api/settings").json()
+        self.assertEqual(cfg["gemini_key_count"], 2)
+        self.assertEqual(cfg["openrouter_key_count"], 2)
+        self.assertEqual(cfg["gemini_api_keys"], "")
+        self.assertEqual(cfg["openrouter_api_keys"], "")
+
+        calls = []
+        class FakeResp:
+            def __init__(self, code, data):
+                self.status_code = code
+                self._data = data
+                self.text = str(data)
+            def json(self):
+                return self._data
+
+        def fake_post(self_client, url, **kwargs):
+            calls.append(url)
+            if len(calls) <= 2:
+                return FakeResp(429, {"error": "quota"})
+            return FakeResp(200, {"model": "openrouter/free", "choices": [{"message": {"content": '{"scenes": ["A", "B", "C"]}'}}]})
+
+        with patch("httpx.Client.post", new=fake_post):
+            r = self.admin.post("/api/ai/optimize-scenes", json={
+                "title": "Pool Failover", "brief": "Idea", "total_seconds": 30, "frame_seconds": 10,
+            })
+            self.assertEqual(r.status_code, 200, r.text)
+            body = r.json()
+            self.assertEqual(body["scenes"], ["A", "B", "C"])
+            self.assertIn("OpenRouter", body["provider"])
+            self.assertEqual(len(calls), 3)

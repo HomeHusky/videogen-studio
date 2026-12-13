@@ -1395,8 +1395,14 @@ def api_get_settings():
         s["muse_paused"] = bool(config["paused"])
         s["muse_workers"] = workers
         s["muse_configured"] = any(w["configured"] for w in workers)
-    s["has_gemini_key"] = bool((s.get("gemini_api_key") or "").strip())
+    from app.ai_pool import parse_key_pool
+    s["gemini_key_count"] = len(parse_key_pool((s.get("gemini_api_keys") or "") or (s.get("gemini_api_key") or "")))
+    s["openrouter_key_count"] = len(parse_key_pool(s.get("openrouter_api_keys") or ""))
+    s["has_gemini_key"] = s["gemini_key_count"] > 0
     s["has_groq_key"] = bool((s.get("groq_api_key") or "").strip())
+    s["gemini_api_key"] = ""
+    s["gemini_api_keys"] = ""
+    s["openrouter_api_keys"] = ""
     s["groq_api_key"] = ""
     s["has_elevenlabs_key"] = bool((s.get("elevenlabs_api_key") or "").strip())
     s["antigravity_bridge"] = get_antigravity_bridge_status()
@@ -2205,13 +2211,20 @@ async def api_messenger_webhook(request: Request):
 
 @app.post("/api/settings")
 def api_update_settings(patch: dict[str, Any]):
+    from app.ai_pool import parse_key_pool
     clean = dict(patch)
-    # Never overwrite stored Groq key when UI sends blank password box
-    if "groq_api_key" in clean and not str(clean.get("groq_api_key") or "").strip():
-        clean.pop("groq_api_key", None)
+    # Never overwrite stored AI secret pools when UI sends blank inputs
+    for secret_field in ("groq_api_key", "gemini_api_keys", "openrouter_api_keys", "gemini_api_key"):
+        if secret_field in clean and not str(clean.get(secret_field) or "").strip():
+            clean.pop(secret_field, None)
     updated = db.update_settings(clean)
     pipeline.sync_schedule_from_settings()
+    updated["gemini_key_count"] = len(parse_key_pool((updated.get("gemini_api_keys") or "") or (updated.get("gemini_api_key") or "")))
+    updated["openrouter_key_count"] = len(parse_key_pool(updated.get("openrouter_api_keys") or ""))
     updated["has_groq_key"] = bool((updated.get("groq_api_key") or "").strip())
+    updated["gemini_api_key"] = ""
+    updated["gemini_api_keys"] = ""
+    updated["openrouter_api_keys"] = ""
     updated["groq_api_key"] = ""
     return updated
 
@@ -2259,12 +2272,9 @@ def _extract_json_scenes(raw_text: str, expected_count: int) -> list[str]:
 
 @app.post("/api/ai/optimize-scenes")
 def api_ai_optimize_scenes(req: OptimizeScenesReq):
-    settings = db.get_settings()
-    groq_key = (settings.get("groq_api_key") or "").strip()
-    groq_model = (settings.get("groq_model") or "openai/gpt-oss-120b").strip() or "openai/gpt-oss-120b"
-    if not groq_key:
-        raise HTTPException(400, "Chưa cấu hình Groq API Key. Vào Cài đặt → Groq AI để nhập key (gsk_...).")
+    from app.ai_pool import complete_with_pool
 
+    settings = db.get_settings()
     durations = _split_frame_durations(req.total_seconds, req.frame_seconds)
     n = len(durations)
     slots_desc = []
@@ -2295,42 +2305,15 @@ def api_ai_optimize_scenes(req: OptimizeScenesReq):
         f"Trả về JSON với mảng `scenes` có ĐÚNG {n} phần tử tương ứng {n} khung trên."
     )
 
-    body: dict[str, Any] = {
-        "model": groq_model,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-        "temperature": 0.5,
-        "response_format": {"type": "json_object"},
-    }
     try:
-        with httpx.Client(timeout=45.0) as client:
-            resp = client.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
-                json=body,
-            )
-            if resp.status_code == 400 and "response_format" in resp.text:
-                body.pop("response_format", None)
-                resp = client.post(
-                    "https://api.groq.com/openai/v1/chat/completions",
-                    headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
-                    json=body,
-                )
-            if resp.status_code == 401:
-                raise HTTPException(401, "Groq API Key không hợp lệ.")
-            if resp.status_code >= 400:
-                raise HTTPException(502, f"Groq API lỗi ({resp.status_code}): {resp.text[:200]}")
-            data = resp.json()
-            content = data["choices"][0]["message"]["content"]
-            scenes = _extract_json_scenes(content, n)
-    except HTTPException:
-        raise
+        content, provider_lbl, used_model = complete_with_pool(settings, system_prompt, user_prompt, json_mode=True)
+        scenes = _extract_json_scenes(content, n)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(502, f"Lỗi gọi Groq AI: {exc}") from exc
+        raise HTTPException(502, str(exc)) from exc
 
-    return {"ok": True, "model": groq_model, "durations": durations, "scenes": scenes}
+    return {"ok": True, "provider": provider_lbl, "model": used_model, "durations": durations, "scenes": scenes}
 
 
 # --- claude-mem Style Feedback Memory Endpoints ---
