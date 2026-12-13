@@ -3347,12 +3347,12 @@ function buildIntakePrompt(batchName) {
     auto_run: false,
     items: [
       {
-        title: "...",
-        brief: "...",
-        max_part_sec: 45,
+        title: "Tên ý tưởng (ngắn gọn, tiếng Anh hoặc Việt)",
+        brief: "Cảnh 1 (0–10s): Mở đầu cận cảnh rồi kéo ra toàn cảnh, mô tả rõ bối cảnh, nhân vật/vật thể và hành động mở màn.\n\nCảnh 2 (10–20s): Cao trào đối kháng / chuyển biến hành động trực quan, giữ đúng chất liệu & góc máy nhất quán với ảnh tham chiếu.\n\nCảnh 3 (20–30s): Pha kết cục rõ ràng (ai thắng / chuyện gì xảy ra cuối cùng), khung hình sạch và sắc nét.",
+        max_part_sec: 30,
         images: [
           { url: "https://..." },
-          { filename: "ref.png", base64: "data:image/png;base64,..." },
+          { filename: "ref.jpg", base64: "data:image/jpeg;base64,..." },
         ],
       },
     ],
@@ -3363,6 +3363,12 @@ function buildIntakePrompt(batchName) {
     "Content-Type: application/json",
     `Body JSON: ${sampleJson}`,
     `GET ${base}/api/intake/status`,
+    "",
+    "Quy tắc viết brief cho Muse Cloud (video dọc 9:16):",
+    "- max_part_sec: 10–60 giây (mỗi cảnh = 10s; khuyên dùng 20s hoặc 30s).",
+    "- BẮT BUỘC chia mỗi cảnh 10s thành 1 đoạn riêng, cách nhau đúng 1 dòng trống (\\n\\n); tổng số đoạn = ceil(max_part_sec / 10) để hệ thống tự tách segments cho Muse.",
+    "- Mỗi đoạn mô tả rõ hành động thị giác cụ thể (góc quay, chuyển động, diễn biến, kết cục rõ bằng hình ảnh), nhất quán nhân vật/vật thể/ánh sáng với ảnh tham chiếu.",
+    "- KHÔNG nhét chữ HUD, số đếm lượt hay bảng luật phức tạp vào cảnh (ảnh tham chiếu gửi lên cũng nên sạch chữ/watermark) để tránh AI vẽ sai chính tả hoặc nhảy số.",
   ].join("\n");
 }
 

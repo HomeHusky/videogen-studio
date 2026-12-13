@@ -1407,8 +1407,13 @@ def api_get_settings():
         f"POST {PUBLIC_APP_URL}/api/intake/ideas\n"
         f"Header: X-API-Key: {effective_intake_key}\n"
         "Content-Type: application/json\n"
-        'Body JSON: {"batch_name":"Batch AI","auto_run":false,"items":[{"title":"...","brief":"...","max_part_sec":45,"images":[{"url":"https://..."},{"filename":"ref.png","base64":"data:image/png;base64,..."}]}]}\n'
-        f"GET {PUBLIC_APP_URL}/api/intake/status"
+        'Body JSON: {"batch_name":"Batch AI","auto_run":false,"items":[{"title":"...","brief":"Cảnh 1 (0–10s): ...\\n\\nCảnh 2 (10–20s): ...\\n\\nCảnh 3 (20–30s): ...","max_part_sec":30,"images":[{"url":"https://..."},{"filename":"ref.jpg","base64":"data:image/jpeg;base64,..."}]}]}\n'
+        f"GET {PUBLIC_APP_URL}/api/intake/status\n\n"
+        "Quy tắc viết brief cho Muse Cloud (video dọc 9:16):\n"
+        "- max_part_sec: 10–60 giây (mỗi cảnh = 10s; khuyên dùng 20s hoặc 30s).\n"
+        "- BẮT BUỘC chia mỗi cảnh 10s thành 1 đoạn riêng cách nhau 1 dòng trống (\\n\\n); tổng số đoạn = ceil(max_part_sec / 10).\n"
+        "- Mô tả rõ hành động thị giác cụ thể từng cảnh, giữ nhất quán nhân vật/ánh sáng với ảnh tham chiếu.\n"
+        "- KHÔNG nhét chữ HUD/số đếm lượt phức tạp trong cảnh (ảnh tham chiếu nên sạch chữ/watermark)."
     )
     s["raw_imports_dir"] = str(RAW_IMPORTS_DIR)
     s["schedule_prompt"] = (
