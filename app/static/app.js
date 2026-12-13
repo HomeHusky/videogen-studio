@@ -880,12 +880,14 @@ function renderSourcesAndChannels() {
   const sel = document.getElementById("job-source-provider");
   if (sel) {
     const cur = sel.value || "src_antigravity";
-    const sources = [...state.videoSources, {id: "muse_hook", name: "Muse Cloud · 10s · 9:16 · chỉ văn bản"}];
+    const sources = [...state.videoSources, {id: "muse_hook", name: "Muse Cloud · 10–60s · 9:16 · chỉ văn bản"}];
     const optsHtml = sources.map(s =>
       `<option value="${esc(s.id)}">${esc(s.name)}</option>`
     ).join("");
     const valid = sources.some(s => s.id === cur) ? cur : (state.videoSources[0]?.id || "");
     setSelectOptionsIfChanged(sel, optsHtml, valid);
+    sel.onchange = () => setJobDuration("", sel.value === "muse_hook");
+    setJobDuration("", sel.value === "muse_hook");
   }
   const vSel = document.getElementById("voice-source-provider");
   if (vSel) {
@@ -1746,7 +1748,7 @@ async function submitJob(ev) {
     try {
       await api("/api/jobs", { method: "POST", body: fd });
       document.getElementById("job-form").reset();
-      document.getElementById("job-max-part").value = state.settings.max_part_seconds || 45;
+      setJobDuration("", false, state.settings.max_part_seconds || 45);
       state.stagedFiles = [];
       renderThumbs();
       toggleComposer(false);
@@ -1885,8 +1887,7 @@ function openEditJob(jobId) {
   state.editNewFiles = [];
   document.getElementById("edit-job-title").value = job.title || "";
   document.getElementById("edit-job-brief").value = job.brief || "";
-  document.getElementById("edit-job-max-part").disabled = job.source_mode === "muse_hook";
-  document.getElementById("edit-job-max-part").value = job.max_part_sec || 45;
+  setJobDuration("edit-", job.source_mode === "muse_hook", job.max_part_sec || 45);
   document.getElementById("edit-job-requeue").checked = ["FAILED", "QA_FAILED", "REJECTED"].includes(job.status);
   const bSel = document.getElementById("edit-job-batch");
   if (bSel) {
@@ -3514,4 +3515,22 @@ async function manageMuse(action) {
     if (result.key) window.prompt("Chỉ hiển thị một lần. Sao chép vào trang bảo mật của Muse.", result.key);
     await refreshAll();
   } catch (e) { toast(e.message); }
+}
+
+function setJobDuration(prefix, muse, value) {
+  const input = document.getElementById(prefix + "job-max-part");
+  const mode = muse ? "muse" : "standard";
+  if (value == null && input.dataset.mode === mode) return;
+  input.dataset.mode = mode;
+  input.min = muse ? 10 : 15;
+  input.max = muse ? 60 : 90;
+  input.required = muse;
+  input.value = value ?? (muse ? 10 : state.settings.max_part_seconds || 45);
+  const label = input.labels[0];
+  input.oninput = () => {
+    const seconds = input.valueAsNumber;
+    label.textContent = muse && seconds >= 10 && seconds <= 60
+      ? `Giây · ${Math.ceil(seconds / 10)} clip` : muse ? "Giây (10–60)" : "Max (s)";
+  };
+  input.oninput();
 }

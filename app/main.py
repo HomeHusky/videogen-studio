@@ -463,7 +463,7 @@ async def api_create_job(
     batch_id: str = Form(...),
     title: str = Form(...),
     brief: str = Form(...),
-    max_part_sec: int = Form(45),
+    max_part_sec: int | None = Form(None),
     source_mode: str = Form("auto_code"),
     source_provider: str = Form("src_antigravity"),
     platforms_json: str = Form('["youtube_shorts","tiktok"]'),
@@ -484,7 +484,9 @@ async def api_create_job(
     if source_provider == "muse_hook":
         if images or not title.strip() or not brief.strip():
             raise HTTPException(400, "Muse cần tiêu đề và prompt văn bản, chưa hỗ trợ ảnh tham chiếu.")
-        max_part_sec = 10
+        max_part_sec = muse.duration(10 if max_part_sec is None else max_part_sec)
+    elif max_part_sec is None:
+        max_part_sec = 45
 
     saved_paths: list[str] = []
     for idx, up in enumerate(images):
@@ -513,7 +515,7 @@ async def api_create_job(
         brief=brief.strip(),
         image_paths=saved_paths,
         platforms=platforms,
-        max_part_sec=10 if mode == "muse_hook" else max(15, min(90, int(max_part_sec))),
+        max_part_sec=max_part_sec if mode == "muse_hook" else max(15, min(90, int(max_part_sec))),
         source_mode=mode,
         source_provider=source_provider,
         target_account_ids=target_account_ids,
@@ -868,7 +870,7 @@ async def api_edit_job(
     title: str = Form(...),
     brief: str = Form(...),
     batch_id: str | None = Form(None),
-    max_part_sec: int = Form(45),
+    max_part_sec: int | None = Form(None),
     source_provider: str | None = Form(None),
     keep_image_paths_json: str | None = Form(None),
     requeue: bool = Form(False),
@@ -889,7 +891,9 @@ async def api_edit_job(
         if images:
             raise HTTPException(400, "Muse chỉ hỗ trợ prompt văn bản.")
         source_provider = None
-        max_part_sec = 10
+        max_part_sec = muse.duration(job["max_part_sec"] if max_part_sec is None else max_part_sec)
+    elif max_part_sec is None:
+        max_part_sec = 45
     old_batch_id = job["batch_id"]
     new_batch_id = (batch_id or "").strip() or old_batch_id
     if new_batch_id != old_batch_id and not db.get_batch(new_batch_id):
@@ -928,7 +932,7 @@ async def api_edit_job(
         "title": title.strip(),
         "brief": brief.strip(),
         "batch_id": new_batch_id,
-        "max_part_sec": 10 if job["source_mode"] == "muse_hook" else max(15, min(90, int(max_part_sec))),
+        "max_part_sec": max_part_sec if job["source_mode"] == "muse_hook" else max(15, min(90, int(max_part_sec))),
         "image_paths": final_paths,
         "external_prompt": build_external_video_prompt(title.strip(), brief.strip(), int(max_part_sec)),
     }

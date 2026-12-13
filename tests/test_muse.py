@@ -31,9 +31,9 @@ class MuseTest(unittest.TestCase):
         self.headers = {"X-API-Key": self.key}
         self.batch = db.create_batch("test")["id"]
 
-    def create(self):
+    def create(self, **fields):
         response = self.admin.post("/api/jobs", data=dict(batch_id=self.batch, title="Clip",
-                                   brief="Private scene", source_provider="muse_hook"))
+                                   brief="Private scene", source_provider="muse_hook", **fields))
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()["id"]
 
@@ -41,11 +41,11 @@ class MuseTest(unittest.TestCase):
         with patch.object(muse, "_last_poll", 0):
             return self.client.get("/api/muse/has-jobs").json()
 
-    def claim(self):
-        return self.client.post("/api/muse/jobs/claim", headers=self.headers, json={"batch_id": self.batch})
+    def claim(self, limit=6):
+        return self.client.post("/api/muse/jobs/claim", headers=self.headers, json={"batch_id": self.dispatch, "limit": limit})
 
     def send(self, claim, status, **extra):
-        payload = dict(batch_id=self.batch, claim_id=claim["claim_id"],
+        payload = dict(batch_id=claim["batch_id"], claim_id=claim["claim_id"],
                        job_id=claim["jobs"][0]["job_id"], status=status, **extra)
         return self.client.post("/api/muse/jobs/result", headers=self.headers, json=payload)
 
@@ -53,13 +53,14 @@ class MuseTest(unittest.TestCase):
         db.create_job(self.batch, "Other", "Other", [], [], 45)
         self.assertEqual(self.poll(), {"has_jobs": False})
         job = self.create()
-        self.assertEqual(self.poll(), {"has_jobs": True, "batch_id": self.batch, "count": 1})
+        self.dispatch = self.poll()["batch_id"]
+        self.assertEqual(self.poll(), {"has_jobs": True, "batch_id": self.dispatch, "count": 1})
         self.assertEqual(self.client.post("/api/muse/jobs/claim", json={"batch_id": self.batch}).status_code, 401)
         self.assertEqual(self.client.get("/api/settings", headers=self.headers).status_code, 401)
         with ThreadPoolExecutor(2) as pool:
             responses = list(pool.map(lambda _: self.claim(), range(2)))
-        self.assertEqual(sorted(r.status_code for r in responses), [200, 409])
-        claim = next(r.json() for r in responses if r.status_code == 200)
+        self.assertEqual(sorted(len(r.json()["jobs"]) for r in responses), [0, 1])
+        claim = next(r.json() for r in responses if r.json()["jobs"])
         self.assertEqual(claim["jobs"][0]["drive_filename"], job + ".mp4")
         self.assertEqual(self.send(claim, "DONE").status_code, 422)
         for _ in range(2):
@@ -75,7 +76,7 @@ class MuseTest(unittest.TestCase):
         self.admin.post("/api/muse/manage/pause").raise_for_status()
         self.assertFalse(self.poll()["has_jobs"])
         self.admin.post("/api/muse/manage/resume").raise_for_status()
-        self.assertTrue(self.poll()["has_jobs"])
+        self.dispatch = self.poll()["batch_id"]
         self.admin.post("/api/muse/manage/rotate").raise_for_status()
         self.assertEqual(self.claim().status_code, 401)
         self.assertEqual(self.client.get("/api/jobs").status_code, 401)
@@ -83,16 +84,65 @@ class MuseTest(unittest.TestCase):
     def test_quota_and_expiry(self):
         for _ in range(7):
             self.create()
+        self.dispatch = self.poll()["batch_id"]
         claim = self.claim().json()
         self.assertEqual(len(claim["jobs"]), 6)
         self.assertEqual(self.send(claim, "QUOTA_EXCEEDED").status_code, 200)
         self.assertEqual(self.poll(), {"has_jobs": False})
-        self.assertEqual(self.claim().status_code, 409)
+        self.assertEqual(self.claim().json()["jobs"], [])
         self.admin.post("/api/muse/manage/resume").raise_for_status()
+        self.assertNotEqual(self.dispatch, self.poll()["batch_id"])
+        self.dispatch = self.poll()["batch_id"]
         second = self.claim().json()
         with db.get_conn() as conn:
             conn.execute("UPDATE jobs SET lease_until='2000' WHERE status='MUSE_RENDERING'")
+        self.assertNotEqual(self.dispatch, self.poll()["batch_id"])
+        self.dispatch = self.poll()["batch_id"]
         third = self.claim().json()
         self.assertEqual(self.send(second, "FAILED").status_code, 409)
         self.assertEqual(self.send(third, "FAILED", error="Rejected").status_code, 200)
         self.assertEqual(db.get_job(third["jobs"][0]["job_id"])["status"], "FAILED")
+
+    def test_duration_and_partial_dispatch(self):
+        for seconds in [15, 30, 10, 60]:
+            self.create(max_part_sec=seconds)
+        self.dispatch = self.poll()["batch_id"]
+        self.assertEqual(self.poll()["count"], 3)
+        self.assertEqual(self.claim(1).json()["jobs"], [])
+        first = self.claim(2).json()
+        self.assertEqual(len(first["jobs"]), 1)
+        self.assertIn("vertical 720x1280", first["jobs"][0]["prompt"])
+        self.send(first, "DONE", drive_file_id="abc123456789").raise_for_status()
+        job = db.get_job(first["jobs"][0]["job_id"])
+        self.assertEqual(job["parts"][0]["duration"], 15)
+        self.assertEqual(self.claim().json()["jobs"], [])
+        self.dispatch = self.poll()["batch_id"]
+        second = self.claim(99).json()
+        self.assertEqual([j["duration_seconds"] for j in second["jobs"]], [30, 10])
+        for item in second["jobs"]:
+            self.send({**second, "jobs": [item]}, "FAILED", error="Rejected").raise_for_status()
+        self.dispatch = self.poll()["batch_id"]
+        self.assertEqual(self.claim().json()["jobs"][0]["duration_seconds"], 60)
+
+    def test_edit_duration(self):
+        job = self.create()
+        url = f"/api/jobs/{job}/edit"
+        data = dict(title="Clip", brief="Updated", max_part_sec=61)
+        self.assertEqual(self.admin.post(url, data=data).status_code, 422)
+        data["max_part_sec"] = 45
+        self.admin.post(url, data=data).raise_for_status()
+        self.dispatch = self.poll()["batch_id"]
+        self.assertEqual(self.claim(4).json()["jobs"], [])
+        self.assertEqual(self.claim(5).json()["jobs"][0]["duration_seconds"], 45)
+
+    def test_single_clip_then_full_budget(self):
+        for seconds in [10, 30, 30, 10]:
+            self.create(max_part_sec=seconds)
+        self.dispatch = self.poll()["batch_id"]
+        first = self.claim(1).json()
+        self.assertEqual(len(first["jobs"]), 1)
+        self.send(first, "DONE", drive_file_id="file12345678").raise_for_status()
+        self.assertNotEqual(self.poll()["batch_id"], self.dispatch)
+        self.dispatch = self.poll()["batch_id"]
+        self.assertEqual(self.poll()["count"], 2)
+        self.assertEqual([j["duration_seconds"] for j in self.claim().json()["jobs"]], [30, 30])

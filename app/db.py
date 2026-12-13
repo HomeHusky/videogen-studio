@@ -326,6 +326,7 @@ def init_db() -> None:
             ("claimed_by", "TEXT"),
             ("lease_until", "TEXT"),
             ("muse_receipt", "TEXT"),
+            ("muse_dispatch", "TEXT"),
             ("target_account_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
             ("feedback_history_json", "TEXT NOT NULL DEFAULT '[]'"),
             ("video_type", "TEXT NOT NULL DEFAULT 'silent_game'"),

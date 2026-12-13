@@ -23,7 +23,7 @@ _last_poll = 0.0
 
 class Claim(BaseModel):
     batch_id: str = Field(min_length=1, max_length=128)
-    limit: int = Field(default=MAX_CLIPS, ge=1, le=MAX_CLIPS)
+    limit: int = MAX_CLIPS
 
 
 class Result(BaseModel):
@@ -69,6 +69,33 @@ def _busy(conn, now):
         AND status='MUSE_RENDERING' AND lease_until > ? LIMIT 1""", (now,))
 
 
+def duration(seconds: int) -> int:
+    if not 10 <= seconds <= 60:
+        raise HTTPException(422, "Muse hỗ trợ video từ 10 đến 60 giây.")
+    return seconds
+
+
+def _dispatch_id(head):
+    # Stable across polls, changes on partial completion, requeue or lease recovery.
+    stamp = f"{head['id']}:{head['updated_at']}"
+    return head["batch_id"] + "-" + hashlib.sha256(stamp.encode()).hexdigest()[:20]
+
+
+def _next_jobs(conn, now, batch, budget, lock=False):
+    suffix = " FOR UPDATE" if lock and conn.is_pg else ""
+    content = ",title,brief" if lock else ""
+    rows = conn.fetchall(f"""SELECT id,batch_id,updated_at,max_part_sec{content} FROM jobs WHERE {READY}
+        AND batch_id=? ORDER BY created_at,id LIMIT ?{suffix}""", (now, batch, MAX_CLIPS))
+    selected = []
+    for row in rows:
+        cost = (row["max_part_sec"] + 9) // 10
+        if cost > budget:
+            break
+        selected.append(row)
+        budget -= cost
+    return selected
+
+
 @router.get("/has-jobs")
 def has_jobs(response: Response):
     global _last_poll
@@ -84,11 +111,11 @@ def has_jobs(response: Response):
         now = db.utc_now()
         if config["paused"] or not config["key_hash"] or _busy(conn, now):
             return {"has_jobs": False}
-        row = conn.fetchone(f"""SELECT batch_id, COUNT(*) AS n FROM jobs WHERE {READY}
-            GROUP BY batch_id ORDER BY MIN(created_at), batch_id LIMIT 1""", (now,))
-        if not row:
+        head = conn.fetchone(f"SELECT batch_id FROM jobs WHERE {READY} ORDER BY created_at,id LIMIT 1", (now,))
+        rows = _next_jobs(conn, now, head["batch_id"], MAX_CLIPS) if head else []
+        if not rows:
             return {"has_jobs": False}
-        return {"has_jobs": True, "batch_id": row["batch_id"], "count": min(MAX_CLIPS, row["n"])}
+        return {"has_jobs": True, "batch_id": _dispatch_id(rows[0]), "count": len(rows)}
 
 
 @router.post("/jobs/claim")
@@ -96,24 +123,28 @@ def claim(req: Claim, x_api_key: str = Header("")):
     with db.get_conn(immediate=True) as conn:
         config = _authenticate(conn, x_api_key)
         now = db.utc_now()
+        batch = req.batch_id.rsplit("-", 1)[0]
+        if not conn.fetchone("SELECT id FROM batches WHERE id=?", (batch,)):
+            raise HTTPException(404, "Unknown batch")
+        empty = {"batch_id": req.batch_id, "claim_id": None, "jobs": []}
         if config["paused"] or _busy(conn, now):
-            raise HTTPException(409, "Queue paused or busy")
-        lock = " FOR UPDATE" if conn.is_pg else ""
-        rows = conn.fetchall(f"""SELECT id,title,brief FROM jobs WHERE {READY}
-            AND batch_id=? ORDER BY created_at,id LIMIT ?{lock}""", (now, req.batch_id, req.limit))
-        if not rows:
-            raise HTTPException(409, "No available jobs")
+            return empty
+        budget = max(1, min(req.limit, MAX_CLIPS))
+        rows = _next_jobs(conn, now, batch, budget, lock=True)
+        if not rows or req.batch_id != _dispatch_id(rows[0]):
+            return empty
         token = secrets.token_urlsafe(24)
         expires = db.utc_plus_seconds(LEASE_SECONDS)
         jobs = []
         for row in rows:
             conn.execute("""UPDATE jobs SET status='MUSE_RENDERING', claimed_by=?, lease_until=?,
-                updated_at=?, error_message=NULL, muse_receipt=NULL WHERE id=?""",
-                (token, expires, now, row["id"]))
-            jobs.append({"job_id": row["id"], "prompt": row["title"] + "\n" + row["brief"],
-                         "aspect_ratio": "9:16", "duration_seconds": 10,
+                updated_at=?, error_message=NULL, muse_receipt=NULL, muse_dispatch=? WHERE id=?""",
+                (token, expires, now, req.batch_id, row["id"]))
+            prompt = f"{row['title']}\n{row['brief']}\nexactly 9:16 aspect ratio, vertical 720x1280"
+            jobs.append({"job_id": row["id"], "prompt": prompt,
+                         "aspect_ratio": "9:16", "duration_seconds": row["max_part_sec"],
                          "drive_filename": row["id"] + ".mp4"})
-        conn.execute("UPDATE batches SET status='RUNNING', finished_at=NULL WHERE id=?", (req.batch_id,))
+        conn.execute("UPDATE batches SET status='RUNNING', finished_at=NULL WHERE id=?", (batch,))
     return {"batch_id": req.batch_id, "claim_id": token, "expires_at": expires, "jobs": jobs}
 
 
@@ -122,10 +153,12 @@ def result(req: Result, x_api_key: str = Header("")):
     with db.get_conn(immediate=True) as conn:
         _authenticate(conn, x_api_key)
         lock = " FOR UPDATE" if conn.is_pg else ""
-        row = conn.fetchone("""SELECT status,claimed_by,lease_until,muse_receipt FROM jobs
-            WHERE source_mode='muse_hook' AND id=? AND batch_id=?""" + lock, (req.job_id, req.batch_id))
+        row = conn.fetchone("""SELECT status,claimed_by,lease_until,muse_receipt,muse_dispatch,batch_id,max_part_sec FROM jobs
+            WHERE source_mode='muse_hook' AND id=?""" + lock, (req.job_id,))
         if not row:
             raise HTTPException(404, "Unknown Muse job")
+        if (row["muse_dispatch"] or row["batch_id"]) != req.batch_id:
+            raise HTTPException(409, "Inactive dispatch")
         receipt = hashlib.sha256(req.model_dump_json().encode()).hexdigest()
         if row["muse_receipt"] == receipt:
             return {"ok": True, "duplicate": True}
@@ -142,8 +175,8 @@ def result(req: Result, x_api_key: str = Header("")):
             link = f"https://drive.google.com/file/d/{req.drive_file_id}/view"
             conn.execute("""INSERT INTO video_parts(id,job_id,part_index,total_parts,file_path,
                 duration,is_final,gdrive_file_id,gdrive_web_link,created_at)
-                VALUES (?,?,1,1,'',10,1,?,?,?)""",
-                (db.new_id("part"), req.job_id, req.drive_file_id, link, now))
+                VALUES (?,?,1,1,'',?,1,?,?,?)""",
+                (db.new_id("part"), req.job_id, row["max_part_sec"], req.drive_file_id, link, now))
             status, error = "PENDING_APPROVAL", None
         elif req.status == "QUOTA_EXCEEDED":
             conn.execute("UPDATE muse_connector SET paused=1 WHERE id=1")
@@ -153,5 +186,5 @@ def result(req: Result, x_api_key: str = Header("")):
             status = "QUEUED"
         conn.execute("""UPDATE jobs SET status=?,error_message=?,claimed_by=NULL,lease_until=NULL,
             updated_at=?,muse_receipt=? WHERE id=?""", (status, error, now, receipt, req.job_id))
-    pipeline._refresh_batch_status(req.batch_id)
+    pipeline._refresh_batch_status(row["batch_id"])
     return {"ok": True}
