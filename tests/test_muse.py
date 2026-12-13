@@ -466,3 +466,46 @@ class MuseTest(unittest.TestCase):
         d3 = self.poll()["batch_id"]
         c3 = self.client.post("/api/muse/jobs/claim", headers=self.headers, json={"batch_id": d3, "limit": 6}).json()
         self.assertEqual([j["job_id"] for j in c3["jobs"]], [j2])
+
+    def test_groq_optimize_scenes_custom_frame_sec_and_auto_unpause(self):
+        # Global pause gets auto-cleared when adding a new Muse worker
+        self.admin.post("/api/muse/manage/pause").raise_for_status()
+        self.assertTrue(self.admin.get("/api/settings").json()["muse_paused"])
+        self.admin.post("/api/muse/workers", json={"name": "Muse Acc 2"}).raise_for_status()
+        self.assertFalse(self.admin.get("/api/settings").json()["muse_paused"])
+
+        # Save Groq key (masked on GET /api/settings)
+        self.admin.post("/api/settings", json={"groq_api_key": "gsk_test_key", "groq_model": "openai/gpt-oss-120b"}).raise_for_status()
+        cfg = self.admin.get("/api/settings").json()
+        self.assertTrue(cfg["has_groq_key"])
+        self.assertEqual(cfg["groq_api_key"], "")
+
+        # Optimize 45s with 10s/frame -> [10, 10, 10, 10, 5]
+        class FakeResp:
+            status_code = 200
+            text = ""
+            def json(self):
+                return {"choices": [{"message": {"content": '{"scenes": ["S1", "S2", "S3", "S4", "S5"]}'}}]}
+
+        with patch("httpx.Client.post", return_value=FakeResp()):
+            opt = self.admin.post("/api/ai/optimize-scenes", json={
+                "title": "Demo Battle", "brief": "Raw idea", "total_seconds": 45, "frame_seconds": 10,
+            })
+            self.assertEqual(opt.status_code, 200, opt.text)
+            body = opt.json()
+            self.assertEqual(body["durations"], [10, 10, 10, 10, 5])
+            self.assertEqual(body["scenes"], ["S1", "S2", "S3", "S4", "S5"])
+
+        # Edit job with custom segment_sec=8 for 20s -> [8, 8, 4] in Muse claim segments
+        job = self.create(max_part_sec=20)
+        self.admin.post(f"/api/jobs/{job}/edit", data={
+            "title": "Custom Frame",
+            "brief": "F1\n\nF2\n\nF3",
+            "max_part_sec": 20,
+            "segment_sec": 8,
+        }).raise_for_status()
+        d = self.poll()["batch_id"]
+        claimed = self.client.post("/api/muse/jobs/claim", headers=self.headers, json={"batch_id": d, "limit": 6}).json()
+        segs = claimed["jobs"][0]["segments"]
+        self.assertEqual([s["duration_seconds"] for s in segs], [8, 8, 4])
+        self.assertEqual([s["prompt"] for s in segs], ["F1", "F2", "F3"])

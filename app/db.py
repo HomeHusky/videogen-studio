@@ -346,6 +346,7 @@ def init_db() -> None:
             ("muse_dispatch", "TEXT"),
             ("muse_worker_id", "TEXT"),
             ("muse_versions", "TEXT NOT NULL DEFAULT '[]'"),
+            ("segment_sec", "INTEGER NOT NULL DEFAULT 10"),
             ("target_account_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
             ("feedback_history_json", "TEXT NOT NULL DEFAULT '[]'"),
             ("video_type", "TEXT NOT NULL DEFAULT 'silent_game'"),

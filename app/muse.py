@@ -259,6 +259,8 @@ def create_worker(req: CreateWorker, request: Request, response: Response):
                VALUES (?, ?, ?, 0, 6, ?)""",
             (wid, req.name.strip(), hashlib.sha256(key.encode()).hexdigest(), now),
         )
+        # Adding an active worker clears any stale global pause so it can start immediately.
+        conn.execute("UPDATE muse_connector SET paused=0 WHERE id=1")
         workers = list_workers_summary(conn)
     worker = next(w for w in workers if w["id"] == wid)
     return {"worker": worker, "key": key}
@@ -348,7 +350,7 @@ def _dispatch_id(head, config):
 
 def _next_jobs(conn, now, batch, budget, lock=False):
     suffix = " FOR UPDATE" if lock and conn.is_pg else ""
-    content = ",title,brief,image_paths_json,attempt,user_note,feedback_history_json" if lock else ""
+    content = ",title,brief,image_paths_json,attempt,user_note,feedback_history_json,segment_sec" if lock else ""
     rows = conn.fetchall(f"""SELECT id,batch_id,updated_at,max_part_sec{content} FROM jobs WHERE {READY}
         AND batch_id=? AND max_part_sec<=? ORDER BY created_at,id LIMIT ?{suffix}""", (now, batch, budget * 10, MAX_CLIPS))
     selected = []
@@ -428,11 +430,18 @@ def _claim_item(row, token, rules):
     ]
     if urls:
         item["reference_image_url" if len(urls) == 1 else "reference_image_urls"] = urls[0] if len(urls) == 1 else urls
-    scenes = re.split(r"\n\s*\n", row["brief"].strip())
-    if len(scenes) > 1 and len(scenes) == (seconds + 9) // 10:
-        item["segments"] = [{"index": i + 1, "prompt": scene.strip(),
-                             "duration_seconds": min(10, seconds - i * 10)}
-                            for i, scene in enumerate(scenes)]
+    scenes = [s.strip() for s in re.split(r"\n\s*\n", row["brief"].strip()) if s.strip()]
+    frame_sec = max(3, min(60, int(row.get("segment_sec") or 10)))
+    durations = []
+    rem = seconds
+    while rem > 0:
+        d = min(frame_sec, rem)
+        durations.append(d)
+        rem -= d
+    if len(scenes) > 1 and len(scenes) == len(durations):
+        item["segments"] = [{"index": i + 1, "prompt": scenes[i],
+                             "duration_seconds": durations[i]}
+                            for i in range(len(durations))]
     return item
 
 

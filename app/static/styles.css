@@ -2677,3 +2677,54 @@ body.modal-open {
   .sched-manual-bar .btn { justify-content: center; min-height: 38px; }
   .sched-sub-actions { justify-content: space-between; }
 }
+
+/* --- Multi-frame Scene Editor in Edit Job Modal --- */
+.edit-frame-grid {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr 1fr;
+  gap: 10px;
+}
+.edit-frame-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--bg-band);
+  border: 1px solid var(--line);
+}
+.edit-scenes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 44vh;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.edit-scene-card {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-band);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.edit-scene-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.edit-scene-card textarea {
+  min-height: 68px;
+  background: var(--bg);
+}
+@media (max-width: 767px) {
+  .edit-frame-grid { grid-template-columns: 1fr 1fr; }
+  .edit-frame-grid > :first-child { grid-column: 1 / -1; }
+}

@@ -902,6 +902,7 @@ async def api_edit_job(
     brief: str = Form(...),
     batch_id: str | None = Form(None),
     max_part_sec: int | None = Form(None),
+    segment_sec: int | None = Form(None),
     source_provider: str | None = Form(None),
     keep_image_paths_json: str | None = Form(None),
     requeue: bool = Form(False),
@@ -966,6 +967,8 @@ async def api_edit_job(
         "image_paths": final_paths,
         "external_prompt": build_external_video_prompt(title.strip(), brief.strip(), int(max_part_sec)),
     }
+    if segment_sec is not None:
+        patch["segment_sec"] = max(3, min(60, int(segment_sec)))
     if voice_script is not None:
         patch["voice_script"] = voice_script.strip()
     if language is not None and language.strip():
@@ -1393,6 +1396,8 @@ def api_get_settings():
         s["muse_workers"] = workers
         s["muse_configured"] = any(w["configured"] for w in workers)
     s["has_gemini_key"] = bool((s.get("gemini_api_key") or "").strip())
+    s["has_groq_key"] = bool((s.get("groq_api_key") or "").strip())
+    s["groq_api_key"] = ""
     s["has_elevenlabs_key"] = bool((s.get("elevenlabs_api_key") or "").strip())
     s["antigravity_bridge"] = get_antigravity_bridge_status()
     s["db_info"] = db.get_db_info()
@@ -2200,9 +2205,132 @@ async def api_messenger_webhook(request: Request):
 
 @app.post("/api/settings")
 def api_update_settings(patch: dict[str, Any]):
-    updated = db.update_settings(patch)
+    clean = dict(patch)
+    # Never overwrite stored Groq key when UI sends blank password box
+    if "groq_api_key" in clean and not str(clean.get("groq_api_key") or "").strip():
+        clean.pop("groq_api_key", None)
+    updated = db.update_settings(clean)
     pipeline.sync_schedule_from_settings()
+    updated["has_groq_key"] = bool((updated.get("groq_api_key") or "").strip())
+    updated["groq_api_key"] = ""
     return updated
+
+
+class OptimizeScenesReq(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    brief: str = Field(default="", max_length=8000)
+    total_seconds: int = Field(ge=10, le=60)
+    frame_seconds: int = Field(default=10, ge=3, le=60)
+    current_scenes: list[str] = Field(default_factory=list, max_length=20)
+
+
+def _split_frame_durations(total_seconds: int, frame_seconds: int) -> list[int]:
+    durations: list[int] = []
+    rem = int(total_seconds)
+    step = max(3, min(60, int(frame_seconds)))
+    while rem > 0:
+        d = min(step, rem)
+        durations.append(d)
+        rem -= d
+    return durations
+
+
+def _extract_json_scenes(raw_text: str, expected_count: int) -> list[str]:
+    text = (raw_text or "").strip()
+    if text.startswith("```"):
+        text = text.split("\n", 1)[1] if "\n" in text else text[3:]
+        if text.endswith("```"):
+            text = text[:-3].strip()
+    start = text.find("{")
+    end = text.rfind("}")
+    if start >= 0 and end > start:
+        data = json.loads(text[start : end + 1])
+        scenes = data.get("scenes")
+        if isinstance(scenes, list):
+            cleaned = [str(x).strip() for x in scenes if str(x).strip()]
+            if len(cleaned) >= expected_count:
+                return cleaned[:expected_count]
+            if cleaned:
+                while len(cleaned) < expected_count:
+                    cleaned.append(cleaned[-1])
+                return cleaned
+    raise ValueError("AI không trả về đúng danh sách JSON scenes.")
+
+
+@app.post("/api/ai/optimize-scenes")
+def api_ai_optimize_scenes(req: OptimizeScenesReq):
+    settings = db.get_settings()
+    groq_key = (settings.get("groq_api_key") or "").strip()
+    groq_model = (settings.get("groq_model") or "openai/gpt-oss-120b").strip() or "openai/gpt-oss-120b"
+    if not groq_key:
+        raise HTTPException(400, "Chưa cấu hình Groq API Key. Vào Cài đặt → Groq AI để nhập key (gsk_...).")
+
+    durations = _split_frame_durations(req.total_seconds, req.frame_seconds)
+    n = len(durations)
+    slots_desc = []
+    t = 0
+    for idx, dur in enumerate(durations, 1):
+        slots_desc.append(f"Khung {idx}: {t}s–{t + dur}s ({dur} giây)")
+        t += dur
+
+    active_rules = db.list_memory_rules(active_only=True)
+    mem_text = "\n".join(f"- {r['rule_text']}" for r in active_rules[:12]) if active_rules else "(Chưa có)"
+    source_brief = "\n\n".join(s.strip() for s in req.current_scenes if s.strip()) or req.brief.strip()
+
+    system_prompt = (
+        "Bạn là đạo diễn kịch bản video ngắn dọc 9:16 chuyên tối ưu prompt cho AI Video (Muse Cloud). "
+        "Hãy viết lại kịch bản thành ĐÚNG số khung hình được yêu cầu, nối tiếp mượt mà giữa các khung, "
+        "mô tả hành động thị giác cụ thể (góc máy, chuyển động, chất liệu, ánh sáng nhất quán ảnh tham chiếu), "
+        "KHÔNG nhét chữ HUD/số đếm/luật bảng phức tạp lên màn hình (tránh AI vẽ sai chính tả/nhảy số), "
+        "khung cuối kết thúc dứt khoát rõ bên thắng hoặc cao trào. "
+        "Viết tiếng Việt rõ ràng, súc tích, dễ render. "
+        'CHỈ trả về JSON hợp lệ theo đúng mẫu: {"scenes": ["Khung 1 ...", "Khung 2 ..."]}.'
+    )
+    user_prompt = (
+        f"Tiêu đề: {req.title.strip()}\n"
+        f"Tổng thời lượng: {req.total_seconds}s · Chia thành ĐÚNG {n} khung:\n"
+        + "\n".join(slots_desc)
+        + f"\n\nQuy tắc Memory đang bật (cần tuân thủ nếu liên quan):\n{mem_text}\n\n"
+        f"Kịch bản gốc / ghi chú hiện tại:\n{source_brief or req.title.strip()}\n\n"
+        f"Trả về JSON với mảng `scenes` có ĐÚNG {n} phần tử tương ứng {n} khung trên."
+    )
+
+    body: dict[str, Any] = {
+        "model": groq_model,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        "temperature": 0.5,
+        "response_format": {"type": "json_object"},
+    }
+    try:
+        with httpx.Client(timeout=45.0) as client:
+            resp = client.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+                json=body,
+            )
+            if resp.status_code == 400 and "response_format" in resp.text:
+                body.pop("response_format", None)
+                resp = client.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+                    json=body,
+                )
+            if resp.status_code == 401:
+                raise HTTPException(401, "Groq API Key không hợp lệ.")
+            if resp.status_code >= 400:
+                raise HTTPException(502, f"Groq API lỗi ({resp.status_code}): {resp.text[:200]}")
+            data = resp.json()
+            content = data["choices"][0]["message"]["content"]
+            scenes = _extract_json_scenes(content, n)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(502, f"Lỗi gọi Groq AI: {exc}") from exc
+
+    return {"ok": True, "model": groq_model, "durations": durations, "scenes": scenes}
 
 
 # --- claude-mem Style Feedback Memory Endpoints ---

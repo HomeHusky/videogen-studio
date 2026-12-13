@@ -2450,6 +2450,77 @@ function deleteBatchConfirm(batchId, batchName, jobCount) {
   );
 }
 
+function computeFrameDurations(totalSec, frameSec) {
+  const total = Math.max(10, Math.min(60, Math.round(Number(totalSec) || 30)));
+  const step = Math.max(3, Math.min(60, Math.round(Number(frameSec) || 10)));
+  const out = [];
+  let rem = total;
+  while (rem > 0) {
+    const d = Math.min(step, rem);
+    out.push(d);
+    rem -= d;
+  }
+  return out;
+}
+
+function readEditSceneValues() {
+  return Array.from(document.querySelectorAll("#edit-job-scenes textarea"), ta => ta.value);
+}
+
+function renderEditSceneBoxes(seedScenes = null) {
+  const total = Number(document.getElementById("edit-job-max-part")?.value || 30);
+  const frame = Number(document.getElementById("edit-job-frame-sec")?.value || 10);
+  const durations = computeFrameDurations(total, frame);
+  const prev = seedScenes !== null ? seedScenes : readEditSceneValues();
+  const sumEl = document.getElementById("edit-frame-summary");
+  if (sumEl) {
+    sumEl.textContent = `${durations.length} khung: ${durations.map(d => `${d}s`).join(" · ")}`;
+  }
+  const wrap = document.getElementById("edit-job-scenes");
+  if (!wrap) return;
+  let t = 0;
+  wrap.innerHTML = durations.map((dur, idx) => {
+    const start = t;
+    const end = t + dur;
+    t = end;
+    const val = prev[idx] != null ? prev[idx] : "";
+    return `
+      <div class="edit-scene-card">
+        <div class="edit-scene-head">
+          <span>Khung ${idx + 1} · ${start}–${end}s</span>
+          <span class="pill mono">${dur}s</span>
+        </div>
+        <textarea data-scene-idx="${idx}" placeholder="Mô tả hành động thị giác cho Khung ${idx + 1} (${dur} giây)...">${esc(val)}</textarea>
+      </div>
+    `;
+  }).join("");
+  document.getElementById("edit-job-brief").value = readEditSceneValues().map(s => s.trim()).filter(Boolean).join("\n\n");
+}
+
+function onEditFrameConfigChange() {
+  renderEditSceneBoxes(null);
+}
+
+async function optimizeEditJobScenes(btnEl) {
+  const title = document.getElementById("edit-job-title").value.trim();
+  if (!title) return toast("Nhập tên ý tưởng trước.");
+  const total_seconds = Math.max(10, Math.min(60, Math.round(Number(document.getElementById("edit-job-max-part").value || 30))));
+  const frame_seconds = Math.max(3, Math.min(60, Math.round(Number(document.getElementById("edit-job-frame-sec").value || 10))));
+  const current_scenes = readEditSceneValues().map(s => s.trim()).filter(Boolean);
+  const brief = current_scenes.join("\n\n") || document.getElementById("edit-job-brief").value.trim();
+  await withActionLock("ai-opt-scenes", btnEl, "Đang tối ưu AI...", async () => {
+    try {
+      const r = await api("/api/ai/optimize-scenes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title, brief, total_seconds, frame_seconds, current_scenes }),
+      });
+      renderEditSceneBoxes(r.scenes || []);
+      toast(`Đã tối ưu ${(r.scenes || []).length} khung bằng ${r.model}.`);
+    } catch (e) { toast(e.message); }
+  });
+}
+
 function openEditJob(jobId) {
   const job = state.jobs.find(j => j.id === jobId);
   if (!job) return;
@@ -2458,7 +2529,14 @@ function openEditJob(jobId) {
   state.editNewFiles = [];
   document.getElementById("edit-job-title").value = job.title || "";
   document.getElementById("edit-job-brief").value = job.brief || "";
-  setJobDuration("edit-", job.source_mode === "muse_hook", job.max_part_sec || 45);
+  const totalSec = Math.max(10, Math.min(60, Number(job.max_part_sec || 30)));
+  const frameSec = Math.max(3, Math.min(60, Number(job.segment_sec || 10)));
+  const maxInp = document.getElementById("edit-job-max-part");
+  const frameInp = document.getElementById("edit-job-frame-sec");
+  if (maxInp) maxInp.value = totalSec;
+  if (frameInp) frameInp.value = frameSec;
+  const parts = String(job.brief || "").trim().split(/\n\s*\n/).map(s => s.trim()).filter(Boolean);
+  renderEditSceneBoxes(parts.length ? parts : [job.brief || ""]);
   document.getElementById("edit-job-requeue").checked = ["FAILED", "QA_FAILED", "REJECTED"].includes(job.status);
   const bSel = document.getElementById("edit-job-batch");
   if (bSel) {
@@ -2520,7 +2598,8 @@ async function confirmEditJob(btnEl) {
   const jobId = state.editingJobId;
   if (!jobId) return;
   const title = document.getElementById("edit-job-title").value.trim();
-  const brief = document.getElementById("edit-job-brief").value.trim();
+  const scenes = readEditSceneValues().map(s => s.trim()).filter(Boolean);
+  const brief = scenes.join("\n\n") || document.getElementById("edit-job-brief").value.trim();
   if (!title || !brief) return toast("Tên và kịch bản không được để trống.");
 
   await withActionLock(`edit-job:${jobId}`, btnEl, "Đang lưu...", async () => {
@@ -2529,6 +2608,7 @@ async function confirmEditJob(btnEl) {
     fd.append("brief", brief);
     fd.append("batch_id", document.getElementById("edit-job-batch").value);
     fd.append("max_part_sec", document.getElementById("edit-job-max-part").value);
+    fd.append("segment_sec", document.getElementById("edit-job-frame-sec")?.value || "10");
     fd.append("keep_image_paths_json", JSON.stringify(state.editKeepPaths));
     fd.append("requeue", document.getElementById("edit-job-requeue").checked ? "true" : "false");
     for (const f of state.editNewFiles) fd.append("images", f);
@@ -4044,6 +4124,15 @@ function populateSettings() {
   document.getElementById("set-tg-chat").value = s.telegram_chat_id || "";
   const inKey = document.getElementById("set-intake-key");
   if (inKey) inKey.value = s.intake_api_key || "";
+  const gModel = document.getElementById("set-groq-model");
+  if (gModel) gModel.value = s.groq_model || "openai/gpt-oss-120b";
+  const gKey = document.getElementById("set-groq-key");
+  if (gKey) gKey.placeholder = s.has_groq_key ? "Đã lưu key Groq (nhập mới nếu muốn đổi)" : "gsk_...";
+  const scGroq = document.getElementById("scent-groq");
+  if (scGroq) {
+    scGroq.textContent = s.has_groq_key ? `${s.groq_model || "gpt-oss-120b"} · Đã nối` : "Chưa có key";
+    scGroq.className = s.has_groq_key ? "acc-scent ok" : "acc-scent";
+  }
   const defPlats = new Set(s.default_platforms || ["youtube_shorts", "tiktok"]);
   document.querySelectorAll('input[name="def-plat"]').forEach(c => { c.checked = defPlats.has(c.value); });
 }
@@ -4088,6 +4177,8 @@ async function saveSettings(btnEl) {
       telegram_bot_token: document.getElementById("set-tg-token").value.trim(),
       telegram_chat_id: document.getElementById("set-tg-chat").value.trim(),
       intake_api_key: (document.getElementById("set-intake-key")?.value || "").trim(),
+      groq_api_key: (document.getElementById("set-groq-key")?.value || "").trim(),
+      groq_model: (document.getElementById("set-groq-model")?.value || "openai/gpt-oss-120b").trim() || "openai/gpt-oss-120b",
       default_platforms: defPlats.length ? defPlats : ["youtube_shorts"],
     };
     try {

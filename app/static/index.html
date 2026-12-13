@@ -657,6 +657,41 @@
       <details class="settings-acc">
         <summary>
           <div>
+            <div class="acc-title">Groq AI · Tối ưu kịch bản theo khung <span id="scent-groq" class="acc-scent">Chưa có key</span></div>
+            <div class="acc-sub">Dùng key Groq (gsk_...) + model openai/gpt-oss-120b để tự chia &amp; tối ưu từng khung frame</div>
+          </div>
+          <span class="chev">▾</span>
+        </summary>
+        <div class="acc-body">
+          <div class="field-row-2">
+            <div>
+              <label class="field-label" for="set-groq-key">Groq API Key</label>
+              <input id="set-groq-key" type="password" placeholder="gsk_... (để trống nếu không đổi key cũ)" />
+            </div>
+            <div>
+              <label class="field-label" for="set-groq-model">Model Groq</label>
+              <input id="set-groq-model" type="text" value="openai/gpt-oss-120b" list="groq-model-list" />
+              <datalist id="groq-model-list">
+                <option value="openai/gpt-oss-120b"></option>
+                <option value="llama-3.3-70b-versatile"></option>
+                <option value="qwen/qwen3-32b"></option>
+              </datalist>
+            </div>
+          </div>
+          <div class="chip-row">
+            <button type="button" class="chip-btn" onclick="document.getElementById('set-groq-model').value='openai/gpt-oss-120b'">openai/gpt-oss-120b</button>
+            <button type="button" class="chip-btn" onclick="document.getElementById('set-groq-model').value='llama-3.3-70b-versatile'">llama-3.3-70b-versatile</button>
+            <button type="button" class="chip-btn" onclick="document.getElementById('set-groq-model').value='qwen/qwen3-32b'">qwen/qwen3-32b</button>
+          </div>
+          <div>
+            <button type="button" class="btn btn-primary btn-sm" onclick="saveSettings(this)">Lưu cấu hình Groq AI</button>
+          </div>
+        </div>
+      </details>
+
+      <details class="settings-acc">
+        <summary>
+          <div>
             <div class="acc-title">Cổng mở AI Intake <span id="scent-intake" class="acc-scent ok">Sẵn sàng</span></div>
             <div class="acc-sub">Kết nối ChatGPT, Claude, Gemini, Antigravity, n8n để đẩy thẳng ý tưởng vào lịch</div>
           </div>
@@ -1189,32 +1224,44 @@
     </div>
   </div>
 
-  <!-- MODAL: EDIT IDEA IN BATCH -->
+  <!-- MODAL: EDIT IDEA IN BATCH (MULTI-FRAME EDITOR + GROQ AI OPTIMIZER) -->
   <div id="edit-job-modal" class="modal-bg" onclick="if(event.target===this) closeModal('edit-job-modal')">
-    <div class="modal">
+    <div class="modal wide" style="max-width:660px;">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-        <h3 style="margin:0;">Sửa ý tưởng</h3>
+        <h3 style="margin:0;">Sửa ý tưởng &amp; chia khung cảnh</h3>
         <button type="button" class="btn btn-ghost btn-sm" onclick="closeModal('edit-job-modal')">Đóng</button>
       </div>
       <div style="display:flex;flex-direction:column;gap:10px;">
         <div>
-          <label class="field-label" for="edit-job-title">Tên ý tưởng game</label>
+          <label class="field-label" for="edit-job-title">Tên ý tưởng</label>
           <input id="edit-job-title" type="text" required />
         </div>
-        <div class="field-row-2">
+        <div class="edit-frame-grid">
           <div>
             <label class="field-label" for="edit-job-batch">Thuộc Batch</label>
             <select id="edit-job-batch"></select>
           </div>
           <div>
-            <label class="field-label" for="edit-job-max-part">Max (s)</label>
-            <input id="edit-job-max-part" type="number" min="15" max="90" value="45" />
+            <label class="field-label" for="edit-job-max-part">Tổng giây (10–60s)</label>
+            <input id="edit-job-max-part" type="number" min="10" max="60" value="30" oninput="onEditFrameConfigChange()" />
+          </div>
+          <div>
+            <label class="field-label" for="edit-job-frame-sec">Mỗi khung (s)</label>
+            <input id="edit-job-frame-sec" type="number" min="3" max="30" value="10" oninput="onEditFrameConfigChange()" />
           </div>
         </div>
-        <div>
-          <label class="field-label" for="edit-job-brief">Kịch bản</label>
-          <textarea id="edit-job-brief" style="min-height:96px;"></textarea>
+
+        <div class="edit-frame-bar">
+          <span id="edit-frame-summary" class="muted-sm mono">3 khung: 10s · 10s · 10s</span>
+          <button type="button" id="btn-ai-optimize-scenes" class="btn btn-primary btn-sm" onclick="optimizeEditJobScenes(this)">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/></svg>
+            <span>AI Tối ưu theo khung</span>
+          </button>
         </div>
+
+        <div id="edit-job-scenes" class="edit-scenes-list"></div>
+        <textarea id="edit-job-brief" style="display:none;"></textarea>
+
         <div>
           <label class="field-label">Ảnh minh họa tham chiếu</label>
           <div id="edit-job-thumbs" class="thumb-strip" style="margin-top:4px;"></div>
