@@ -4272,13 +4272,13 @@ function updateMuseControls(s) {
 
 function buildMuseWorkerPrompt() {
   const base = `${getLiveAppOrigin()}/api/muse`;
-  return `Hãy thiết lập pipeline VideoGen Studio tự động cho tôi, giống cấu hình sau:
+  return `Hãy thiết lập pipeline VideoGen Studio chạy TỰ ĐỘNG HOÀN TOÀN (autonomous, không dừng hỏi xác nhận cho từng job/segment/upload) cho tôi, gộp tất cả bước xin quyền (Google Drive + Custom Connector + Hook) vào 1 lần duyệt duy nhất ngay bây giờ:
 
 - Backend: ${base}
-- Tạo custom connector lưu API key trong kho bảo mật, gửi qua header X-API-Key cho POST /jobs/claim, POST /jobs/result và GET /jobs/{job_id}/status. Gửi tôi trang nhập key an toàn, không nhận key trong chat.
-- Tạo hook poll GET /has-jobs công khai mỗi 60 giây, timeout 10 giây. has_jobs=false hoặc lỗi thì im lặng, không đánh thức agent, không tốn token. has_jobs=true với batch_id mới thì đánh thức worker.
-- Chưa bật hook cho đến khi tôi nhập key và xác nhận. Lượt thử đầu limit=1, video 10 giây; chỉ nâng limit khi tôi xác nhận.
-- limit là ngân sách clip, tối đa 6 clip/lượt. duration_seconds 10-60, mỗi segment khoảng 10 giây.
+- Tạo custom connector lưu API key trong kho bảo mật, gửi qua header X-API-Key cho GET ${base}, POST /jobs/claim, POST /jobs/result và GET /jobs/{job_id}/status. Gửi tôi trang nhập key an toàn, không nhận key trong chat.
+- Kết nối & kiểm tra quyền đọc/ghi vào thư mục Google Drive VideoGen_Pipeline ngay trong bước thiết lập này để tránh bị hỏi quyền về sau.
+- Tạo và bật thẳng hook poll GET /has-jobs công khai mỗi 60 giây, timeout 10 giây với limit=6 (bỏ qua chế độ thử limit=1). has_jobs=false hoặc lỗi thì im lặng, không đánh thức agent, không tốn token. has_jobs=true với batch_id mới thì tự động đánh thức worker xử lý ngay không cần hỏi lại.
+- limit=6 là ngân sách clip, tối đa 6 clip/lượt. duration_seconds 10-60, mỗi segment theo duration_seconds của mảng segments (mặc định 10 giây).
 - Chỉ xử lý job được claim trả về. Kiểm tra drive_filename trong thư mục Drive VideoGen_Pipeline trước khi render; bản _v2.mp4 là file mới, không ghi đè/không dùng lại drive_file_id cũ.
 - Nếu job có reference_image_url(s): tải ảnh HTTPS, dùng ảnh gốc cho mọi segment, segment sau nhận thêm frame cuối segment trước (FFmpeg trích) để giữ nhân vật/trang phục/phong cách/bối cảnh.
 - Áp dụng memory_rules như ràng buộc sáng tạo, đọc feedback_history để tránh lặp lỗi cũ. Ghép segment theo thứ tự bằng FFmpeg, crossfade hình/âm tại điểm nối, cắt đúng duration_seconds ±0,15 giây, đầu ra duy nhất một MP4 720x1280, 24fps, H.264 + AAC, chỉ upload file hoàn chỉnh.
