@@ -21,7 +21,12 @@ from app.config import PUBLIC_APP_URL
 
 PREFIX = "/api/muse"
 CONNECTOR_PATHS = tuple(PREFIX + path for path in ("/has-jobs", "/jobs/claim", "/jobs/result", "/reference"))
+_STATUS_PATH = re.compile(rf"^{re.escape(PREFIX)}/jobs/[^/]+/status$")
 router = APIRouter(prefix=PREFIX)
+
+
+def is_connector_path(path: str) -> bool:
+    return path in CONNECTOR_PATHS or bool(_STATUS_PATH.match(path))
 LEASE_SECONDS = 3600
 MAX_CLIPS = 6
 READY = """source_mode='muse_hook' AND
@@ -59,8 +64,8 @@ def _config(conn, lock=False):
     return conn.fetchone("SELECT * FROM muse_connector WHERE id=1" + suffix)
 
 
-def _authenticate(conn, key):
-    config = _config(conn, lock=True)
+def _authenticate(conn, key, lock=True):
+    config = _config(conn, lock=lock)
     if not key or not secrets.compare_digest(config["key_hash"], hashlib.sha256(key.encode()).hexdigest()):
         raise HTTPException(401, "Invalid Muse key")
     return config
@@ -281,6 +286,26 @@ def claim(req: Claim, x_api_key: str = Header("")):
             jobs.append(_claim_item(row, token, rules))
         conn.execute("UPDATE batches SET status='RUNNING', finished_at=NULL WHERE id=?", (batch,))
     return {"batch_id": req.batch_id, "claim_id": token, "expires_at": expires, "jobs": jobs}
+
+
+@router.get("/jobs/{job_id}/status")
+def job_status(job_id: str, response: Response, x_api_key: str = Header("")):
+    response.headers["Cache-Control"] = "no-store"
+    with db.get_conn() as conn:
+        _authenticate(conn, x_api_key, lock=False)
+        row = conn.fetchone(
+            "SELECT status, source_mode, lease_until FROM jobs WHERE id=?",
+            (job_id,),
+        )
+        if not row or row["source_mode"] != "muse_hook" or row["status"] == "REJECTED":
+            return {"exists": False, "status": "DELETED", "active": False}
+        active = row["status"] == "MUSE_RENDERING" and (row["lease_until"] or "") > db.utc_now()
+        return {
+            "exists": True,
+            "status": "RENDERING" if active else row["status"],
+            "job_status": row["status"],
+            "active": active,
+        }
 
 
 @router.post("/jobs/result")

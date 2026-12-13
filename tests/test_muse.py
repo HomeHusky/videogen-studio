@@ -289,3 +289,20 @@ class MuseTest(unittest.TestCase):
             self.assertEqual(report["technical_status"],"PASS")
             self.assertEqual(sheet[:2],b"\xff\xd8")
             self.assertEqual(inspect_video(path,20)[0]["technical_status"],"FAIL")
+
+    def test_job_status_cancellation(self):
+        job = self.create()
+        url = f"/api/muse/jobs/{job}/status"
+        self.assertEqual(self.client.get(url).status_code, 401)
+        self.dispatch = self.poll()["batch_id"]
+        self.claim().raise_for_status()
+        live = self.client.get(url, headers=self.headers)
+        self.assertEqual(live.status_code, 200)
+        self.assertEqual(live.json(), {"exists": True, "status": "RENDERING", "job_status": "MUSE_RENDERING", "active": True})
+        self.admin.delete(f"/api/jobs/{job}").raise_for_status()
+        gone = self.client.get(url, headers=self.headers)
+        self.assertEqual(gone.status_code, 200)
+        self.assertEqual(gone.json(), {"exists": False, "status": "DELETED", "active": False})
+        unknown = self.client.get("/api/muse/jobs/job_missing/status", headers=self.headers)
+        self.assertEqual(unknown.status_code, 200)
+        self.assertEqual(unknown.json(), {"exists": False, "status": "DELETED", "active": False})

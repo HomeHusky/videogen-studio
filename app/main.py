@@ -72,7 +72,7 @@ async def auth_guard(request: Request, call_next):
         "/api/webhooks/messenger",
         "/api/intake/openapi.json",
     )
-    if path.startswith("/static/") or path in public_paths:
+    if path.startswith("/static/") or path in public_paths or muse.is_connector_path(path):
         resp = await call_next(request)
         if path.startswith("/static/") and path.endswith((".js", ".css", ".html")):
             resp.headers["Cache-Control"] = "no-cache, must-revalidate"
