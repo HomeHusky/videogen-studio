@@ -2388,3 +2388,13 @@ body.modal-open {
     font-size: 16px;
   }
 }
+
+#queue-tools { margin-bottom: 14px; }
+.muse-controls { display:flex; flex-wrap:wrap; gap:10px; align-items:end; }
+.muse-controls label { display:grid; gap:5px; font-size:13px; }
+.muse-controls select { width:auto; max-width:100%; min-width:90px; }
+.muse-choice { width:18px; height:18px; flex:none; cursor:pointer; accent-color:var(--brand); }
+.muse-report { display:grid; gap:8px; margin:10px 0; overflow-wrap:anywhere; }
+.muse-report label { display:flex; align-items:center; gap:8px; }
+.muse-report input { width:auto; }
+.muse-report .btn { justify-self:start; }

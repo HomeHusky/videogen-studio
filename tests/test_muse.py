@@ -208,3 +208,84 @@ class MuseTest(unittest.TestCase):
         self.assertEqual(self.client.get(path).status_code, 404)
         self.assertEqual(self.admin.post("/api/jobs", data=payload,
                          files={"images": ("bad.jpg", b"not an image")}).status_code, 400)
+
+    def test_limits_and_bulk_source_transaction(self):
+        ids = [db.create_job(self.batch, str(n), "Keep me", [], [], 45)["id"] for n in range(3)]
+        payload = {"job_ids": ids, "provider": "muse_hook"}
+        route = "/api/muse/queue/source"
+        self.assertEqual(self.client.post(route, headers=self.headers, json=payload).status_code, 401)
+        db.update_job(ids[1], status="CLAIMED")
+        self.assertEqual(self.admin.post(route, json=payload).status_code, 409)
+        self.assertTrue(all(db.get_job(i)["source_mode"] == "auto_code" for i in ids))
+        db.update_job(ids[1], status="QUEUED")
+        self.admin.post(route, json=payload).raise_for_status()
+        self.assertTrue(all(db.get_job(i)["brief"] == "Keep me" for i in ids))
+        self.admin.put("/api/muse/limits", json={"video_limit": 2, "clip_limit": 4}).raise_for_status()
+        self.assertFalse(self.poll()["has_jobs"])
+        self.admin.put("/api/muse/limits", json={"video_limit": 2, "clip_limit": 5}).raise_for_status()
+        self.dispatch = self.poll()["batch_id"]
+        self.assertEqual(self.claim(2).json()["jobs"], [])
+        self.assertEqual(len(self.claim(6).json()["jobs"]), 1)
+        self.assertEqual(self.admin.post(route, json={**payload, "provider": "src_antigravity"}).status_code, 409)
+        self.admin.post(route, json={"job_ids": ids[1:], "provider": "src_antigravity"}).raise_for_status()
+
+    def test_max_videos(self):
+        for _ in range(4):
+            self.create()
+        for value in (0,7):
+            self.assertEqual(self.admin.put("/api/muse/limits", json={"video_limit":value,"clip_limit":6}).status_code,422)
+        self.admin.put("/api/muse/limits", json={"video_limit":2,"clip_limit":6}).raise_for_status()
+        self.dispatch = self.poll()["batch_id"]
+        self.assertEqual(self.poll()["count"], 2)
+        self.assertEqual(len(self.claim().json()["jobs"]), 2)
+
+    def test_revision_memory_and_approval(self):
+        job = self.create()
+        rule = db.create_memory_rule("GENERAL", "Keep the camera still")
+        self.dispatch = self.poll()["batch_id"]
+        first = self.claim().json()
+        self.assertIn(rule["rule_text"], first["jobs"][0]["prompt"])
+        self.send(first, "DONE", drive_file_id="file0000000001").raise_for_status()
+        approve = f"/api/jobs/{job}/approve"
+        self.assertEqual(self.admin.post(approve,json={"version":1}).status_code,409)
+        revision = f"/api/jobs/{job}/request-revision"
+        feedback = {"feedback":"Fix the red scooter","run_now":True}
+        self.admin.post(revision, json=feedback).raise_for_status()
+        self.assertEqual(self.admin.post(revision,json=feedback).status_code,409)
+        self.assertEqual(len(db.list_feedback_entries()),1)
+        self.assertFalse(db.get_job(job)["parts"])
+        self.dispatch = self.poll()["batch_id"]
+        second = self.claim().json()
+        item = second["jobs"][0]
+        self.assertIn(feedback["feedback"], item["prompt"])
+        self.assertEqual(item["drive_filename"],job+"_v2.mp4")
+        self.assertEqual(self.send(second,"DONE",drive_file_id="file0000000001").status_code,409)
+        checks = [{"id":rule["id"],"status":"APPLIED","note":"Fixed view"}]
+        self.send(second, "DONE", drive_file_id="file0000000002",memory_checks=checks).raise_for_status()
+        j = db.get_job(job)
+        self.assertEqual(len(j["parts"]),1)
+        self.assertEqual(j["muse_versions"][0]["file_id"],"file0000000001")
+        self.assertTrue(j["qa_report"]["memory_audit"]["all_passed"])
+        db.update_job(job, qa_report={**j["qa_report"], "technical_status":"PASS"})
+        self.assertEqual(self.admin.post(approve,json={"version":1}).status_code,409)
+        account = db.create_social_account("Test", "webhook")
+        data = {"version":2,"account_ids":[account["id"]]}
+        self.admin.post(approve,json=data).raise_for_status()
+        self.assertEqual(self.admin.post(approve,json=data).status_code,409)
+        self.assertEqual(len(db.list_publish_tasks()),1)
+
+    def test_qa_video(self):
+        import shutil
+        import subprocess
+        from app.muse_qa import inspect_video
+        if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+            self.skipTest("Requires FFmpeg")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"test.mp4"
+            subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=red:s=720x1280:r=24:d=10",
+                            "-f","lavfi","-i","sine=frequency=440:duration=10","-c:v","libx264","-preset","ultrafast",
+                            "-c:a","aac",str(path)],check=True,timeout=60)
+            report, sheet = inspect_video(path,10)
+            self.assertEqual(report["technical_status"],"PASS")
+            self.assertEqual(sheet[:2],b"\xff\xd8")
+            self.assertEqual(inspect_video(path,20)[0]["technical_status"],"FAIL")

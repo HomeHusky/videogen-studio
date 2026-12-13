@@ -6,13 +6,17 @@ import json
 import re
 import secrets
 import time
+from datetime import datetime, timedelta, timezone
 from threading import Lock
 from typing import Literal
 
-from fastapi import APIRouter, Header, HTTPException, Request, Response
+from fastapi import BackgroundTasks, APIRouter, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from app import auth, db, pipeline
+from app import auth, db, pipeline, muse_qa
+from app.memory import evaluate_memory_audit
+from app.integrations import muse_drive
+from app.integrations.publisher import build_english_metadata
 from app.config import PUBLIC_APP_URL
 
 PREFIX = "/api/muse"
@@ -31,7 +35,16 @@ class Claim(BaseModel):
     limit: int = MAX_CLIPS
 
 
+class MemoryCheck(BaseModel):
+    id: str = Field(max_length=128)
+    status: Literal["APPLIED", "NOT_APPLICABLE", "VIOLATED"]
+    note: str = Field(default="", max_length=600)
+
+
 class Result(BaseModel):
+    memory_checks: list[MemoryCheck] = Field(default_factory=list, max_length=500)
+    winner: str | None = Field(None, max_length=120)
+    qa_notes: str | None = Field(None, max_length=2000)
     batch_id: str
     job_id: str
     claim_id: str
@@ -53,11 +66,71 @@ def _authenticate(conn, key):
     return config
 
 
-@router.post("/manage/{action}")
-def manage(action: Literal["rotate", "resume", "pause"], request: Request, response: Response):
+def _admin(request):
     identity = auth.get_request_identity(request)
     if not identity or identity["kind"] != "cookie" or not identity["sub"].startswith("user:") or request.headers.get("x-muse-admin") != "1":
         raise HTTPException(403, "Sign in to manage Muse")
+
+
+class Limits(BaseModel):
+    clip_limit: int = Field(ge=1, le=6)
+    video_limit: int = Field(ge=1, le=6)
+
+
+@router.put("/limits")
+def set_limits(req: Limits, request: Request):
+    _admin(request)
+    with db.get_conn(immediate=True) as conn:
+        conn.execute("UPDATE muse_connector SET clip_limit=?,video_limit=? WHERE id=1",
+                     (req.clip_limit, req.video_limit))
+    return req
+
+
+class SourceChange(BaseModel):
+    job_ids: list[str] = Field(min_length=1, max_length=200)
+    provider: str = Field(min_length=1, max_length=128)
+
+
+@router.post("/queue/source")
+def change_source(req: SourceChange, request: Request):
+    _admin(request)
+    ids = sorted(set(req.job_ids))
+    with db.get_conn(immediate=True) as conn:
+        _config(conn, lock=True)
+        mode = "muse_hook" if req.provider == "muse_hook" else "auto_code"
+        if mode == "auto_code" and not conn.fetchone(
+            "SELECT id FROM video_sources WHERE id=? AND active=1 AND kind!='flow_dropin'", (req.provider,)
+        ):
+            raise HTTPException(422, "Nguồn không hỗ trợ hàng chờ tự động.")
+        marks = ",".join("?" for _ in ids)
+        lock = " FOR UPDATE" if conn.is_pg else ""
+        rows = conn.fetchall(f"""SELECT id,status,source_mode,claimed_by,video_type,max_part_sec,
+            image_paths_json,attempt FROM jobs WHERE id IN ({marks}) ORDER BY id{lock}""", ids)
+        if len(rows) != len(ids):
+            raise HTTPException(409, "Danh sách đã thay đổi, hãy chọn lại.")
+        for row in rows:
+            if (row["status"] != "QUEUED" or row["claimed_by"] or row["video_type"] != "silent_game"
+                    or row["source_mode"] not in ("auto_code","muse_hook")
+                    or conn.fetchone("SELECT id FROM video_parts WHERE job_id=?", (row["id"],))):
+                raise HTTPException(409, "Chỉ đổi nguồn cho video chưa được nhận và đang chờ.")
+            if mode == "muse_hook":
+                duration(row["max_part_sec"])
+                for path in json.loads(row["image_paths_json"]):
+                    if not path.startswith("db://") or not conn.fetchone(
+                        "SELECT id FROM media_blobs WHERE id=? AND kind='ref_image' AND mime_type='image/jpeg'",
+                        (path[5:].split(".")[0],)
+                    ):
+                        raise HTTPException(422, "Hãy tải lại ảnh tham chiếu trước khi chuyển sang Muse.")
+            if mode == "auto_code" and row["max_part_sec"] < 15:
+                raise HTTPException(422, "Nguồn này cần thời lượng ít nhất 15 giây.")
+        conn.execute(f"""UPDATE jobs SET source_mode=?,source_provider=?,updated_at=?,error_message=NULL
+                        WHERE id IN ({marks})""", (mode, req.provider, db.utc_now(), *ids))
+    return {"updated": len(ids)}
+
+
+@router.post("/manage/{action}")
+def manage(action: Literal["rotate", "resume", "pause"], request: Request, response: Response):
+    _admin(request)
     response.headers["Cache-Control"] = "no-store"
     with db.get_conn(immediate=True) as conn:
         if action == "rotate":
@@ -80,17 +153,17 @@ def duration(seconds: int) -> int:
     return seconds
 
 
-def _dispatch_id(head):
+def _dispatch_id(head, config):
     # Stable across polls, changes on partial completion, requeue or lease recovery.
-    stamp = f"{head['id']}:{head['updated_at']}"
+    stamp = f"{head['id']}:{head['updated_at']}:{config['clip_limit']}:{config['video_limit']}"
     return head["batch_id"] + "-" + hashlib.sha256(stamp.encode()).hexdigest()[:20]
 
 
 def _next_jobs(conn, now, batch, budget, lock=False):
     suffix = " FOR UPDATE" if lock and conn.is_pg else ""
-    content = ",title,brief,image_paths_json" if lock else ""
+    content = ",title,brief,image_paths_json,attempt,user_note,feedback_history_json" if lock else ""
     rows = conn.fetchall(f"""SELECT id,batch_id,updated_at,max_part_sec{content} FROM jobs WHERE {READY}
-        AND batch_id=? ORDER BY created_at,id LIMIT ?{suffix}""", (now, batch, MAX_CLIPS))
+        AND batch_id=? AND max_part_sec<=? ORDER BY created_at,id LIMIT ?{suffix}""", (now, batch, budget * 10, MAX_CLIPS))
     selected = []
     for row in rows:
         cost = (row["max_part_sec"] + 9) // 10
@@ -116,11 +189,11 @@ def has_jobs(response: Response):
         now = db.utc_now()
         if config["paused"] or not config["key_hash"] or _busy(conn, now):
             return {"has_jobs": False}
-        head = conn.fetchone(f"SELECT batch_id FROM jobs WHERE {READY} ORDER BY created_at,id LIMIT 1", (now,))
-        rows = _next_jobs(conn, now, head["batch_id"], MAX_CLIPS) if head else []
+        head = conn.fetchone(f"SELECT batch_id FROM jobs WHERE {READY} AND max_part_sec<=? ORDER BY created_at,id LIMIT 1", (now, config["clip_limit"] * 10))
+        rows = _next_jobs(conn, now, head["batch_id"], config["clip_limit"])[:config["video_limit"]] if head else []
         if not rows:
             return {"has_jobs": False}
-        return {"has_jobs": True, "batch_id": _dispatch_id(rows[0]), "count": len(rows)}
+        return {"has_jobs": True, "batch_id": _dispatch_id(rows[0], config), "count": len(rows)}
 
 
 def _signature(token, job_id, index, path):
@@ -149,12 +222,19 @@ def reference(request: Request, job_id: str, index: int, sig: str):
                     headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 
-def _claim_item(row, token):
+def _claim_item(row, token, rules):
     jid = row["id"]
     seconds = row["max_part_sec"]
     prompt = f"{row['title']}\n{row['brief']}\nexactly 9:16 aspect ratio, vertical 720x1280"
-    item = {"job_id": jid, "prompt": prompt, "aspect_ratio": "9:16",
-            "duration_seconds": seconds, "drive_filename": jid + ".mp4"}
+    version = max(1, row["attempt"])
+    if rules:
+        prompt += "\nActive Memory rules:\n" + "\n".join(
+            f"{r['id']} [{r['polarity']}] {r['rule_text']}" for r in rules)
+    if row["user_note"]:
+        prompt += "\nRevision feedback (latest takes priority):\n" + row["user_note"]
+    item = {"version": version, "memory_rules": rules,
+            "feedback_history": json.loads(row["feedback_history_json"]), "job_id": jid, "prompt": prompt, "aspect_ratio": "9:16",
+            "duration_seconds": seconds, "drive_filename": muse_drive.filename(jid, version)}
     urls = [
         f"{PUBLIC_APP_URL.rstrip('/')}{PREFIX}/reference?job_id={jid}&index={i}&sig={_signature(token, jid, i, path)}"
         for i, path in enumerate(json.loads(row["image_paths_json"]))
@@ -180,34 +260,41 @@ def claim(req: Claim, x_api_key: str = Header("")):
         empty = {"batch_id": req.batch_id, "claim_id": None, "jobs": []}
         if config["paused"] or _busy(conn, now):
             return empty
-        budget = max(1, min(req.limit, MAX_CLIPS))
-        rows = _next_jobs(conn, now, batch, budget, lock=True)
-        if not rows or req.batch_id != _dispatch_id(rows[0]):
+        worker_limit = max(1, min(req.limit, MAX_CLIPS))
+        if config["worker_limit"] != worker_limit:
+            conn.execute("UPDATE muse_connector SET worker_limit=? WHERE id=1", (worker_limit,))
+        budget = min(worker_limit, config["clip_limit"])
+        rows = _next_jobs(conn, now, batch, budget, lock=True)[:config["video_limit"]]
+        if not rows or req.batch_id != _dispatch_id(rows[0], config):
             return empty
         token = secrets.token_urlsafe(24)
         expires = db.utc_plus_seconds(LEASE_SECONDS)
         jobs = []
+        rules = conn.fetchall("""SELECT id,topic,polarity,rule_text FROM memory_rules
+            WHERE active=1 ORDER BY evidence_count DESC,id""")
+        snapshot = json.dumps({"memory_rules": rules}, ensure_ascii=False)
         for row in rows:
             conn.execute("""UPDATE jobs SET status='MUSE_RENDERING', claimed_by=?, lease_until=?,
+                attempt=CASE WHEN attempt<1 THEN 1 ELSE attempt END,qa_report_json=?,
                 updated_at=?, error_message=NULL, muse_receipt=NULL, muse_dispatch=? WHERE id=?""",
-                (token, expires, now, req.batch_id, row["id"]))
-            jobs.append(_claim_item(row, token))
+                (token, expires, snapshot, now, req.batch_id, row["id"]))
+            jobs.append(_claim_item(row, token, rules))
         conn.execute("UPDATE batches SET status='RUNNING', finished_at=NULL WHERE id=?", (batch,))
     return {"batch_id": req.batch_id, "claim_id": token, "expires_at": expires, "jobs": jobs}
 
 
 @router.post("/jobs/result")
-def result(req: Result, x_api_key: str = Header("")):
+def result(req: Result, background: BackgroundTasks, x_api_key: str = Header("")):
     with db.get_conn(immediate=True) as conn:
         _authenticate(conn, x_api_key)
         lock = " FOR UPDATE" if conn.is_pg else ""
-        row = conn.fetchone("""SELECT status,claimed_by,lease_until,muse_receipt,muse_dispatch,batch_id,max_part_sec FROM jobs
+        row = conn.fetchone("""SELECT status,claimed_by,lease_until,muse_receipt,muse_dispatch,batch_id,max_part_sec,qa_report_json,muse_versions FROM jobs
             WHERE source_mode='muse_hook' AND id=?""" + lock, (req.job_id,))
         if not row:
             raise HTTPException(404, "Unknown Muse job")
         if (row["muse_dispatch"] or row["batch_id"]) != req.batch_id:
             raise HTTPException(409, "Inactive dispatch")
-        receipt = hashlib.sha256(req.model_dump_json().encode()).hexdigest()
+        receipt = hashlib.sha256(req.model_dump_json(exclude={"memory_checks","qa_notes","winner"}).encode()).hexdigest()
         if row["muse_receipt"] == receipt:
             return {"ok": True, "duplicate": True}
         now = db.utc_now()
@@ -219,6 +306,14 @@ def result(req: Result, x_api_key: str = Header("")):
         if req.status == "DONE":
             if not req.drive_file_id:
                 raise HTTPException(422, "Missing Drive file ID")
+            if any(v["file_id"] == req.drive_file_id for v in json.loads(row["muse_versions"])):
+                raise HTTPException(409, "Revision must use a new Drive file")
+            rules = json.loads(row["qa_report_json"] or "{}").get("memory_rules", [])
+            audit = evaluate_memory_audit(rules, {"memory_checks": [c.model_dump() for c in req.memory_checks]})
+            report = {"memory_audit": audit, "qa_notes": req.qa_notes, "technical_status": "RUNNING"}
+            conn.execute("""UPDATE jobs SET num_parts=1,total_duration=max_part_sec,qa_report_json=?,
+                qa_passed=NULL,qa_score=NULL,winner=? WHERE id=?""",
+                (json.dumps(report, ensure_ascii=False), req.winner, req.job_id))
             # Never store arbitrary links supplied by a connector.
             link = f"https://drive.google.com/file/d/{req.drive_file_id}/view"
             conn.execute("""INSERT INTO video_parts(id,job_id,part_index,total_parts,file_path,
@@ -226,6 +321,7 @@ def result(req: Result, x_api_key: str = Header("")):
                 VALUES (?,?,1,1,'',?,1,?,?,?)""",
                 (db.new_id("part"), req.job_id, row["max_part_sec"], req.drive_file_id, link, now))
             status, error = "PENDING_APPROVAL", None
+            background.add_task(muse_qa.check_job, req.job_id, req.drive_file_id)
         elif req.status == "QUOTA_EXCEEDED":
             conn.execute("UPDATE muse_connector SET paused=1 WHERE id=1")
             conn.execute("""UPDATE jobs SET status='QUEUED', claimed_by=NULL, lease_until=NULL,
@@ -236,3 +332,51 @@ def result(req: Result, x_api_key: str = Header("")):
             updated_at=?,muse_receipt=? WHERE id=?""", (status, error, now, receipt, req.job_id))
     pipeline._refresh_batch_status(row["batch_id"])
     return {"ok": True}
+
+
+@router.post("/jobs/{job_id}/qa")
+def recheck(job_id: str, request: Request):
+    identity = auth.get_request_identity(request)
+    if not identity or identity["kind"] not in ("cookie", "worker_token", "local_open"):
+        raise HTTPException(403, "Sign in to check QA")
+    job = db.get_job(job_id)
+    if not job or job["source_mode"] != "muse_hook" or job["status"] != "PENDING_APPROVAL" or not job["parts"]:
+        raise HTTPException(409, "Chỉ chạy QA cho video Muse đang chờ duyệt.")
+    muse_qa.check_job(job_id, job["parts"][0]["gdrive_file_id"])
+    return {"qa_report": db.get_job(job_id)["qa_report"]}
+
+
+def approve(job, req):
+    # Only schedule explicitly selected destinations. Never fall back to every active account.
+    accounts = [] if not req else list(dict.fromkeys(req.account_ids or []))
+    targets = [db.get_social_account(aid) for aid in accounts]
+    if any(not account or not account["active"] for account in targets):
+        raise HTTPException(409, "Kênh đăng không còn hoạt động.")
+    tasks = []
+    with db.get_conn(immediate=True) as conn:
+        lock = " FOR UPDATE" if conn.is_pg else ""
+        current = conn.fetchone("SELECT status,qa_report_json,attempt FROM jobs WHERE id=?" + lock, (job["id"],))
+        if not current or current["status"] != "PENDING_APPROVAL" or not job["parts"]:
+            raise HTTPException(409, "Video không còn chờ duyệt.")
+        if not req or req.version != max(1, current["attempt"]):
+            raise HTTPException(409, "Hãy tải lại đúng phiên bản đang chờ duyệt.")
+        qa = json.loads(current["qa_report_json"] or "{}")
+        if qa.get("technical_status") != "PASS":
+            raise HTTPException(409, "Cần QA kỹ thuật đạt trước khi duyệt.")
+        audit = qa.get("memory_audit") or {}
+        if not audit.get("all_passed", True) and not req.confirm_memory:
+            raise HTTPException(409, "Hãy kiểm tra các quy tắc Memory còn thiếu hoặc vi phạm.")
+        qa["reviewed_by_user"] = True
+        qa["memory_override"] = not audit.get("all_passed", True)
+        if targets:
+            title, caption = build_english_metadata(job_title=job["title"], winner=job.get("winner"),
+                part_index=1, total_parts=1, cta_text=None, language=job["language"], video_type=job["video_type"])
+            scheduled = (datetime.now(timezone.utc) + timedelta(minutes=2)).isoformat()
+            for acc in targets:
+                tasks.append(db.create_publish_task(job_id=job["id"], part_id=job["parts"][0]["id"],
+                    platform=acc["platform"], account_id=acc["id"], account_name=acc["name"],
+                    title=title, caption=caption, scheduled_at=scheduled, transaction=conn))
+        conn.execute("""UPDATE jobs SET status='APPROVED',qa_report_json=?,updated_at=? WHERE id=?""",
+                     (json.dumps(qa, ensure_ascii=False), db.utc_now(), job["id"]))
+    pipeline._refresh_batch_status(job["batch_id"])
+    return {"ok": True, "scheduled_tasks": len(tasks), "tasks": tasks}

@@ -167,6 +167,24 @@
       <!-- Flat Hairline Queue & Live Progress -->
       <div class="list-section">
         <div class="eyebrow" id="queue-eyebrow">Trong batch này</div>
+        <details class="settings-acc" id="queue-tools">
+          <summary><span class="acc-title">Đổi nguồn hàng loạt · Giới hạn Muse</span></summary>
+          <div class="acc-body">
+            <div class="muse-controls">
+              <button type="button" class="btn btn-sm" onclick="selectWaiting(true)">Chọn tất cả đang chờ</button>
+              <button type="button" class="btn btn-sm" onclick="selectWaiting(false)">Bỏ chọn</button>
+              <select id="queue-provider" aria-label="Nguồn mới" onchange="updateQueueTools()"></select>
+              <button type="button" class="btn btn-primary btn-sm" id="queue-apply" onclick="applyQueueSource(this)">Đổi nguồn</button>
+            </div>
+            <p class="muted-sm" id="queue-selection" aria-live="polite"></p>
+            <div class="muse-controls">
+              <label>Video tối đa / lượt <select id="muse-videos" onchange="previewLimits()"></select></label>
+              <label>Clip 10 giây / lượt <select id="muse-clips" onchange="previewLimits()"></select></label>
+              <button type="button" class="btn btn-sm" onclick="saveMuseLimits(this)">Lưu giới hạn</button>
+            </div>
+            <p class="muted-sm" id="muse-capacity" aria-live="polite"></p>
+          </div>
+        </details>
         <div id="jobs-list"></div>
       </div>
     </section>
@@ -576,6 +594,7 @@
         <summary><div class="acc-title">Muse Cloud · <span id="muse-status"></span></div></summary>
         <div class="acc-body">
           <p>Video dọc 9:16 dài 10–60 giây, có thể kèm ảnh tham chiếu. Để chia cảnh, viết mỗi cảnh 10 giây thành một đoạn, cách nhau một dòng trống. Muse ghép các clip 10 giây và tải một MP4 lên Drive. Mỗi lượt tối đa 6 clip.</p>
+          <button type="button" class="btn btn-sm" onclick="openQueueTools()">Giới hạn video / lượt</button>
           <button type="button" class="btn btn-sm" onclick="manageMuse('rotate')">Tạo / đổi API key</button>
           <button type="button" class="btn btn-sm" id="muse-toggle" onclick="manageMuse(state.settings.muse_paused ? 'resume' : 'pause')"></button>
         </div>

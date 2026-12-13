@@ -1,5 +1,8 @@
 """Private Muse previews. Only the worker can provision a Drive reader."""
 import base64
+from contextlib import contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import hashlib
 import hmac
 import json
@@ -81,31 +84,26 @@ def _configure(raw):
 @router.get("/api/parts/{part_id}/poster")
 def poster(part_id: str):
     with db.get_conn() as conn:
-        part = conn.fetchone("""SELECT p.job_id,p.gdrive_file_id FROM video_parts p
+        part = conn.fetchone("""SELECT p.job_id,p.gdrive_file_id,j.attempt FROM video_parts p
             JOIN jobs j ON j.id=p.job_id WHERE p.id=? AND j.source_mode='muse_hook'""", (part_id,))
     if not part:
         raise HTTPException(404, "Unknown Muse part")
-    return preview(part["gdrive_file_id"], part["job_id"], poster_only=True)
+    return preview(part["gdrive_file_id"], part["job_id"], poster_only=True, version=part["attempt"])
 
 
-def preview(fid, job_id, byte_range=None, poster_only=False):
+def filename(job_id, version):
+    return f"{job_id}_v{version}.mp4" if version > 1 else f"{job_id}.mp4"
+
+
+@contextmanager
+def _source(fid, job_id, version):
     if not re.fullmatch(r"[a-zA-Z0-9_-]{10,200}", fid or ""):
         raise HTTPException(404, "Invalid file")
-    if byte_range and not re.fullmatch(r"bytes=(?:[0-9]+-[0-9]*|-[0-9]+)", byte_range):
-        raise HTTPException(416, "Invalid range")
     with db.get_conn() as conn:
         row = conn.fetchone("SELECT encrypted_config FROM muse_drive_reader WHERE id=1")
     if not row:
         raise HTTPException(503, "Muse Drive reader not configured")
     client = None
-    media = None
-
-    def close():
-        if media is not None:
-            media.close()
-        if client is not None:
-            client.close()
-
     try:
         config = json.loads(_cipher().decrypt(row["encrypted_config"].encode()))
         client = _session(config)
@@ -113,8 +111,46 @@ def preview(fid, job_id, byte_range=None, poster_only=False):
         r.raise_for_status()
         meta = r.json()
         if (config["folder_id"] not in meta.get("parents", []) or meta.get("trashed")
-                or meta.get("name") != f"{job_id}.mp4" or meta.get("mimeType") != "video/mp4"):
+                or meta.get("name") != filename(job_id, version) or meta.get("mimeType") != "video/mp4"):
             raise HTTPException(404, "File does not match Muse job")
+        yield client, meta
+    except (InvalidToken, ValueError, KeyError, GoogleAuthError, RequestException):
+        raise HTTPException(502, "Cannot read private Drive media") from None
+    finally:
+        if client is not None:
+            client.close()
+
+
+@contextmanager
+def local_video(fid, job_id, version):
+    with TemporaryDirectory(prefix="muse-") as folder:
+        path = Path(folder) / "video.mp4"
+        with _source(fid, job_id, version) as (client, _):
+            with client.get(FILES + fid, params={"alt": "media"}, stream=True, timeout=45) as media:
+                media.raise_for_status()
+                with path.open("wb") as out:
+                    for chunk in media.iter_content(128 * 1024):
+                        if out.tell() + len(chunk) > 256 * 1024 * 1024:
+                            raise ValueError("Video exceeds 256 MiB")
+                        out.write(chunk)
+        yield path
+
+
+def preview(fid, job_id, byte_range=None, poster_only=False, version=1):
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{10,200}", fid or ""):
+        raise HTTPException(404, "Invalid file")
+    if byte_range and not re.fullmatch(r"bytes=(?:[0-9]+-[0-9]*|-[0-9]+)", byte_range):
+        raise HTTPException(416, "Invalid range")
+    source = _source(fid, job_id, version)
+    client, meta = source.__enter__()
+    media = None
+
+    def close():
+        if media is not None:
+            media.close()
+        source.__exit__(None, None, None)
+
+    try:
         if poster_only:
             url = meta.get("thumbnailLink", "")
             parsed = urlsplit(url)

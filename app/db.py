@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterator
 
@@ -300,7 +300,7 @@ def init_db() -> None:
             id INTEGER PRIMARY KEY, key_hash TEXT NOT NULL, paused INTEGER NOT NULL
         )
         """,
-        "INSERT INTO muse_connector VALUES (1, '', 0) ON CONFLICT(id) DO NOTHING",
+        "INSERT INTO muse_connector(id,key_hash,paused) VALUES (1, '', 0) ON CONFLICT(id) DO NOTHING",
         """
         CREATE TABLE IF NOT EXISTS muse_drive_reader (
             id INTEGER PRIMARY KEY, encrypted_config TEXT NOT NULL
@@ -332,6 +332,7 @@ def init_db() -> None:
             ("lease_until", "TEXT"),
             ("muse_receipt", "TEXT"),
             ("muse_dispatch", "TEXT"),
+            ("muse_versions", "TEXT NOT NULL DEFAULT '[]'"),
             ("target_account_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
             ("feedback_history_json", "TEXT NOT NULL DEFAULT '[]'"),
             ("video_type", "TEXT NOT NULL DEFAULT 'silent_game'"),
@@ -343,6 +344,10 @@ def init_db() -> None:
                 conn.execute(f"ALTER TABLE jobs ADD COLUMN {col_name} {col_def}")
 
         conn.execute("CREATE INDEX IF NOT EXISTS jobs_muse_queue ON jobs(source_mode, status, created_at)")
+        muse_cols = _existing_columns(conn, "muse_connector")
+        for column in ("clip_limit", "video_limit", "worker_limit"):
+            if column not in muse_cols:
+                conn.execute(f"ALTER TABLE muse_connector ADD COLUMN {column} INTEGER NOT NULL DEFAULT 6")
         pub_cols = _existing_columns(conn, "publish_tasks")
         for col_name, col_def in [
             ("account_id", "TEXT"),
@@ -606,6 +611,7 @@ def _hydrate_job(conn: _DBSession, row: dict[str, Any]) -> dict[str, Any]:
         d["voice_config"] = {}
     d["video_type"] = d.get("video_type") or "silent_game"
     d["language"] = d.get("language") or "en"
+    d["muse_versions"] = json.loads(d.get("muse_versions") or "[]")
     qa_raw = d.pop("qa_report_json", None)
     d["qa_report"] = json.loads(qa_raw) if qa_raw else None
     d["parts"] = conn.fetchall(
@@ -935,10 +941,11 @@ def create_publish_task(
     scheduled_at: str,
     account_id: str | None = None,
     account_name: str | None = None,
+    transaction: _DBSession | None = None,
 ) -> dict[str, Any]:
     tid = new_id("pub")
     now = utc_now()
-    with get_conn() as conn:
+    with (nullcontext(transaction) if transaction else get_conn()) as conn:
         conn.execute(
             """
             INSERT INTO publish_tasks(
@@ -957,7 +964,7 @@ def list_publish_tasks(status: str | None = None) -> list[dict[str, Any]]:
         q = """
             SELECT pt.*, j.title AS job_title, j.batch_id AS batch_id, b.name AS batch_name,
                    j.image_paths_json AS job_image_paths_json, j.qa_sheet_path AS job_qa_sheet_path,
-                   j.winner AS job_winner,
+                   j.winner AS job_winner, j.source_mode, j.attempt,
                    vp.part_index, vp.total_parts, vp.duration AS part_duration,
                    vp.file_path, vp.gdrive_file_id, vp.gdrive_web_link
             FROM publish_tasks pt
@@ -1499,7 +1506,8 @@ def append_job_feedback(
     txt = (feedback_text or "").strip()
     now = utc_now()
     with get_conn(immediate=True) as conn:
-        row = conn.fetchone("SELECT * FROM jobs WHERE id = ?", (job_id,))
+        lock = " FOR UPDATE" if conn.is_pg else ""
+        row = conn.fetchone("SELECT * FROM jobs WHERE id = ?" + lock, (job_id,))
         if not row:
             return None
         try:
@@ -1547,6 +1555,20 @@ def append_job_feedback(
             "msg": f"Chưa đồng ý (v{cur_ver}) -> trả về hàng chờ: {txt or '(render lại với bộ Memory mới nhất)'}",
         })
 
+        if requeue and row["source_mode"] == "muse_hook":
+            if row["status"] != "PENDING_APPROVAL":
+                raise ValueError("Video Muse không còn chờ duyệt.")
+            part = conn.fetchone("SELECT * FROM video_parts WHERE job_id=?", (job_id,))
+            if not part:
+                raise ValueError("Thiếu video để tạo phiên bản mới.")
+            versions = json.loads(row["muse_versions"] or "[]")
+            versions.append({"version": cur_ver, "file_id": part["gdrive_file_id"],
+                             "feedback": txt, "created_at": part["created_at"],
+                             "qa": json.loads(row["qa_report_json"] or "{}").get("summary_vi")})
+            conn.execute("DELETE FROM video_parts WHERE job_id=?", (job_id,))
+            conn.execute("""UPDATE jobs SET attempt=?,muse_versions=?,qa_report_json=NULL,
+                qa_sheet_path=NULL,qa_score=NULL,winner=NULL,total_duration=NULL,num_parts=0
+                WHERE id=?""", (cur_ver + 1, json.dumps(versions, ensure_ascii=False), job_id))
         if requeue:
             conn.execute(
                 """

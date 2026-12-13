@@ -1069,11 +1069,13 @@ function renderSingleJobRow(j) {
   if (j.status === "PENDING_APPROVAL") {
     primaryBtn = `<button type="button" class="btn-chip primary" onclick="switchView('review')">${ICO.check}<span>Duyệt</span></button>`;
   } else if (j.status === "QUEUED") {
-    primaryBtn = localOk
+    primaryBtn = j.source_mode === "muse_hook"
+      ? `<span class="pill">${esc(museQueueLabel(j))}</span>` : localOk
       ? `<button type="button" class="btn-chip primary" onclick="rerunJob('${j.id}', this)">${ICO.play}<span>Chạy PC</span></button>`
       : `<span class="pill">${ICO.clock}<span>Chờ giờ chẵn</span></span>`;
   } else if (j.status === "FAILED" || j.status === "QA_FAILED" || j.status === "REJECTED") {
-    primaryBtn = `<button type="button" class="btn-chip primary" onclick="requeueJob('${j.id}', this)">${ICO.requeue}<span>Hàng chờ</span></button>`;
+    primaryBtn = j.source_mode === "muse_hook" && j.status === "REJECTED"
+      ? '<span class="pill">Đã loại</span>' : `<button type="button" class="btn-chip primary" onclick="requeueJob('${j.id}', this)">${ICO.requeue}<span>Hàng chờ</span></button>`;
   } else if (j.status === "APPROVED" || j.status === "PUBLISHED") {
     primaryBtn = `<button type="button" class="btn-chip primary" onclick="openVideoModal('${j.id}', 0)">${ICO.play}<span>Xem</span></button>`
       + (j.gdrive_folder_url ? `<a class="btn-chip" href="${esc(j.gdrive_folder_url)}" target="_blank">${ICO.ext}<span>Drive</span></a>` : "");
@@ -1082,11 +1084,13 @@ function renderSingleJobRow(j) {
   return `
     <div class="list-row">
       <div class="list-row-main">
+        ${canMove(j) ? `<input type="checkbox" class="muse-choice" aria-label="Chọn ${esc(j.title)}" value="${esc(j.id)}" onchange="toggleWaiting(this)" ${waitingIds.has(j.id) ? "checked" : ""}>` : ""}
         <div class="row-thumb">${thumb}</div>
         <div style="min-width:0;flex:1;">
           <div class="row-head-line">
             <span class="row-title-text">${esc(j.title)}</span>
             ${pillHtml(j.status)}
+            ${j.source_mode === "muse_hook" ? `<span class="pill brand">Muse Cloud · ${clipCount(j)} clip</span>` : `<span class="muted-sm">${esc(state.videoSources.find(src => src.id === j.source_provider)?.name || j.source_provider)}</span>`}
           </div>
           <p class="row-brief">${esc(j.brief)}</p>
           <div class="row-meta">
@@ -1142,7 +1146,7 @@ function _jobRowSig(j) {
   const fbs = j.feedback_history || [];
   const ma = j.qa_report?.memory_audit;
   return [
-    j.id, j.batch_id, j.title, j.brief, j.status, j.max_part_sec,
+    j.id, j.batch_id, j.title, j.brief, j.status, j.max_part_sec, j.source_provider, museQueueLabel(j),
     j.num_parts || 0, j.total_duration || 0, j.qa_score ?? "",
     j.winner || "", j.error_message || "", j.gdrive_folder_url || "",
     (j.image_urls || [])[0] || j.poster_url || "",
@@ -1154,13 +1158,14 @@ function _jobRowSig(j) {
 }
 
 function renderJobsList() {
+  updateQueueTools();
   const wrap = document.getElementById("jobs-list");
   const eyebrow = document.getElementById("queue-eyebrow");
   if (!wrap) return;
 
   // Never clobber an input the user is actively typing into inside the jobs list
   const ae = document.activeElement;
-  if (ae && wrap.contains(ae) && ["INPUT", "TEXTAREA", "SELECT"].includes(ae.tagName)) {
+  if (ae && wrap.contains(ae) && ae.type !== "checkbox" && ["INPUT", "TEXTAREA", "SELECT"].includes(ae.tagName)) {
     return;
   }
 
@@ -1274,12 +1279,13 @@ function renderReviewList() {
   }
 
   const batchNameById = Object.fromEntries(state.batches.map(b => [b.id, b.name]));
-  const sig = state.reviewBatchId + "::" + state.reviewTypeFilter + "::" + pending.map(j => {
+  const accSig = state.socialAccounts.filter(a => a.active !== 0).map(a => `${a.id}:${a.name}`).join(",");
+  const sig = state.reviewBatchId + "::" + state.reviewTypeFilter + "::" + accSig + "::" + pending.map(j => {
     const idx = state.activePartByJob[j.id] || 0;
     const fbc = (j.feedback_history || []).length;
     const ma = (j.qa_report || {}).memory_audit;
     const mas = ma ? `${ma.applied || 0}/${ma.total_active || 0}/${ma.all_passed ? 1 : 0}` : "";
-    return `${j.id}:${j.title}:${j.video_type || ""}:${j.language || ""}:${j.winner || ""}:${batchNameById[j.batch_id] || ""}:${idx}:${j.qa_score}:${j.attempt || 1}:${fbc}:${mas}`;
+    return `${j.id}:${j.qa_report?.technical_status}:${j.qa_report?.summary_vi || ""}:${j.qa_sheet_url}:${j.title}:${j.video_type || ""}:${j.language || ""}:${j.winner || ""}:${batchNameById[j.batch_id] || ""}:${idx}:${j.qa_score}:${j.attempt || 1}:${fbc}:${mas}`;
   }).join("|");
   if (wrap.dataset.sig === sig) return;
   wrap.dataset.sig = sig;
@@ -1340,7 +1346,7 @@ function renderReviewList() {
       ? `<span class="pill brand" style="padding:1px 7px;font-size:11px;">${isVi ? "🇻🇳 Giọng Việt" : "🇺🇸 EN Voice"}</span>`
       : `<span class="pill" style="padding:1px 7px;font-size:11px;">🎮 Không giọng</span>`;
 
-    const rulePillsHtml = isVoice
+    const rulePillsHtml = j.source_mode === "muse_hook" ? museTechnicalPills(qa) : isVoice
       ? (isVi
         ? `<span class="pill ok">✓ Chuẩn Tiếng Việt</span>
            <span class="pill ok">✓ Giọng ${esc(vc.tts_provider || "TTS")}</span>
@@ -1394,7 +1400,7 @@ function renderReviewList() {
               <div class="row-meta" style="margin-top:3px;">
                 ${typeBadge}
                 ${batchNameById[j.batch_id] ? `<span class="pill" style="padding:1px 7px;font-size:11px;">${esc(batchNameById[j.batch_id])}</span>` : ""}
-                <span class="mono">v${Math.max(1, Number(j.attempt || 1))} · ${parts.length} part · ${j.total_duration}s</span>
+                <span class="mono">v${Math.max(1, Number(j.attempt || 1))} · ${parts.length} part · ${j.total_duration ?? part?.duration ?? j.max_part_sec}s</span>
                 ${!isVoice ? `<span>· Thắng: <strong>${esc(j.winner || "—")}</strong></span>` : (vc.voice_id ? `<span>· Giọng: <strong>${esc(vc.voice_id)}</strong></span>` : "")}
               </div>
             </div>
@@ -1411,6 +1417,7 @@ function renderReviewList() {
 
           ${isVoice && j.voice_audio_url ? `<div style="margin:6px 0 8px;"><audio class="voice-job-audio" controls preload="none" src="${esc(j.voice_audio_url)}"></audio></div>` : ""}
 
+          ${j.source_mode === "muse_hook" ? museReport(j, qa) : ""}
           ${memChecklistHtml}
 
           <details class="qa-details" ${qaOpen ? "open" : ""} ontoggle="state.openQaByJob['${esc(j.id)}'] = this.open">
@@ -1419,7 +1426,7 @@ function renderReviewList() {
               <span class="mono" style="font-size:11px;">Xem ▾</span>
             </summary>
             ${qa.summary_vi ? `<p class="qa-note">${esc(qa.summary_vi)}</p>` : ""}
-            <div class="metrics-2col">
+            <div class="metrics-2col" ${j.source_mode === "muse_hook" ? 'style="display:none"' : ""}>
               ${metricBar("Hook 2 giây đầu", sc.hook_2s)}
               ${metricBar("Thẩm mỹ & khớp ảnh", sc.visual_craft)}
               ${metricBar("Kịch tính & điểm cắt", sc.pacing_cliffhanger)}
@@ -1441,7 +1448,7 @@ function renderReviewList() {
             </div>` : ""}
 
           <div class="review-actions">
-            <button type="button" class="btn btn-primary review-actions-primary" onclick="approveJob('${j.id}', this)">${ICO.check}<span>Duyệt &amp; Lên lịch đăng</span></button>
+            ${j.source_mode === "muse_hook" ? museActions(j, qa) : `<button type="button" class="btn btn-primary review-actions-primary" onclick="approveJob('${j.id}', this)">${ICO.check}<span>Duyệt &amp; Lên lịch đăng</span></button>`}
             <div class="review-actions-secondary">
               <button type="button" class="btn" onclick="openRegen('${j.id}')">${ICO.msg}<span>Chưa đồng ý</span></button>
               <button type="button" class="btn btn-danger-ghost" style="border-color:var(--line-strong);" onclick="rejectJob('${j.id}', this)">${ICO.x}<span>Loại bỏ</span></button>
@@ -2033,6 +2040,9 @@ function openRegen(jobId) {
   pauseAllVideos();
   state.regenJobId = jobId;
   const job = state.jobs.find(j => j.id === jobId);
+  const muse = job?.source_mode === "muse_hook";
+  document.getElementById("btn-regen-now").style.display = muse ? "none" : "";
+  document.querySelector("#btn-regen-queue span").textContent = muse ? "Tạo bản mới bằng Muse" : "Trả về hàng chờ";
   document.getElementById("regen-note").value = "";
   const vp = document.getElementById("regen-ver-pill");
   if (vp) vp.textContent = `v${Math.max(1, Number(job?.attempt || 1))}`;
@@ -3490,6 +3500,7 @@ async function saveSettings(btnEl) {
   });
 }
 
+const waitingIds = new Set();
 initTheme();
 setVoiceLanguage("vi");
 setVoiceVisualMode("kenburns");
@@ -3534,4 +3545,168 @@ function setJobDuration(prefix, muse, value) {
       ? `Giây · ${Math.ceil(seconds / 10)} clip` : muse ? "Giây (10–60)" : "Max (s)";
   };
   input.oninput();
+}
+
+function clipCount(j) { return Math.ceil(j.max_part_sec / 10); }
+
+function museQueueLabel(j) {
+  if (j.source_mode !== "muse_hook") return "";
+  if (!state.settings.muse_configured) return "Chưa kết nối";
+  if (state.settings.muse_paused) return "Muse tạm dừng";
+  const limits = state.settings.muse_limits;
+  if (clipCount(j) > limits?.clip_limit) return "Vượt giới hạn clip";
+  if (clipCount(j) > limits?.worker_limit) return "Kiểm tra limit hook";
+  return "Chờ Muse nhận";
+}
+
+function canMove(j) {
+  return j.status === "QUEUED" && !j.claimed_by && j.video_type !== "voiceover" &&
+    ["auto_code", "muse_hook"].includes(j.source_mode) && !j.parts?.length;
+}
+
+function visibleWaiting() {
+  return state.jobs.filter(j => canMove(j) && (state.selectedBatchId === "__ALL__" || j.batch_id === state.selectedBatchId));
+}
+
+function toggleWaiting(input) {
+  if (input.checked) waitingIds.add(input.value);
+  else waitingIds.delete(input.value);
+  document.getElementById("queue-tools").open = true;
+  updateQueueTools();
+}
+
+function selectWaiting(all) {
+  waitingIds.clear();
+  if (all) visibleWaiting().forEach(j => waitingIds.add(j.id));
+  document.querySelectorAll(".muse-choice").forEach(el => { el.checked = waitingIds.has(el.value); });
+  updateQueueTools();
+}
+
+function openQueueTools() {
+  switchView("ideas");
+  const box = document.getElementById("queue-tools");
+  box.open = true;
+  box.scrollIntoView({block:"center"});
+}
+
+function updateQueueTools() {
+  const sel = document.getElementById("queue-provider");
+  if (!sel) return;
+  const providers = [{id:"muse_hook", name:"Muse Cloud"}, ...state.videoSources.filter(s => s.kind !== "flow_dropin" && s.active !== 0)];
+  setSelectOptionsIfChanged(sel, providers.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join(""),
+    providers.some(s => s.id === sel.value) ? sel.value : "muse_hook");
+  const jobs = visibleWaiting();
+  const selected = jobs.filter(j => waitingIds.has(j.id));
+  for (const id of waitingIds) if (!selected.some(j => j.id === id)) waitingIds.delete(id);
+  const changed = selected.filter(j => j.source_provider !== sel.value);
+  const clips = changed.reduce((sum,j) => sum + clipCount(j), 0);
+  const isMuse = sel.value === "muse_hook";
+  const invalid = changed.some(j => isMuse ? j.max_part_sec < 10 || j.max_part_sec > 60 : j.max_part_sec < 15);
+  document.getElementById("queue-apply").disabled = !changed.length || invalid;
+  document.getElementById("queue-selection").textContent =
+    `Đã chọn ${selected.length}/${jobs.length} video đang chờ · Đổi nguồn ${changed.length} video` +
+    (isMuse && changed.length ? ` · Tổng ${clips} clip` : "") +
+    (invalid ? (isMuse ? " · Muse cần 10–60 giây mỗi video." : " · Nguồn này cần ít nhất 15 giây.") : "");
+  const limits = state.settings.muse_limits;
+  if (!limits) return;
+  for (const [id, value] of [["muse-clips",limits.clip_limit], ["muse-videos",limits.video_limit]]) {
+    const el = document.getElementById(id);
+    if (!el.options.length) for (let i=1; i<=6; i++) el.add(new Option(i,i));
+    if (el.dataset.saved !== String(value)) el.value = el.dataset.saved = String(value);
+  }
+  previewLimits();
+}
+
+function previewLimits() {
+  const clips = Number(document.getElementById("muse-clips").value);
+  const videos = Number(document.getElementById("muse-videos").value);
+  const worker = state.settings.muse_limits?.worker_limit;
+  const examples = [10,20,30,45,60].map(s => `${s}s × ${Math.min(videos, Math.floor(clips / Math.ceil(s/10)))}`);
+  document.getElementById("muse-capacity").textContent =
+    "Tối đa mỗi lượt nếu cùng thời lượng và batch: " + examples.join(" · ") +
+    ". Hook vẫn có thể nhận ít hơn. " + (worker ? `Giới hạn ghi nhận từ hook: ${worker} clip. ` : "") +
+    "Video vượt ngân sách sẽ chờ. Đặt limit=6 bên Muse để điều khiển hoàn toàn từ đây.";
+}
+
+async function applyQueueSource(btn) {
+  const sel = document.getElementById("queue-provider");
+  const ids = visibleWaiting().filter(j => waitingIds.has(j.id) && j.source_provider !== sel.value).map(j => j.id);
+  if (!ids.length || !confirm(`Chuyển ${ids.length} video sang ${sel.selectedOptions[0].text}? Nguồn mới có thể nhận việc ngay và sử dụng hạn mức.`)) return;
+  await withActionLock("source",btn,"Đang chuyển…",async () => {
+    try {
+      const result = await api("/api/muse/queue/source", {method:"POST",headers:{"Content-Type":"application/json","X-Muse-Admin":"1"},
+        body:JSON.stringify({job_ids:ids,provider:sel.value})});
+      selectWaiting(false);
+      toast(`Đã chuyển ${result.updated} video.`);
+    } catch(e) { toast(e.message); }
+    await refreshAll();
+  });
+  updateQueueTools();
+}
+
+async function saveMuseLimits(btn) {
+  await withActionLock("limits",btn,"Đang lưu…",async () => {
+    try {
+      const clip_limit = Number(document.getElementById("muse-clips").value);
+      const video_limit = Number(document.getElementById("muse-videos").value);
+      await api("/api/muse/limits",{method:"PUT", headers:{"Content-Type":"application/json","X-Muse-Admin":"1"},
+        body:JSON.stringify({clip_limit,video_limit})});
+      toast("Đã lưu giới hạn cho lượt nhận tiếp theo.");
+      await refreshAll();
+    } catch(e) { toast(e.message); }
+  });
+}
+
+function museTechnicalPills(qa) {
+  const label = {PASS:"Đạt kỹ thuật", FAIL:"Sai thông số", RUNNING:"Đang kiểm tra", ERROR:"Lỗi kiểm tra"};
+  return `<span class="pill brand">Muse Cloud</span><span class="pill ${qa.technical_status === "PASS" ? "ok" : ""}">${label[qa.technical_status] || "Chưa QA"}</span>`;
+}
+
+function museReport(j, qa) {
+  const versions = (j.muse_versions || []).map(v =>
+    `<a class="text-link" href="https://drive.google.com/file/d/${encodeURIComponent(v.file_id)}/view" target="_blank" rel="noopener">v${Number(v.version)} · ${esc(v.feedback || "Xem bản trước")} ↗</a>`);
+  return `<div class="muse-report">
+    <span>${esc(qa.summary_vi || "Kiểm tra MP4 từ Drive trước khi duyệt.")}</span>
+    ${qa.qa_notes ? `<span>Nhận xét của Muse · ${esc(qa.qa_notes)}</span>` : ""}
+    <div class="rule-line">${Object.entries(qa.checks || {}).map(([label,ok]) =>
+      `<span class="pill ${ok?"ok":"danger"}">${ok?"✓":"✗"} ${esc(label)}</span>`).join("")}</div>
+    <button type="button" class="btn btn-sm" onclick="checkMuseVideo('${j.id}',this)">Kiểm tra lại QA</button>
+    ${versions.join("")}
+    ${state.socialAccounts.filter(a=>a.active !== 0).map(a =>
+      `<label><input type="checkbox" data-muse-account="${j.id}" value="${esc(a.id)}" ${j.target_account_ids?.includes(a.id)?"checked":""}> ${esc(a.name)} · ${esc(a.platform)}</label>`).join("")}
+    <span class="muted-sm">Kiểm tra nội dung, điểm nối và Memory trước khi duyệt. Chỉ các kênh được chọn mới được lên lịch.</span>
+    </div>`;
+}
+
+function museActions(j,qa) {
+  const disabled = qa.technical_status === "PASS" ? "" : "disabled";
+  return `<button type="button" class="btn btn-primary" ${disabled} onclick="approveMuse('${j.id}',false,this)">Chỉ duyệt</button>
+    <button type="button" class="btn" ${disabled} onclick="approveMuse('${j.id}',true,this)">Duyệt &amp; lên lịch</button>`;
+}
+
+async function checkMuseVideo(id,btn) {
+  await withActionLock("qa:"+id,btn,"Đang kiểm tra…",async()=>{
+    try {
+      const r = await api("/api/muse/jobs/"+id+"/qa",{method:"POST"});
+      toast(r.qa_report?.summary_vi || "Đã kiểm tra.");
+      await refreshAll();
+    } catch(e) {toast(e.message);}
+  });
+}
+
+async function approveMuse(id,schedule,btn) {
+  const job = state.jobs.find(j=>j.id===id);
+  const account_ids = schedule ? Array.from(document.querySelectorAll(`[data-muse-account="${id}"]:checked`), e=>e.value) : [];
+  if (schedule && !account_ids.length) return toast("Chọn kênh đăng hoặc bấm Chỉ duyệt.");
+  const confirm_memory = job.qa_report?.memory_audit?.all_passed === false;
+  if (confirm_memory && !confirm("Memory còn mục chưa kiểm tra hoặc vi phạm. Bạn đã xem và vẫn muốn duyệt bản này?")) return;
+  if (schedule && !confirm(`Duyệt và lên lịch đăng trên ${account_ids.length} kênh đã chọn sau 2 phút?`)) return;
+  await withActionLock("approve:"+id,btn,"Đang duyệt…",async()=>{
+    try {
+      const result = await api("/api/jobs/"+id+"/approve",{method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({account_ids,confirm_memory,version:Math.max(1,job.attempt)})});
+      toast(result.scheduled_tasks ? `Đã lên ${result.scheduled_tasks} lịch đăng.` : "Đã duyệt, không lên lịch.");
+      await refreshAll();
+    } catch(e) {toast(e.message);}
+  });
 }

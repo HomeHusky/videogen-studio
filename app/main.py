@@ -203,7 +203,7 @@ def _decorate_job(j: dict[str, Any]) -> dict[str, Any]:
         drive_preview = fid and j.get("source_mode") == "muse_hook"
         p["video_url"] = f"/api/parts/{p['id']}/stream" if has_local or drive_preview else None
         if drive_preview:
-            j["poster_url"] = j["qa_sheet_url"] or f"/api/parts/{p['id']}/poster"
+            j["poster_url"] = f"/api/parts/{p['id']}/poster"
         p["drive_embed_url"] = f"https://drive.google.com/file/d/{fid}/preview" if fid else None
         pct, stage, active = _get_sync_progress(j["id"], int(p.get("part_index") or 1), has_local)
         p["sync_pct"] = pct
@@ -281,7 +281,7 @@ def _try_restore_part_from_gdrive(
 def api_stream_part(part_id: str, request: Request):
     with db.get_conn() as conn:
         row = conn.execute(
-            """SELECT p.job_id, p.part_index, p.file_path, p.gdrive_file_id, j.source_mode
+            """SELECT p.job_id, p.part_index, p.file_path, p.gdrive_file_id, j.source_mode, j.attempt
                FROM video_parts p JOIN jobs j ON j.id=p.job_id WHERE p.id = ?""",
             (part_id,),
         ).fetchone()
@@ -289,7 +289,7 @@ def api_stream_part(part_id: str, request: Request):
         raise HTTPException(404, "Preview video not found")
     fp = str(row["file_path"] or "")
     if row["source_mode"] == "muse_hook" and row["gdrive_file_id"] and not _is_part_playable(fp):
-        return muse_drive.preview(row["gdrive_file_id"], row["job_id"], request.headers.get("range"))
+        return muse_drive.preview(row["gdrive_file_id"], row["job_id"], request.headers.get("range"), version=row["attempt"])
     if fp.startswith("db://"):
         blob_key = fp[5:]
         blob_id = blob_key.split(".", 1)[0]
@@ -304,7 +304,7 @@ def api_stream_part(part_id: str, request: Request):
                 tmp_cache.replace(cache_path)
             else:
                 if row["source_mode"] == "muse_hook" and row["gdrive_file_id"]:
-                    return muse_drive.preview(row["gdrive_file_id"], row["job_id"], request.headers.get("range"))
+                    return muse_drive.preview(row["gdrive_file_id"], row["job_id"], request.headers.get("range"), version=row["attempt"])
                 restored = _try_restore_part_from_gdrive(
                     part_id, row["job_id"], int(row["part_index"] or 1), row.get("gdrive_file_id")
                 )
@@ -819,6 +819,8 @@ class RegenReq(BaseModel):
 def api_run_job(job_id: str, req: RegenReq | None = None):
     if not db.get_job(job_id):
         raise HTTPException(404, "Job not found")
+    if db.get_job(job_id)["source_mode"] == "muse_hook":
+        raise HTTPException(409, "Muse nhận việc qua hook.")
     res = pipeline.run_job_async(
         job_id,
         note=req.note if req else None,
@@ -829,12 +831,17 @@ def api_run_job(job_id: str, req: RegenReq | None = None):
 
 
 class ApproveReq(BaseModel):
+    version: int | None = None
+    confirm_memory: bool = False
     platforms: list[str] | None = None
     account_ids: list[str] | None = None
 
 
 @app.post("/api/jobs/{job_id}/approve")
 def api_approve_job(job_id: str, req: ApproveReq | None = None):
+    job = db.get_job(job_id)
+    if job and job["source_mode"] == "muse_hook":
+        return muse.approve(job, req)
     try:
         tasks = pipeline.approve_job_and_schedule(
             job_id,
@@ -864,12 +871,15 @@ def api_request_revision(job_id: str, req: RevisionReq):
     if not job:
         raise HTTPException(404, "Job not found")
     fb_text = (req.feedback or "").strip()
-    updated = db.append_job_feedback(job_id, fb_text, requeue=True)
+    try:
+        updated = db.append_job_feedback(job_id, fb_text, requeue=True)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
     if not updated:
         raise HTTPException(404, "Job not found")
     pipeline._refresh_batch_status(updated["batch_id"])
     dispatch_res: dict[str, Any] | None = None
-    if req.run_now:
+    if req.run_now and updated["source_mode"] != "muse_hook":
         dispatch_res = pipeline.run_job_async(job_id, note=None, agent_id=req.agent_id or "any")
     return {
         "ok": True,
@@ -1015,8 +1025,17 @@ def api_delete_job(job_id: str):
 
 @app.post("/api/jobs/{job_id}/reject")
 def api_reject_job(job_id: str):
-    if not db.get_job(job_id):
+    job = db.get_job(job_id)
+    if not job:
         raise HTTPException(404, "Job not found")
+    if job["source_mode"] == "muse_hook":
+        with db.get_conn(immediate=True) as conn:
+            changed = conn.execute("UPDATE jobs SET status='REJECTED',updated_at=? WHERE id=? AND status='PENDING_APPROVAL'",
+                                   (db.utc_now(), job_id))
+            if not changed.rowcount:
+                raise HTTPException(409, "Job không còn chờ duyệt.")
+        pipeline._refresh_batch_status(job["batch_id"])
+        return {"ok": True}
     pipeline.reject_job(job_id)
     return {"ok": True}
 
@@ -1028,7 +1047,7 @@ def api_list_publish_tasks(status: str | None = None):
     tasks = db.list_publish_tasks(status=status)
     for t in tasks:
         fp = t.get("file_path") or ""
-        t["video_url"] = f"/api/parts/{t['part_id']}/stream" if _is_part_playable(fp) else None
+        t["video_url"] = f"/api/parts/{t['part_id']}/stream" if _is_part_playable(fp) or (t["source_mode"] == "muse_hook" and t.get("gdrive_file_id")) else None
         raw_imgs = t.pop("job_image_paths_json", "[]") or "[]"
         qa_path = t.pop("job_qa_sheet_path", None)
         thumb_url = None
@@ -1058,7 +1077,8 @@ def api_publish_now(task_id: str):
 def api_get_settings():
     s = db.get_settings()
     with db.get_conn() as conn:
-        config = conn.fetchone("SELECT paused, key_hash FROM muse_connector WHERE id=1")
+        config = conn.fetchone("SELECT paused, key_hash, video_limit, clip_limit, worker_limit FROM muse_connector WHERE id=1")
+        s["muse_limits"] = {k: config[k] for k in ("video_limit", "clip_limit", "worker_limit")}
         s["muse_paused"] = bool(config["paused"])
         s["muse_configured"] = bool(config["key_hash"])
     s["has_gemini_key"] = bool((s.get("gemini_api_key") or "").strip())

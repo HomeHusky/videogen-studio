@@ -11,6 +11,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from app import db
+from app.integrations import muse_drive
 from app.agents.antigravity_bridge import dispatch_to_antigravity
 from app.agents.coder import build_external_video_prompt, generate_and_render_game
 from app.agents.reviewer import review_job_outputs
@@ -307,6 +308,9 @@ def run_batch_async(batch_id: str, agent_id: str = "any") -> dict[str, Any]:
 
 
 def run_job_async(job_id: str, note: str | None = None, agent_id: str = "any") -> dict[str, Any]:
+    original = db.get_job(job_id)
+    if original and original["source_mode"] == "muse_hook":
+        raise ValueError("Muse nhận việc qua hook.")
     if note is not None and note.strip():
         db.append_job_feedback(job_id, note.strip(), requeue=False)
     db.update_job(job_id, status="QUEUED", error_message=None)
@@ -919,7 +923,11 @@ def execute_publish_task(task_id: str) -> dict[str, Any]:
     settings = db.get_settings()
     db.update_publish_task(task_id, status="PUBLISHING", error_message=None)
     try:
-        remote_url = publish_task_now(task, settings)
+        if task.get("source_mode") == "muse_hook" and task.get("gdrive_file_id"):
+            with muse_drive.local_video(task["gdrive_file_id"], task["job_id"], task["attempt"]) as video:
+                remote_url = publish_task_now({**task, "file_path": str(video)}, settings)
+        else:
+            remote_url = publish_task_now(task, settings)
         db.update_publish_task(
             task_id,
             status="PUBLISHED",

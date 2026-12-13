@@ -224,3 +224,103 @@ def consolidate_feedbacks(reprocess_all: bool = False) -> dict[str, Any]:
         "conflicts_found": sum(1 for r in all_rules if r["conflict_flag"]),
         "total_active_rules": sum(1 for r in all_rules if r["active"]),
     }
+
+
+def _normalize_memory_status(entry: dict[str, Any]) -> str:
+    raw_status = str(entry.get("status") or "").strip().upper()
+    if raw_status in ("APPLIED", "PASS", "PASSED", "OK", "FOLLOWED", "TRUE"):
+        return "APPLIED"
+    if raw_status in ("NOT_APPLICABLE", "N/A", "NA", "SKIP", "SKIPPED", "UNRELATED"):
+        return "NOT_APPLICABLE"
+    if raw_status in ("VIOLATED", "FAIL", "FAILED", "FALSE", "NOT_FOLLOWED"):
+        return "VIOLATED"
+    if "followed" in entry:
+        return "APPLIED" if bool(entry.get("followed")) else "VIOLATED"
+    return "MISSING"
+
+
+def evaluate_memory_audit(
+    active_rules: list[dict[str, Any]],
+    qa_report: dict[str, Any],
+) -> dict[str, Any]:
+    """
+    Deterministically audit qa_report['memory_checks'] against EVERY active Memory rule
+    downloaded with the job. Prevents a Cloud Agent from skipping or violating active rules.
+    """
+    raw_checks = qa_report.get("memory_checks")
+    if not isinstance(raw_checks, list):
+        existing_audit = qa_report.get("memory_audit")
+        if isinstance(existing_audit, dict) and isinstance(existing_audit.get("items"), list):
+            raw_checks = existing_audit["items"]
+        else:
+            raw_checks = []
+
+    by_id: dict[str, dict[str, Any]] = {}
+    for item in raw_checks:
+        if isinstance(item, dict):
+            rid = str(item.get("id") or item.get("rule_id") or "").strip()
+            if rid:
+                by_id[rid] = item
+
+    items: list[dict[str, Any]] = []
+    missing_ids: list[str] = []
+    violated_ids: list[str] = []
+    missing_reason_ids: list[str] = []
+    applied_count = 0
+    na_count = 0
+
+    for rule in active_rules:
+        rid = str(rule.get("id") or "").strip()
+        if not rid:
+            continue
+        chk = by_id.get(rid)
+        if not chk:
+            status = "MISSING"
+            note = ""
+            missing_ids.append(rid)
+        else:
+            status = _normalize_memory_status(chk)
+            note = str(chk.get("note") or chk.get("reason") or "").strip()
+            if status == "APPLIED":
+                applied_count += 1
+            elif status == "NOT_APPLICABLE":
+                if len(note) < 4:
+                    status = "MISSING_REASON"
+                    missing_reason_ids.append(rid)
+                else:
+                    na_count += 1
+            elif status == "VIOLATED":
+                violated_ids.append(rid)
+            else:
+                status = "MISSING"
+                missing_ids.append(rid)
+
+        items.append({
+            "id": rid,
+            "topic": str(rule.get("topic") or "GENERAL").upper(),
+            "rule_text": str(rule.get("rule_text") or ""),
+            "status": status,
+            "note": note,
+        })
+
+    total_active = len(items)
+    checked_count = total_active - len(missing_ids)
+    all_passed = (
+        len(missing_ids) == 0
+        and len(violated_ids) == 0
+        and len(missing_reason_ids) == 0
+    )
+    return {
+        "total_active": total_active,
+        "checked": checked_count,
+        "applied": applied_count,
+        "not_applicable": na_count,
+        "violated": len(violated_ids),
+        "missing": len(missing_ids),
+        "missing_reason": len(missing_reason_ids),
+        "missing_ids": missing_ids,
+        "violated_ids": violated_ids,
+        "missing_reason_ids": missing_reason_ids,
+        "all_passed": all_passed,
+        "items": items,
+    }
