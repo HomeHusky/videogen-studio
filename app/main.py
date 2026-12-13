@@ -324,7 +324,13 @@ def api_stream_part(part_id: str, request: Request):
 
 @app.get("/api/health")
 def api_health():
-    return {"ok": True, "auth_enabled": APP_AUTH_ENABLED, "db": db.get_db_info()}
+    import os
+    return {
+        "ok": True,
+        "auth_enabled": APP_AUTH_ENABLED,
+        "db": db.get_db_info(),
+        "commit": (os.getenv("RENDER_GIT_COMMIT") or "")[:7] or None,
+    }
 
 
 @app.get("/login", response_class=HTMLResponse)
