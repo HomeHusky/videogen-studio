@@ -2752,14 +2752,14 @@ function renderMemoryView() {
   }
 }
 
-async function consolidateMemory(btnEl, reprocessAll = false) {
+async function consolidateMemory(btnEl) {
   const btn = btnEl || document.getElementById("btn-consolidate-memory");
   await withActionLock("consolidate-memory", btn, "Đang tổng hợp...", async () => {
     try {
       const r = await api("/api/memory/consolidate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ reprocess_all: !!reprocessAll }),
+        body: JSON.stringify({ reprocess_all: false }),
       });
       state.memoryRules = r.rules || [];
       state.memoryFeedbacks = r.feedbacks || [];

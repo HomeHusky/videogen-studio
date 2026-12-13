@@ -119,13 +119,13 @@ def _has_semantic_conflict(clause_a: str, topic_a: str, clause_b: str, topic_b: 
 
 def consolidate_feedbacks(reprocess_all: bool = False) -> dict[str, Any]:
     """
-    Distills raw user feedbacks into clean, deduplicated topic-tagged memory rules:
-    - Keeps user wording verbatim without error-prone DO/DONT/TUNE auto-labeling
+    Distills ONLY new (`status='NEW'`) raw user feedbacks into clean, deduplicated topic-tagged memory rules:
+    - Never reprocesses already-consolidated historical feedbacks
+    - Keeps existing Memory rule wording untouched when merging duplicate observations
     - Tags by domain (VISUAL, PHYSICS, AUDIO, ENDING, TEXT, GENERAL)
-    - Merges duplicate observations and increments evidence_count
     - Flags contradicting directional rules so the user can review and keep the right preference
     """
-    entries = db.list_feedback_entries(status=None if reprocess_all else "NEW", limit=300)
+    entries = db.list_feedback_entries(status="NEW", limit=300)
     if not entries:
         rules = db.list_memory_rules(active_only=False)
         return {
@@ -166,13 +166,8 @@ def consolidate_feedbacks(reprocess_all: bool = False) -> dict[str, Any]:
                 if fb_id not in src_ids:
                     src_ids.append(fb_id)
                 new_ev = max(len(src_ids), int(best_match.get("evidence_count") or 1) + (0 if fb_id in (best_match.get("source_feedback_ids") or []) else 1))
-                # Prefer slightly richer/clearer text if the new observation is more specific
-                better_text = best_match["rule_text"]
-                if len(clause) > len(better_text) + 12 and len(clause) <= 180:
-                    better_text = clause
                 updated = db.update_memory_rule(
                     best_match["id"],
-                    rule_text=better_text,
                     evidence_count=new_ev,
                     source_feedback_ids=src_ids,
                 )

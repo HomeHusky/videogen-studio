@@ -2221,7 +2221,7 @@ class ConsolidateReq(BaseModel):
 
 @app.post("/api/memory/consolidate")
 def api_consolidate_memory(req: ConsolidateReq | None = None):
-    summary = consolidate_feedbacks(reprocess_all=bool(req.reprocess_all) if req else False)
+    summary = consolidate_feedbacks(reprocess_all=False)
     return {"ok": True, "summary": summary, **_build_memory_payload()}
 
 
