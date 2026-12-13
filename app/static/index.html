@@ -1688,7 +1688,7 @@
 
   <!-- MODAL: MUSE NEW ACCOUNT SETUP (API KEY + READY-TO-PASTE PROMPT) -->
   <div id="muse-setup-modal" class="modal-bg" onclick="if(event.target===this) closeModal('muse-setup-modal')">
-    <div class="modal wide" style="max-width:600px;">
+    <div class="modal wide" style="max-width:680px;">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
         <h3 id="ms-title" style="margin:0;">Thiết lập tài khoản Muse mới</h3>
         <button type="button" class="btn btn-ghost btn-sm" onclick="closeModal('muse-setup-modal')">Đóng</button>
@@ -1701,7 +1701,7 @@
         </div>
       </div>
       <p class="muted-sm" style="margin:0 0 8px;">1. Chia sẻ thư mục Google Drive <strong>VideoGen_Pipeline</strong> cho tài khoản Google của Muse mới.<br />2. Dán prompt dưới đây vào chat chính của tài khoản Muse mới → nhập API Key vào trang bảo mật Muse gửi.</p>
-      <textarea id="ms-prompt" class="prompt-readonly-area" rows="12" readonly></textarea>
+      <textarea id="ms-prompt" class="prompt-readonly-area" rows="16" readonly></textarea>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
         <button type="button" class="btn btn-ghost" onclick="closeModal('muse-setup-modal')">Đóng</button>
         <button type="button" class="btn btn-primary" onclick="copyText(document.getElementById('ms-prompt').value)">Copy Prompt cài Muse</button>
