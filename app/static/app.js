@@ -880,7 +880,7 @@ function renderSourcesAndChannels() {
   const sel = document.getElementById("job-source-provider");
   if (sel) {
     const cur = sel.value || "src_antigravity";
-    const sources = [...state.videoSources, {id: "muse_hook", name: "Muse Cloud · 10–60s · 9:16 · chỉ văn bản"}];
+    const sources = [...state.videoSources, {id: "muse_hook", name: "Muse Cloud · 10–60s · 9:16 · hỗ trợ ảnh"}];
     const optsHtml = sources.map(s =>
       `<option value="${esc(s.id)}">${esc(s.name)}</option>`
     ).join("");

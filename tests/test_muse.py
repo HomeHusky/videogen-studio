@@ -182,3 +182,29 @@ class MuseTest(unittest.TestCase):
             self.assertEqual((r.status_code, r.content), (206, b"test"))
             self.assertEqual(session.return_value.get.call_args.kwargs["headers"]["Range"], "bytes=0-3")
             response.close.assert_called()
+
+    def test_signed_reference_and_segments(self):
+        from io import BytesIO
+        from urllib.parse import urlsplit
+        from PIL import Image
+        img = BytesIO()
+        Image.new("RGB", (45, 80), "red").save(img, "PNG")
+        payload = dict(batch_id=self.batch, title="Scene", brief="First\n\nSecond",
+                       max_part_sec=20, source_provider="muse_hook")
+        r = self.admin.post("/api/jobs", data=payload, files={"images": ("ref.png", img.getvalue())})
+        r.raise_for_status()
+        self.dispatch = self.poll()["batch_id"]
+        claim = self.claim(2).json()
+        item = claim["jobs"][0]
+        self.assertEqual([s["prompt"] for s in item["segments"]], ["First", "Second"])
+        url = urlsplit(item["reference_image_url"])
+        path = url.path + "?" + url.query
+        image = self.client.get(path)
+        self.assertEqual(image.status_code, 200)
+        self.assertEqual(Image.open(BytesIO(image.content)).size, (45, 80))
+        self.assertEqual(self.client.get(path + "a").status_code, 404)
+        self.assertEqual(self.client.get(path.replace("index=0", "index=-1")).status_code, 404)
+        self.send(claim, "DONE", drive_file_id="file12345678").raise_for_status()
+        self.assertEqual(self.client.get(path).status_code, 404)
+        self.assertEqual(self.admin.post("/api/jobs", data=payload,
+                         files={"images": ("bad.jpg", b"not an image")}).status_code, 400)

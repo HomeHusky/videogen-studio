@@ -1,5 +1,9 @@
 """Muse cloud connector. One active claim per studio, with a bounded recovery lease."""
+import base64
 import hashlib
+import hmac
+import json
+import re
 import secrets
 import time
 from threading import Lock
@@ -9,9 +13,10 @@ from fastapi import APIRouter, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from app import auth, db, pipeline
+from app.config import PUBLIC_APP_URL
 
 PREFIX = "/api/muse"
-CONNECTOR_PATHS = tuple(PREFIX + path for path in ("/has-jobs", "/jobs/claim", "/jobs/result"))
+CONNECTOR_PATHS = tuple(PREFIX + path for path in ("/has-jobs", "/jobs/claim", "/jobs/result", "/reference"))
 router = APIRouter(prefix=PREFIX)
 LEASE_SECONDS = 3600
 MAX_CLIPS = 6
@@ -83,7 +88,7 @@ def _dispatch_id(head):
 
 def _next_jobs(conn, now, batch, budget, lock=False):
     suffix = " FOR UPDATE" if lock and conn.is_pg else ""
-    content = ",title,brief" if lock else ""
+    content = ",title,brief,image_paths_json" if lock else ""
     rows = conn.fetchall(f"""SELECT id,batch_id,updated_at,max_part_sec{content} FROM jobs WHERE {READY}
         AND batch_id=? ORDER BY created_at,id LIMIT ?{suffix}""", (now, batch, MAX_CLIPS))
     selected = []
@@ -118,6 +123,52 @@ def has_jobs(response: Response):
         return {"has_jobs": True, "batch_id": _dispatch_id(rows[0]), "count": len(rows)}
 
 
+def _signature(token, job_id, index, path):
+    return hmac.new(token.encode(), f"reference:{job_id}:{index}:{path}".encode(), hashlib.sha256).hexdigest()
+
+
+@router.get("/reference")
+def reference(request: Request, job_id: str, index: int, sig: str):
+    # Uvicorn logs the request scope when sending the response.
+    request.scope["query_string"] = b""
+    with db.get_conn() as conn:
+        row = conn.fetchone("""SELECT claimed_by,image_paths_json FROM jobs WHERE id=?
+            AND source_mode='muse_hook' AND status='MUSE_RENDERING' AND lease_until>?""",
+            (job_id, db.utc_now()))
+    paths = json.loads(row["image_paths_json"]) if row else []
+    if not 0 <= index < len(paths) or not row["claimed_by"]:
+        raise HTTPException(404, "Reference unavailable")
+    path = paths[index]
+    expected = _signature(row["claimed_by"], job_id, index, path)
+    if not hmac.compare_digest(expected.encode(), sig.encode()) or not path.startswith("db://"):
+        raise HTTPException(404, "Reference unavailable")
+    blob = db.get_media_blob(path[5:].split(".", 1)[0])
+    if not blob or blob["mime_type"] != "image/jpeg" or blob["kind"] != "ref_image":
+        raise HTTPException(404, "Reference unavailable")
+    return Response(base64.b64decode(blob["data_b64"]), media_type="image/jpeg",
+                    headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+
+
+def _claim_item(row, token):
+    jid = row["id"]
+    seconds = row["max_part_sec"]
+    prompt = f"{row['title']}\n{row['brief']}\nexactly 9:16 aspect ratio, vertical 720x1280"
+    item = {"job_id": jid, "prompt": prompt, "aspect_ratio": "9:16",
+            "duration_seconds": seconds, "drive_filename": jid + ".mp4"}
+    urls = [
+        f"{PUBLIC_APP_URL.rstrip('/')}{PREFIX}/reference?job_id={jid}&index={i}&sig={_signature(token, jid, i, path)}"
+        for i, path in enumerate(json.loads(row["image_paths_json"]))
+    ]
+    if urls:
+        item["reference_image_url" if len(urls) == 1 else "reference_image_urls"] = urls[0] if len(urls) == 1 else urls
+    scenes = re.split(r"\n\s*\n", row["brief"].strip())
+    if len(scenes) > 1 and len(scenes) == (seconds + 9) // 10:
+        item["segments"] = [{"index": i + 1, "prompt": scene.strip(),
+                             "duration_seconds": min(10, seconds - i * 10)}
+                            for i, scene in enumerate(scenes)]
+    return item
+
+
 @router.post("/jobs/claim")
 def claim(req: Claim, x_api_key: str = Header("")):
     with db.get_conn(immediate=True) as conn:
@@ -140,10 +191,7 @@ def claim(req: Claim, x_api_key: str = Header("")):
             conn.execute("""UPDATE jobs SET status='MUSE_RENDERING', claimed_by=?, lease_until=?,
                 updated_at=?, error_message=NULL, muse_receipt=NULL, muse_dispatch=? WHERE id=?""",
                 (token, expires, now, req.batch_id, row["id"]))
-            prompt = f"{row['title']}\n{row['brief']}\nexactly 9:16 aspect ratio, vertical 720x1280"
-            jobs.append({"job_id": row["id"], "prompt": prompt,
-                         "aspect_ratio": "9:16", "duration_seconds": row["max_part_sec"],
-                         "drive_filename": row["id"] + ".mp4"})
+            jobs.append(_claim_item(row, token))
         conn.execute("UPDATE batches SET status='RUNNING', finished_at=NULL WHERE id=?", (batch,))
     return {"batch_id": req.batch_id, "claim_id": token, "expires_at": expires, "jobs": jobs}
 

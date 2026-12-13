@@ -92,6 +92,7 @@ def _persist_image_bytes(
     kind: str = "ref_image",
     job_id: str | None = None,
     max_side: int = 1440,
+    require_jpeg: bool = False,
 ) -> str:
     """
     Compress image cleanly to <= 1440px JPEG and persist in DB (`media_blobs`) so
@@ -112,6 +113,8 @@ def _persist_image_bytes(
         im.save(buf, format="JPEG", quality=88, optimize=True)
         out_bytes = buf.getvalue()
     except Exception:
+        if require_jpeg:
+            raise HTTPException(400, "Ảnh tham chiếu không hợp lệ") from None
         ext = Path(filename).suffix.lower() or ".png"
         mime = mimetypes.guess_type(filename)[0] or "image/png"
     b64 = base64.b64encode(out_bytes).decode("ascii")
@@ -492,8 +495,8 @@ async def api_create_job(
         target_account_ids = []
 
     if source_provider == "muse_hook":
-        if images or not title.strip() or not brief.strip():
-            raise HTTPException(400, "Muse cần tiêu đề và prompt văn bản, chưa hỗ trợ ảnh tham chiếu.")
+        if not title.strip() or not brief.strip():
+            raise HTTPException(400, "Muse cần tiêu đề và kịch bản.")
         max_part_sec = muse.duration(10 if max_part_sec is None else max_part_sec)
     elif max_part_sec is None:
         max_part_sec = 45
@@ -505,7 +508,9 @@ async def api_create_job(
         raw = await up.read()
         if not raw:
             continue
-        saved_paths.append(_persist_image_bytes(raw, filename=up.filename or f"ref_{idx + 1}.jpg", kind="ref_image"))
+        saved_paths.append(_persist_image_bytes(
+            raw, filename=up.filename, kind="ref_image", require_jpeg=source_provider == "muse_hook"
+        ))
 
     src = db.get_video_source(source_provider)
     if source_provider == "muse_hook":
@@ -898,8 +903,6 @@ async def api_edit_job(
     if job["source_mode"] == "muse_hook":
         if job["status"] == "MUSE_RENDERING" or job.get("parts"):
             raise HTTPException(409, "Hãy tạo job mới để thay đổi video Muse đã nhận.")
-        if images:
-            raise HTTPException(400, "Muse chỉ hỗ trợ prompt văn bản.")
         source_provider = None
         max_part_sec = muse.duration(job["max_part_sec"] if max_part_sec is None else max_part_sec)
     elif max_part_sec is None:
@@ -933,6 +936,7 @@ async def api_edit_job(
             _persist_image_bytes(
                 raw,
                 filename=up.filename or f"ref_edit_{idx + 1}.jpg",
+                require_jpeg=job["source_mode"] == "muse_hook",
                 kind="ref_image",
                 job_id=job_id,
             )
