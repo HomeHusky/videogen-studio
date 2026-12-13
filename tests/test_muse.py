@@ -146,3 +146,39 @@ class MuseTest(unittest.TestCase):
         self.dispatch = self.poll()["batch_id"]
         self.assertEqual(self.poll()["count"], 2)
         self.assertEqual([j["duration_seconds"] for j in self.claim().json()["jobs"]], [30, 30])
+
+    def test_private_drive_preview(self):
+        from app.integrations import muse_drive
+        job = self.create()
+        self.dispatch = self.poll()["batch_id"]
+        self.send(self.claim().json(), "DONE", drive_file_id="file12345678").raise_for_status()
+        data = self.admin.get("/api/jobs/" + job).json()
+        stream = data["parts"][0]["video_url"]
+        self.assertTrue(data["poster_url"].endswith("/poster"))
+        self.assertEqual(self.client.get(stream).status_code, 401)
+        self.assertEqual(self.admin.get(stream).status_code, 503)
+        endpoint = "/api/worker/muse-drive"
+        self.assertEqual(self.admin.put(endpoint, json={}).status_code, 403)
+        with patch.object(auth, "WORKER_API_TOKEN", "test-token"), patch.object(
+            muse_drive, "APP_SECRET_KEY", "test-secret"
+        ), patch.object(muse_drive, "_session") as session:
+            meta = session.return_value.__enter__.return_value.get.return_value
+            meta.json.return_value = {"mimeType": "application/vnd.google-apps.folder",
+                                      "trashed": False, "capabilities": {"canEdit": False}}
+            cfg = {"folder_id": "folder123456", "service_account": {"private_key": "test-value"}}
+            self.client.put(endpoint, json=cfg, headers={"Authorization": "Bearer test-token"}).raise_for_status()
+            with db.get_conn() as conn:
+                stored = conn.fetchone("SELECT encrypted_config FROM muse_drive_reader WHERE id=1")
+                self.assertNotIn("test-value", stored["encrypted_config"])
+            response = session.return_value.get.return_value
+            info = {"name": job + ".mp4", "parents": ["other"], "mimeType": "video/mp4"}
+            response.json.return_value = info
+            self.assertEqual(self.admin.get(stream).status_code, 404)
+            info["parents"] = [cfg["folder_id"]]
+            response.status_code = 206
+            response.headers = {"Content-Range": "bytes 0-3/256", "Content-Length": "4"}
+            response.iter_content.return_value = iter([b"test"])
+            r = self.admin.get(stream, headers={"Range": "bytes=0-3"})
+            self.assertEqual((r.status_code, r.content), (206, b"test"))
+            self.assertEqual(session.return_value.get.call_args.kwargs["headers"]["Range"], "bytes=0-3")
+            response.close.assert_called()

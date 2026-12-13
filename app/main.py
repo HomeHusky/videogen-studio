@@ -36,6 +36,7 @@ from app.config import (
     STAGING_DIR,
     WORKER_API_TOKEN,
 )
+from app.integrations import muse_drive
 from app.integrations.gdrive import authorize_gdrive_oauth, test_gdrive_connection
 from app.integrations.notifier import notify_job_ready, send_messenger_message, send_test_notification
 from app.integrations.tts import VOICE_CATALOG, list_elevenlabs_voices, synthesize_speech
@@ -54,6 +55,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="HusVeo — Autonomous Short-Video Studio", lifespan=lifespan)
 app.include_router(muse.router)
+app.include_router(muse_drive.router)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 app.mount("/media", StaticFiles(directory=str(DATA_DIR)), name="media")
 
@@ -151,7 +153,7 @@ def api_get_media_blob(blob_key: str):
     return Response(
         content=raw,
         media_type=row.get("mime_type") or "image/jpeg",
-        headers={"Cache-Control": "public, max-age=86400"},
+        headers={"Cache-Control": "private, max-age=86400"},
     )
 
 
@@ -194,8 +196,11 @@ def _decorate_job(j: dict[str, Any]) -> dict[str, Any]:
     for p in j.get("parts", []):
         fp = p.get("file_path")
         has_local = _is_part_playable(fp)
-        p["video_url"] = f"/api/parts/{p['id']}/stream" if has_local else None
         fid = p.get("gdrive_file_id")
+        drive_preview = fid and j.get("source_mode") == "muse_hook"
+        p["video_url"] = f"/api/parts/{p['id']}/stream" if has_local or drive_preview else None
+        if drive_preview:
+            j["poster_url"] = j["qa_sheet_url"] or f"/api/parts/{p['id']}/poster"
         p["drive_embed_url"] = f"https://drive.google.com/file/d/{fid}/preview" if fid else None
         pct, stage, active = _get_sync_progress(j["id"], int(p.get("part_index") or 1), has_local)
         p["sync_pct"] = pct
@@ -270,15 +275,18 @@ def _try_restore_part_from_gdrive(
 
 
 @app.get("/api/parts/{part_id}/stream")
-def api_stream_part(part_id: str):
+def api_stream_part(part_id: str, request: Request):
     with db.get_conn() as conn:
         row = conn.execute(
-            "SELECT job_id, part_index, file_path, gdrive_file_id FROM video_parts WHERE id = ?",
+            """SELECT p.job_id, p.part_index, p.file_path, p.gdrive_file_id, j.source_mode
+               FROM video_parts p JOIN jobs j ON j.id=p.job_id WHERE p.id = ?""",
             (part_id,),
         ).fetchone()
     if not row:
         raise HTTPException(404, "Preview video not found")
     fp = str(row["file_path"] or "")
+    if row["source_mode"] == "muse_hook" and row["gdrive_file_id"] and not _is_part_playable(fp):
+        return muse_drive.preview(row["gdrive_file_id"], row["job_id"], request.headers.get("range"))
     if fp.startswith("db://"):
         blob_key = fp[5:]
         blob_id = blob_key.split(".", 1)[0]
@@ -292,6 +300,8 @@ def api_stream_part(part_id: str):
                 tmp_cache.write_bytes(base64.b64decode(blob["data_b64"]))
                 tmp_cache.replace(cache_path)
             else:
+                if row["source_mode"] == "muse_hook" and row["gdrive_file_id"]:
+                    return muse_drive.preview(row["gdrive_file_id"], row["job_id"], request.headers.get("range"))
                 restored = _try_restore_part_from_gdrive(
                     part_id, row["job_id"], int(row["part_index"] or 1), row.get("gdrive_file_id")
                 )

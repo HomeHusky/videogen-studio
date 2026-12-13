@@ -302,6 +302,11 @@ def init_db() -> None:
         """,
         "INSERT INTO muse_connector VALUES (1, '', 0) ON CONFLICT(id) DO NOTHING",
         """
+        CREATE TABLE IF NOT EXISTS muse_drive_reader (
+            id INTEGER PRIMARY KEY, encrypted_config TEXT NOT NULL
+        )
+        """,
+        """
         CREATE TABLE IF NOT EXISTS agent_usage_events (
             id TEXT PRIMARY KEY,
             agent_id TEXT NOT NULL,

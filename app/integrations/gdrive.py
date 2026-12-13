@@ -54,6 +54,10 @@ def _get_credentials(settings: dict[str, Any], interactive: bool = False):
     return creds
 
 
+def _build_drive_service(settings: dict[str, Any]):
+    return build("drive", "v3", credentials=_get_credentials(settings), cache_discovery=False)
+
+
 def authorize_gdrive_oauth(settings: dict[str, Any]) -> dict[str, Any]:
     """Run local OAuth consent browser flow and persist refresh token."""
     _get_credentials(settings, interactive=True)

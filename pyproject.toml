@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Autonomous Gemini-powered dynamic game video generation, QA review, Google Drive storage, and short-video publishing pipeline"
 requires-python = ">=3.10"
 dependencies = [
+    "cryptography>=43",
     "fastapi>=0.115.0",
     "uvicorn[standard]>=0.32.0",
     "python-multipart>=0.0.12",

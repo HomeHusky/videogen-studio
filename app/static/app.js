@@ -1053,8 +1053,9 @@ function selectBatch(id) {
 }
 
 function renderSingleJobRow(j) {
-  const thumb = j.image_urls && j.image_urls.length
-    ? `<img src="${j.image_urls[0]}" alt="" />`
+  const cover = j.image_urls?.[0] || j.poster_url;
+  const thumb = cover
+    ? `<img src="${esc(cover)}" loading="lazy" alt="" />`
     : esc((j.title || "H")[0].toUpperCase());
   const isDropin = j.source_mode === "external_dropin";
   const isRunning = ["MUSE_RENDERING", "CODING", "RENDERING", "QA_REVIEW", "REPAIRING", "UPLOADING_GDRIVE"].includes(j.status);
@@ -1144,7 +1145,7 @@ function _jobRowSig(j) {
     j.id, j.batch_id, j.title, j.brief, j.status, j.max_part_sec,
     j.num_parts || 0, j.total_duration || 0, j.qa_score ?? "",
     j.winner || "", j.error_message || "", j.gdrive_folder_url || "",
-    (j.image_urls || [])[0] || "",
+    (j.image_urls || [])[0] || j.poster_url || "",
     j.logs ? j.logs.length : 0, lastLog ? `${lastLog.stage}:${lastLog.msg}` : "",
     fbs.length, fbs.length ? fbs[fbs.length - 1].text : "",
     ma ? `${ma.applied}/${ma.total_active}/${ma.all_passed ? 1 : 0}` : "",
@@ -1300,7 +1301,7 @@ function renderReviewList() {
     const syncPct = Number(part?.sync_pct ?? 0);
     const syncStage = part?.sync_stage || "Đang chờ PC đồng bộ preview...";
     const isIndet = !part?.video_url && syncPct <= 0;
-    const posterUrl = (j.image_urls && j.image_urls[0]) || j.qa_sheet_url || "";
+    const posterUrl = (j.image_urls && j.image_urls[0]) || j.poster_url || j.qa_sheet_url || "";
     const fbBg = posterUrl
       ? `style="background-image:linear-gradient(rgba(8,8,12,.72),rgba(8,8,12,.86)),url('${esc(posterUrl)}');background-size:cover;background-position:center;"`
       : "";
@@ -1475,7 +1476,7 @@ function updateReviewSyncLive() {
       vid.playsInline = true;
       vid.setAttribute("webkit-playsinline", "");
       vid.preload = "metadata";
-      const posterUrl = (j.image_urls && j.image_urls[0]) || j.qa_sheet_url || "";
+      const posterUrl = (j.image_urls && j.image_urls[0]) || j.poster_url || j.qa_sheet_url || "";
       if (posterUrl) vid.poster = posterUrl;
       vid.src = part.video_url;
       vid.onerror = () => handleVideoFallback(vid, part.gdrive_web_link || "", j.qa_sheet_url || "");
@@ -2335,7 +2336,7 @@ function openVideoModal(jobId, partIdx = 0) {
   const parts = job.parts || [];
   const safeIdx = Math.max(0, Math.min(parts.length - 1, Number(partIdx || 0)));
   const part = parts[safeIdx] || parts[0];
-  const posterUrl = (job.image_urls && job.image_urls[0]) || job.qa_sheet_url || "";
+  const posterUrl = (job.image_urls && job.image_urls[0]) || job.poster_url || job.qa_sheet_url || "";
 
   document.getElementById("vm-title").textContent = job.title || "Video";
   document.getElementById("vm-meta").textContent = [
