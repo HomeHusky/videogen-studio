@@ -443,3 +443,26 @@ class MuseTest(unittest.TestCase):
         self.admin.delete(f"/api/muse/workers/{w2_id}").raise_for_status()
         self.assertEqual(db.get_job(j1)["status"], "QUEUED")
         self.assertEqual(self.client.post("/api/muse/jobs/claim", headers=h2, json={"batch_id": p3["batch_id"], "limit": 6}).status_code, 401)
+
+    def test_quota_silent_handoff_and_auto_cooldown_recovery(self):
+        w2_res = self.admin.post("/api/muse/workers", json={"name": "Muse Acc 2"})
+        h2 = {"X-API-Key": w2_res.json()["key"]}
+        j1 = self.create(max_part_sec=20)
+        d1 = self.poll()["batch_id"]
+        c1 = self.client.post("/api/muse/jobs/claim", headers=self.headers, json={"batch_id": d1, "limit": 6}).json()
+        # Worker 1 hits QUOTA_EXCEEDED while Worker 2 is ready -> job requeued cleanly with NO error_message
+        self.send(c1, "QUOTA_EXCEEDED", error="Video daily quota exhausted").raise_for_status()
+        fresh = db.get_job(j1)
+        self.assertEqual(fresh["status"], "QUEUED")
+        self.assertIsNone(fresh["error_message"])
+        # Worker 2 immediately picks up j1 on next poll
+        d2 = self.poll()["batch_id"]
+        c2 = self.client.post("/api/muse/jobs/claim", headers=h2, json={"batch_id": d2, "limit": 6}).json()
+        self.assertEqual([j["job_id"] for j in c2["jobs"]], [j1])
+        # Simulate cooldown expiry on Worker 1 -> Worker 1 automatically becomes available again without manual resume!
+        with db.get_conn() as conn:
+            conn.execute("UPDATE muse_connector SET primary_quota_paused_at='2000-01-01T00:00:00+00:00' WHERE id=1")
+        j2 = self.create(max_part_sec=10)
+        d3 = self.poll()["batch_id"]
+        c3 = self.client.post("/api/muse/jobs/claim", headers=self.headers, json={"batch_id": d3, "limit": 6}).json()
+        self.assertEqual([j["job_id"] for j in c3["jobs"]], [j2])

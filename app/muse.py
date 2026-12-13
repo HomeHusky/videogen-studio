@@ -28,6 +28,7 @@ router = APIRouter(prefix=PREFIX)
 def is_connector_path(path: str) -> bool:
     return path in CONNECTOR_PATHS or bool(_STATUS_PATH.match(path))
 LEASE_SECONDS = 3600
+QUOTA_COOLDOWN_SECONDS = 6 * 3600
 MAX_CLIPS = 6
 READY = """source_mode='muse_hook' AND
     (status='QUEUED' OR (status='MUSE_RENDERING' AND lease_until <= ?))"""
@@ -67,16 +68,25 @@ def _config(conn, lock=False):
     return conn.fetchone("SELECT * FROM muse_connector WHERE id=1" + suffix)
 
 
+def _is_worker_paused(paused, quota_until, now):
+    if not paused:
+        return False
+    if quota_until and quota_until <= now:
+        return False
+    return True
+
+
 def _authenticate(conn, key, lock=True):
     config = _config(conn, lock=lock)
     if not key:
         raise HTTPException(401, "Invalid Muse key")
+    now = db.utc_now()
     digest = hashlib.sha256(key.encode()).hexdigest()
     if config["key_hash"] and secrets.compare_digest(config["key_hash"], digest):
         return config, {
             "id": PRIMARY_WORKER,
             "name": "Muse chính",
-            "paused": bool(config.get("primary_paused")),
+            "paused": _is_worker_paused(config.get("primary_paused"), config.get("primary_quota_paused_at"), now),
             "is_primary": True,
             "worker_limit": config["worker_limit"],
         }
@@ -90,7 +100,7 @@ def _authenticate(conn, key, lock=True):
     return config, {
         "id": matched["id"],
         "name": matched["name"],
-        "paused": bool(matched["paused"]),
+        "paused": _is_worker_paused(matched["paused"], matched.get("quota_paused_at"), now),
         "is_primary": False,
         "worker_limit": matched["worker_limit"],
     }
@@ -208,7 +218,7 @@ def list_workers_summary(conn) -> list[dict]:
         "name": "Muse chính",
         "is_primary": True,
         "configured": bool(config["key_hash"]),
-        "paused": bool(config.get("primary_paused")),
+        "paused": _is_worker_paused(config.get("primary_paused"), config.get("primary_quota_paused_at"), now),
         "quota_paused_at": config.get("primary_quota_paused_at"),
         "worker_limit": config["worker_limit"],
         "last_seen_at": config.get("primary_last_seen_at"),
@@ -220,7 +230,7 @@ def list_workers_summary(conn) -> list[dict]:
             "name": w["name"],
             "is_primary": False,
             "configured": bool(w["key_hash"]),
-            "paused": bool(w["paused"]),
+            "paused": _is_worker_paused(w["paused"], w.get("quota_paused_at"), now),
             "quota_paused_at": w.get("quota_paused_at"),
             "worker_limit": w["worker_limit"],
             "last_seen_at": w.get("last_seen_at"),
@@ -266,7 +276,7 @@ def manage_worker(worker_id: str, action: Literal["rotate", "resume", "pause"], 
                              (hashlib.sha256(key.encode()).hexdigest(),))
                 return {"key": key}
             if action == "pause":
-                conn.execute("UPDATE muse_connector SET primary_paused=1 WHERE id=1")
+                conn.execute("UPDATE muse_connector SET primary_paused=1, primary_quota_paused_at=NULL WHERE id=1")
             else:
                 conn.execute("UPDATE muse_connector SET primary_paused=0, primary_quota_paused_at=NULL WHERE id=1")
             return {"ok": True}
@@ -279,7 +289,7 @@ def manage_worker(worker_id: str, action: Literal["rotate", "resume", "pause"], 
                          (hashlib.sha256(key.encode()).hexdigest(), worker_id))
             return {"key": key}
         if action == "pause":
-            conn.execute("UPDATE muse_workers SET paused=1 WHERE id=?", (worker_id,))
+            conn.execute("UPDATE muse_workers SET paused=1, quota_paused_at=NULL WHERE id=?", (worker_id,))
         else:
             conn.execute("UPDATE muse_workers SET paused=0, quota_paused_at=NULL WHERE id=?", (worker_id,))
     return {"ok": True}
@@ -316,10 +326,10 @@ def _worker_busy(conn, worker_id, now):
 def _has_available_worker(conn, config, now):
     if config["paused"]:
         return False
-    if config["key_hash"] and not config.get("primary_paused") and not _worker_busy(conn, PRIMARY_WORKER, now):
+    if config["key_hash"] and not _is_worker_paused(config.get("primary_paused"), config.get("primary_quota_paused_at"), now) and not _worker_busy(conn, PRIMARY_WORKER, now):
         return True
-    for w in conn.fetchall("SELECT id, paused, key_hash FROM muse_workers"):
-        if w["key_hash"] and not w["paused"] and not _worker_busy(conn, w["id"], now):
+    for w in conn.fetchall("SELECT id, paused, quota_paused_at, key_hash FROM muse_workers"):
+        if w["key_hash"] and not _is_worker_paused(w["paused"], w.get("quota_paused_at"), now) and not _worker_busy(conn, w["id"], now):
             return True
     return False
 
@@ -439,9 +449,9 @@ def claim(req: Claim, x_api_key: str = Header("")):
             return empty
         worker_limit = max(1, min(req.limit, MAX_CLIPS))
         if worker["is_primary"]:
-            conn.execute("UPDATE muse_connector SET worker_limit=?, primary_last_seen_at=? WHERE id=1", (worker_limit, now))
+            conn.execute("UPDATE muse_connector SET worker_limit=?, primary_last_seen_at=?, primary_paused=0, primary_quota_paused_at=NULL WHERE id=1", (worker_limit, now))
         else:
-            conn.execute("UPDATE muse_workers SET worker_limit=?, last_seen_at=? WHERE id=?", (worker_limit, now, worker["id"]))
+            conn.execute("UPDATE muse_workers SET worker_limit=?, last_seen_at=?, paused=0, quota_paused_at=NULL WHERE id=?", (worker_limit, now, worker["id"]))
         budget = min(worker_limit, config["clip_limit"])
         rows = _next_jobs(conn, now, batch, budget, lock=True)[:config["video_limit"]]
         if not rows or req.batch_id != _dispatch_id(rows[0], config):
@@ -526,14 +536,19 @@ def result(req: Result, background: BackgroundTasks, x_api_key: str = Header("")
             status, error = "PENDING_APPROVAL", None
             background.add_task(muse_qa.check_job, req.job_id, req.drive_file_id)
         elif req.status == "QUOTA_EXCEEDED":
+            resume_at = db.utc_plus_seconds(QUOTA_COOLDOWN_SECONDS)
             if worker["is_primary"]:
-                conn.execute("UPDATE muse_connector SET primary_paused=1, primary_quota_paused_at=? WHERE id=1", (now,))
+                conn.execute("UPDATE muse_connector SET primary_paused=1, primary_quota_paused_at=? WHERE id=1", (resume_at,))
             else:
-                conn.execute("UPDATE muse_workers SET paused=1, quota_paused_at=? WHERE id=?", (now, worker["id"]))
+                conn.execute("UPDATE muse_workers SET paused=1, quota_paused_at=? WHERE id=?", (resume_at, worker["id"]))
             conn.execute("""UPDATE jobs SET status='QUEUED', claimed_by=NULL, lease_until=NULL, muse_worker_id=NULL,
                 updated_at=? WHERE source_mode='muse_hook' AND claimed_by=? AND status='MUSE_RENDERING'""",
                 (now, req.claim_id))
             status = "QUEUED"
+            # If another Muse account can take over, clear scary error banner so handoff is silent
+            fresh_cfg = _config(conn)
+            if _has_available_worker(conn, fresh_cfg, now):
+                error = None
         conn.execute("""UPDATE jobs SET status=?,error_message=?,claimed_by=NULL,lease_until=NULL,muse_worker_id=NULL,
             updated_at=?,muse_receipt=? WHERE id=?""", (status, error, now, receipt, req.job_id))
     pipeline._refresh_batch_status(row["batch_id"])

@@ -4139,7 +4139,7 @@ function updateMuseControls(s) {
         : w.active_jobs > 0
           ? `<span class="pill brand"><span class="dot"></span>Đang render (${w.active_jobs})</span>`
           : w.quota_paused_at && w.paused
-            ? `<span class="pill danger">Hết quota (tạm dừng)</span>`
+            ? `<span class="pill danger">Hết quota · tự thử lại lúc ${formatVnSlot(w.quota_paused_at).time}</span>`
             : w.paused
               ? `<span class="pill warn">Tạm dừng</span>`
               : `<span class="pill ok"><span class="dot"></span>Sẵn sàng</span>`;
