@@ -20,7 +20,7 @@ from app.integrations.publisher import build_channel_metadata, next_golden_slot,
 from app.config import PUBLIC_APP_URL
 
 PREFIX = "/api/muse"
-CONNECTOR_PATHS = tuple(PREFIX + path for path in ("/has-jobs", "/jobs/claim", "/jobs/result", "/reference"))
+CONNECTOR_PATHS = (PREFIX, PREFIX + "/") + tuple(PREFIX + path for path in ("/has-jobs", "/jobs/claim", "/jobs/result", "/reference"))
 _STATUS_PATH = re.compile(rf"^{re.escape(PREFIX)}/jobs/[^/]+/status$")
 router = APIRouter(prefix=PREFIX)
 
@@ -76,8 +76,19 @@ def _is_worker_paused(paused, quota_until, now):
     return True
 
 
+def _resolve_key(x_api_key: str = "", authorization: str = "") -> str:
+    k = (x_api_key or "").strip()
+    if k:
+        return k
+    auth_h = (authorization or "").strip()
+    if auth_h.lower().startswith("bearer "):
+        return auth_h[7:].strip()
+    return ""
+
+
 def _authenticate(conn, key, lock=True):
     config = _config(conn, lock=lock)
+    key = (key or "").strip()
     if not key:
         raise HTTPException(401, "Invalid Muse key")
     now = db.utc_now()
@@ -363,6 +374,15 @@ def _next_jobs(conn, now, batch, budget, lock=False):
     return selected
 
 
+@router.get("")
+@router.get("/")
+def verify_connector(response: Response, x_api_key: str = Header(""), authorization: str = Header("")):
+    response.headers["Cache-Control"] = "no-store"
+    with db.get_conn() as conn:
+        _, worker = _authenticate(conn, _resolve_key(x_api_key, authorization), lock=False)
+    return {"ok": True, "worker_id": worker["id"], "worker_name": worker["name"]}
+
+
 @router.get("/has-jobs")
 def has_jobs(response: Response):
     global _last_poll
@@ -446,9 +466,9 @@ def _claim_item(row, token, rules):
 
 
 @router.post("/jobs/claim")
-def claim(req: Claim, x_api_key: str = Header("")):
+def claim(req: Claim, x_api_key: str = Header(""), authorization: str = Header("")):
     with db.get_conn(immediate=True) as conn:
-        config, worker = _authenticate(conn, x_api_key)
+        config, worker = _authenticate(conn, _resolve_key(x_api_key, authorization))
         now = db.utc_now()
         batch = req.batch_id.rsplit("-", 1)[0]
         if not conn.fetchone("SELECT id FROM batches WHERE id=?", (batch,)):
@@ -482,10 +502,10 @@ def claim(req: Claim, x_api_key: str = Header("")):
 
 
 @router.get("/jobs/{job_id}/status")
-def job_status(job_id: str, response: Response, x_api_key: str = Header("")):
+def job_status(job_id: str, response: Response, x_api_key: str = Header(""), authorization: str = Header("")):
     response.headers["Cache-Control"] = "no-store"
     with db.get_conn() as conn:
-        _authenticate(conn, x_api_key, lock=False)
+        _authenticate(conn, _resolve_key(x_api_key, authorization), lock=False)
         row = conn.fetchone(
             "SELECT status, source_mode, lease_until FROM jobs WHERE id=?",
             (job_id,),
@@ -502,9 +522,9 @@ def job_status(job_id: str, response: Response, x_api_key: str = Header("")):
 
 
 @router.post("/jobs/result")
-def result(req: Result, background: BackgroundTasks, x_api_key: str = Header("")):
+def result(req: Result, background: BackgroundTasks, x_api_key: str = Header(""), authorization: str = Header("")):
     with db.get_conn(immediate=True) as conn:
-        config, worker = _authenticate(conn, x_api_key)
+        config, worker = _authenticate(conn, _resolve_key(x_api_key, authorization))
         lock = " FOR UPDATE" if conn.is_pg else ""
         row = conn.fetchone("""SELECT status,claimed_by,lease_until,muse_receipt,muse_dispatch,batch_id,max_part_sec,qa_report_json,muse_versions FROM jobs
             WHERE source_mode='muse_hook' AND id=?""" + lock, (req.job_id,))

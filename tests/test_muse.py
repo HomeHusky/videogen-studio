@@ -440,6 +440,9 @@ class MuseTest(unittest.TestCase):
         self.assertEqual([j["job_id"] for j in c3["jobs"]], [j1])
 
         # Deleting Worker 2 releases its in-flight job j1 back to QUEUED and revokes its key
+        self.assertEqual(self.client.get("/api/muse", headers=h2).status_code, 200)
+        self.assertEqual(self.client.get("/api/muse/", headers={"Authorization": "Bearer " + w2_res.json()["key"] + " "}).status_code, 200)
+        self.assertEqual(self.client.get("/api/muse").status_code, 401)
         self.admin.delete(f"/api/muse/workers/{w2_id}").raise_for_status()
         self.assertEqual(db.get_job(j1)["status"], "QUEUED")
         self.assertEqual(self.client.post("/api/muse/jobs/claim", headers=h2, json={"batch_id": p3["batch_id"], "limit": 6}).status_code, 401)
