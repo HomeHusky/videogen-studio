@@ -194,12 +194,15 @@ def list_workers_summary(conn) -> list[dict]:
     now = db.utc_now()
     config = _config(conn)
     active_rows = conn.fetchall(
-        """SELECT COALESCE(muse_worker_id, ?) AS wid, COUNT(*) AS cnt FROM jobs
+        """SELECT muse_worker_id, COUNT(*) AS cnt FROM jobs
            WHERE source_mode='muse_hook' AND status='MUSE_RENDERING' AND lease_until > ?
-           GROUP BY COALESCE(muse_worker_id, ?)""",
-        (PRIMARY_WORKER, now, PRIMARY_WORKER),
+           GROUP BY muse_worker_id""",
+        (now,),
     )
-    active_map = {r["wid"]: int(r["cnt"] or 0) for r in active_rows}
+    active_map: dict[str, int] = {}
+    for r in active_rows:
+        wid = r["muse_worker_id"] or PRIMARY_WORKER
+        active_map[wid] = active_map.get(wid, 0) + int(r["cnt"] or 0)
     out = [{
         "id": PRIMARY_WORKER,
         "name": "Muse chính",
