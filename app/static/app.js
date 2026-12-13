@@ -35,6 +35,12 @@ let state = {
   openQaByJob: {},
   openMemAuditByJob: {},
   pubFilter: "ALL",
+  schedChannelFilter: "__ALL__",
+  schedViewMode: "video",
+  selectedPubIds: new Set(),
+  editingAccountId: null,
+  editingPubId: null,
+  bulkPubMode: "tags",
   memFilter: "ALL",
   reviewTypeFilter: "ALL",
   voiceLang: "vi",
@@ -916,14 +922,18 @@ function renderSourcesAndChannels() {
     if (!state.socialAccounts.length) {
       setHtmlIfChanged(saList, "__EMPTY__", `<div style="font-size:13px;color:var(--quiet);padding:8px 0;">Chưa thêm kênh nào. Bấm "+ Thêm kênh" để gắn nhiều tài khoản TikTok / YouTube / Reels.</div>`);
     } else {
-      const saSig = state.socialAccounts.map(a => `${a.id}:${a.name}:${a.platform}:${a.handle || ""}:${a.profile_id || ""}`).join("|");
+      const saSig = state.socialAccounts.map(a => `${a.id}:${a.name}:${a.platform}:${a.handle || ""}:${(a.golden_slots || []).join(",")}:${a.default_hashtags || ""}`).join("|");
       setHtmlIfChanged(saList, saSig, state.socialAccounts.map(a => `
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line);">
-          <div>
-            <div style="font-weight:600;font-size:13.5px;">${esc(a.name)} <span class="pill">${esc(a.platform.replace("_", " "))}</span></div>
-            <div class="mono" style="font-size:11.5px;color:var(--quiet);">${esc(a.handle || a.profile_id || "Đã lưu cấu hình")}</div>
+          <div style="min-width:0;">
+            <div style="font-weight:600;font-size:13.5px;">${esc(a.name)} <span class="pill">${esc(a.platform.replace("_", " "))}</span> <span class="pill ${a.auto_publish_ready ? "ok" : ""}">${a.auto_publish_ready ? "Tự đăng" : "Đăng tay"}</span></div>
+            <div class="mono" style="font-size:11.5px;color:var(--quiet);margin-top:2px;">${esc(a.handle || a.profile_id || "Chưa gắn handle")} · Giờ vàng: ${esc((a.golden_slots || ["11:30","18:00","21:00"]).join(" · "))}</div>
+            ${a.default_hashtags ? `<div class="mono" style="font-size:11px;color:var(--brand);margin-top:2px;">${esc(a.default_hashtags)}</div>` : ""}
           </div>
-          <button type="button" class="btn btn-danger-ghost btn-sm" onclick="deleteAccount('${a.id}')">Xóa</button>
+          <div style="display:flex;gap:6px;flex-shrink:0;">
+            <button type="button" class="btn btn-sm" onclick="openAccountModal('${a.id}')">Sửa</button>
+            <button type="button" class="btn btn-danger-ghost btn-sm" onclick="deleteAccount('${a.id}')">Xóa</button>
+          </div>
         </div>
       `).join(""));
     }
@@ -1530,10 +1540,199 @@ function toggleSafeZone(jobId) {
   renderReviewList();
 }
 
+const SCHED_PLAT_META = {
+  tiktok: { label: "TikTok", icon: "♪" },
+  youtube_shorts: { label: "YouTube Shorts", icon: "▶" },
+  instagram_reels: { label: "IG Reels", icon: "◎" },
+  webhook: { label: "Webhook", icon: "⚡" },
+};
+
+function splitCaptionAndTags(rawCaption) {
+  const lines = String(rawCaption || "").split(/\r?\n/);
+  const body = [];
+  const tags = [];
+  for (const ln of lines) {
+    const s = ln.trim();
+    if (s && s.split(/\s+/).every(w => w.startsWith("#"))) {
+      tags.push(...s.split(/\s+/));
+    } else {
+      body.push(ln);
+    }
+  }
+  const inline = body.join("\n").match(/#[\p{L}\p{N}_]+/gu) || [];
+  const uniqueTags = Array.from(new Set([...tags, ...inline]));
+  return { body: body.join("\n").trim(), tags: uniqueTags };
+}
+
+function toVnLocalInputValue(isoUtc) {
+  const d = isoUtc ? new Date(isoUtc) : new Date(Date.now() + 5 * 60000);
+  if (Number.isNaN(d.getTime())) return "";
+  const vn = new Date(d.getTime() + 7 * 3600000);
+  return vn.toISOString().slice(0, 16);
+}
+
+function formatVnSlot(isoUtc) {
+  const d = new Date(isoUtc);
+  if (Number.isNaN(d.getTime())) return { time: "—", date: "—", dayLabel: "—", rel: "", isDue: false };
+  const vnNow = new Date(Date.now() + 7 * 3600000);
+  const vnDt = new Date(d.getTime() + 7 * 3600000);
+  const pad = n => String(n).padStart(2, "0");
+  const time = `${pad(vnDt.getUTCHours())}:${pad(vnDt.getUTCMinutes())}`;
+  const date = `${pad(vnDt.getUTCDate())}/${pad(vnDt.getUTCMonth() + 1)}`;
+  const todayKey = vnNow.toISOString().slice(0, 10);
+  const tomKey = new Date(vnNow.getTime() + 86400000).toISOString().slice(0, 10);
+  const dtKey = vnDt.toISOString().slice(0, 10);
+  const dayLabel = dtKey === todayKey ? `Hôm nay · ${date}` : (dtKey === tomKey ? `Ngày mai · ${date}` : date);
+  const diffMin = Math.round((d.getTime() - Date.now()) / 60000);
+  let rel = "";
+  if (diffMin <= 0) rel = "Đến giờ đăng";
+  else if (diffMin < 60) rel = `Sau ${diffMin}p`;
+  else if (diffMin < 1440) {
+    const h = Math.floor(diffMin / 60);
+    const m = diffMin % 60;
+    rel = m ? `Sau ${h}g ${m}p` : `Sau ${h} giờ`;
+  } else {
+    rel = `Sau ${Math.round(diffMin / 1440)} ngày`;
+  }
+  return { time, date, dayLabel, rel, isDue: diffMin <= 0 };
+}
+
 function setPubFilter(f, btn) {
   state.pubFilter = f;
-  document.querySelectorAll("#pub-filters .filter-pill").forEach(b => b.classList.toggle("active", b === btn));
+  document.querySelectorAll("#pub-filters .filter-pill").forEach(b => b.classList.toggle("active", b === btn || b.dataset.st === f));
   renderScheduleList();
+}
+
+function setSchedChannelFilter(chKey) {
+  state.schedChannelFilter = chKey;
+  renderScheduleList();
+}
+
+function setSchedViewMode(mode) {
+  state.schedViewMode = mode;
+  document.getElementById("sched-view-video")?.classList.toggle("active", mode === "video");
+  document.getElementById("sched-view-timeline")?.classList.toggle("active", mode === "timeline");
+  renderScheduleList();
+}
+
+function _filteredScheduleRows() {
+  const jobBatchMap = Object.fromEntries(state.jobs.map(j => [j.id, j.batch_id]));
+  let rows = [...state.publishTasks];
+  if (state.scheduleBatchId && state.scheduleBatchId !== "__ALL__") {
+    rows = rows.filter(t => (t.batch_id || jobBatchMap[t.job_id] || "") === state.scheduleBatchId);
+  }
+  if (state.schedChannelFilter && state.schedChannelFilter !== "__ALL__") {
+    if (state.schedChannelFilter.startsWith("plat:")) {
+      const plat = state.schedChannelFilter.slice(5);
+      rows = rows.filter(t => !t.account_id && t.platform === plat);
+    } else {
+      rows = rows.filter(t => t.account_id === state.schedChannelFilter);
+    }
+  }
+  if (state.pubFilter !== "ALL") {
+    rows = rows.filter(t => t.status === state.pubFilter);
+  }
+  return rows;
+}
+
+function _updateScheduleBulkBar(visibleRows) {
+  const visIds = new Set(visibleRows.map(t => t.id));
+  for (const id of Array.from(state.selectedPubIds)) {
+    if (!visIds.has(id)) state.selectedPubIds.delete(id);
+  }
+  const n = state.selectedPubIds.size;
+  const sumEl = document.getElementById("sched-sel-summary");
+  if (sumEl) sumEl.textContent = n ? `Đã chọn ${n}/${visibleRows.length} bài` : `Chưa chọn bài nào (${visibleRows.length} bài)`;
+  for (const id of ["pub-bulk-golden", "pub-bulk-time", "pub-bulk-tags", "pub-bulk-done", "pub-bulk-del"]) {
+    const btn = document.getElementById(id);
+    if (btn) btn.disabled = !n;
+  }
+  const delBtn = document.getElementById("pub-bulk-del");
+  if (delBtn) delBtn.textContent = n ? `Xóa (${n})` : "Xóa";
+}
+
+function togglePubSelect(input) {
+  if (input.checked) state.selectedPubIds.add(input.value);
+  else state.selectedPubIds.delete(input.value);
+  const card = input.closest(".sched-post");
+  if (card) card.classList.toggle("is-selected", input.checked);
+  const box = document.getElementById("sched-bulk-box");
+  if (box && state.selectedPubIds.size > 0) box.open = true;
+  _updateScheduleBulkBar(_filteredScheduleRows());
+}
+
+function selectPubTasks(mode) {
+  const rows = _filteredScheduleRows();
+  state.selectedPubIds.clear();
+  if (mode === "all") rows.forEach(t => state.selectedPubIds.add(t.id));
+  else if (mode === "scheduled") rows.filter(t => t.status === "SCHEDULED").forEach(t => state.selectedPubIds.add(t.id));
+  else if (mode === "failed") rows.filter(t => t.status === "FAILED").forEach(t => state.selectedPubIds.add(t.id));
+  document.querySelectorAll(".pub-choice").forEach(el => {
+    const on = state.selectedPubIds.has(el.value);
+    el.checked = on;
+    el.closest(".sched-post")?.classList.toggle("is-selected", on);
+  });
+  _updateScheduleBulkBar(rows);
+}
+
+function _renderSchedPostCard(t, compactVideoHeader) {
+  const pm = SCHED_PLAT_META[t.platform] || { label: (t.platform || "").replace("_", " "), icon: "•" };
+  const slot = formatVnSlot(t.scheduled_at);
+  const durStr = t.part_duration ? `${Math.round(Number(t.part_duration))}s` : "";
+  const partZeroIdx = Math.max(0, Number(t.part_index || 1) - 1);
+  const parsed = splitCaptionAndTags(t.caption || "");
+  const isManualDue = t.status === "SCHEDULED" && slot.isDue && !t.auto_publish_ready;
+  const checked = state.selectedPubIds.has(t.id);
+  const dlName = `${(t.job_title || "video").replace(/[^a-zA-Z0-9_-]+/g, "_")}_P${t.part_index}.mp4`;
+  const isHttpRemote = t.remote_url && /^https?:\/\//i.test(t.remote_url);
+
+  const statusPill = isManualDue
+    ? `<span class="pill warn"><span class="dot"></span>Đến giờ đăng tay!</span>`
+    : (t.status === "PUBLISHED" && t.remote_url === "manual://posted"
+      ? `<span class="pill ok"><span class="dot"></span>Đã đăng tay</span>`
+      : pillHtml(t.status));
+
+  return `
+    <div class="sched-post ${isManualDue ? "is-due" : ""} ${checked ? "is-selected" : ""}">
+      <div class="sched-post-top">
+        <div class="sched-post-badges">
+          <input type="checkbox" class="muse-choice pub-choice" aria-label="Chọn bài ${esc(t.job_title)}" value="${esc(t.id)}" onchange="togglePubSelect(this)" ${checked ? "checked" : ""} />
+          <span class="pill brand">${pm.icon} ${esc(pm.label)}${t.account_name ? ` · ${esc(t.account_name)}` : ""}</span>
+          <span class="pill mono">Part ${t.part_index}/${t.total_parts}${durStr ? ` · ${durStr}` : ""}</span>
+          ${statusPill}
+        </div>
+        <div class="sched-post-time">
+          ${ICO.clock}
+          <strong>${slot.time}</strong>
+          <span>${slot.dayLabel}${t.status === "SCHEDULED" ? ` · ${slot.rel}` : ""}</span>
+        </div>
+      </div>
+      ${!compactVideoHeader ? `<div class="muted-sm">Video: <strong style="color:var(--ink);">${esc(t.job_title)}</strong>${t.batch_name ? ` · ${esc(t.batch_name)}` : ""}</div>` : ""}
+
+      <div class="sched-preview-box">
+        <div class="sched-preview-title">${esc(t.title || t.job_title)}</div>
+        ${parsed.body ? `<div class="sched-preview-cap">${esc(parsed.body)}</div>` : ""}
+        ${parsed.tags.length ? `<div class="sched-tags">${parsed.tags.map(tag => `<span class="sched-tag">${esc(tag)}</span>`).join("")}</div>` : ""}
+      </div>
+
+      ${t.error_message ? `<div class="row-err">${esc(t.error_message)}</div>` : ""}
+
+      <div class="sched-post-actions">
+        <div class="sched-manual-bar">
+          ${t.video_url ? `<a class="btn-chip primary" href="${esc(t.video_url)}" download="${esc(dlName)}">${ICO.download}<span>Tải MP4</span></a>` : (t.gdrive_web_link ? `<a class="btn-chip primary" href="${esc(t.gdrive_web_link)}" target="_blank">${ICO.ext}<span>Mở Drive</span></a>` : "")}
+          <button type="button" class="btn-chip" onclick="copyPublishPost('${t.id}')"><span>Copy Caption + #Tag</span></button>
+          ${t.status !== "PUBLISHED" ? `<button type="button" class="btn-chip primary btn-manual-done" onclick="markPublishDone('${t.id}', this)">${ICO.check}<span>Đã đăng tay</span></button>` : ""}
+        </div>
+        <div class="sched-sub-actions">
+          ${t.status !== "PUBLISHED" ? `<button type="button" class="btn-chip" onclick="openEditPublishTask('${t.id}')">${ICO.edit}<span>Sửa</span></button>` : ""}
+          <button type="button" class="btn-chip" onclick="openVideoModal('${esc(t.job_id)}', ${partZeroIdx})">${ICO.play}<span>Xem</span></button>
+          ${t.status !== "PUBLISHED" && t.auto_publish_ready ? `<button type="button" class="btn-chip" onclick="publishNow('${t.id}', this)">${ICO.send}<span>${t.status === "FAILED" ? "Thử lại API" : "Đăng API"}</span></button>` : ""}
+          ${isHttpRemote ? `<a class="btn-chip" href="${esc(t.remote_url)}" target="_blank">${ICO.ext}<span>Xem bài</span></a>` : ""}
+          <button type="button" class="icon-chip danger" onclick="deletePublishTask('${t.id}', this)" title="Xóa lịch đăng" aria-label="Xóa lịch đăng">${ICO.trash}</button>
+        </div>
+      </div>
+    </div>
+  `;
 }
 
 function renderScheduleList() {
@@ -1541,79 +1740,465 @@ function renderScheduleList() {
   if (!wrap) return;
   const jobBatchMap = Object.fromEntries(state.jobs.map(j => [j.id, j.batch_id]));
   const batchNameById = Object.fromEntries(state.batches.map(b => [b.id, b.name]));
+  const jobById = Object.fromEntries(state.jobs.map(j => [j.id, j]));
 
-  let rows = state.pubFilter === "ALL"
-    ? state.publishTasks
-    : state.publishTasks.filter(t => t.status === state.pubFilter);
+  // Approved videos button badge
+  const approvedCount = state.jobs.filter(j => (j.status === "APPROVED" || j.status === "PUBLISHED") && (j.parts || []).length > 0).length;
+  const schedBtn = document.getElementById("btn-sched-approved");
+  if (schedBtn) schedBtn.textContent = approvedCount ? `+ Lên lịch (${approvedCount})` : "+ Lên lịch video";
 
+  // Batch-scoped base rows (for channel counts & status counters)
+  let baseRows = [...state.publishTasks];
   if (state.scheduleBatchId && state.scheduleBatchId !== "__ALL__") {
-    rows = rows.filter(t => (t.batch_id || jobBatchMap[t.job_id] || "") === state.scheduleBatchId);
+    baseRows = baseRows.filter(t => (t.batch_id || jobBatchMap[t.job_id] || "") === state.scheduleBatchId);
   }
 
+  // Render social channels strip
+  const chStrip = document.getElementById("sched-channel-strip");
+  const chHint = document.getElementById("sched-channel-hint");
+  if (chStrip) {
+    const countByAcc = {};
+    const orphanPlats = {};
+    for (const t of baseRows) {
+      if (t.account_id) countByAcc[t.account_id] = (countByAcc[t.account_id] || 0) + 1;
+      else if (t.platform) orphanPlats[t.platform] = (orphanPlats[t.platform] || 0) + 1;
+    }
+    const chSig = `${state.schedChannelFilter}::${baseRows.length}::` +
+      state.socialAccounts.map(a => `${a.id}:${a.name}:${a.platform}:${countByAcc[a.id] || 0}:${(a.golden_slots || []).join(",")}`).join("|") +
+      "::" + Object.entries(orphanPlats).map(([p, c]) => `${p}:${c}`).join(",");
+    const chips = [
+      `<button type="button" class="sched-ch-chip ${state.schedChannelFilter === "__ALL__" ? "active" : ""}" onclick="setSchedChannelFilter('__ALL__')">Tất cả kênh <span class="mono">(${baseRows.length})</span></button>`,
+      ...state.socialAccounts.map(a => {
+        const pm = SCHED_PLAT_META[a.platform] || { label: a.platform, icon: "•" };
+        const slots = (a.golden_slots || ["11:30", "18:00", "21:00"]).join("·");
+        const active = state.schedChannelFilter === a.id;
+        return `<div class="sched-ch-chip ${active ? "active" : ""}" onclick="setSchedChannelFilter('${a.id}')">
+          <span>${pm.icon} ${esc(a.name)}</span>
+          <span class="ch-sub mono">${slots} · (${countByAcc[a.id] || 0})</span>
+          <button type="button" class="sched-ch-gear" title="Sửa giờ vàng &amp; mẫu kênh" aria-label="Sửa kênh ${esc(a.name)}" onclick="event.stopPropagation(); openAccountModal('${a.id}')">⚙</button>
+        </div>`;
+      }),
+      ...Object.entries(orphanPlats).map(([plat, cnt]) => {
+        const pm = SCHED_PLAT_META[plat] || { label: plat, icon: "•" };
+        const key = `plat:${plat}`;
+        return `<button type="button" class="sched-ch-chip ${state.schedChannelFilter === key ? "active" : ""}" onclick="setSchedChannelFilter('${key}')">${pm.icon} ${esc(pm.label)} (chưa gắn kênh) <span class="mono">(${cnt})</span></button>`;
+      }),
+    ];
+    setHtmlIfChanged(chStrip, chSig, chips.join(""));
+    if (chHint) {
+      if (!state.socialAccounts.length) {
+        chHint.style.display = "block";
+        chHint.textContent = "Chưa có kênh nào — bấm \"+ Thêm kênh\" để cài Khung giờ vàng (VD 11:30 · 18:00 · 21:00), mẫu Caption & bộ #Hashtag riêng cho từng kênh.";
+      } else {
+        chHint.style.display = "none";
+      }
+    }
+  }
+
+  // Update status filter counts
+  const chanRows = state.schedChannelFilter === "__ALL__"
+    ? baseRows
+    : (state.schedChannelFilter.startsWith("plat:")
+      ? baseRows.filter(t => !t.account_id && t.platform === state.schedChannelFilter.slice(5))
+      : baseRows.filter(t => t.account_id === state.schedChannelFilter));
+  const cntAll = chanRows.length;
+  const cntSched = chanRows.filter(t => t.status === "SCHEDULED").length;
+  const cntPub = chanRows.filter(t => t.status === "PUBLISHED").length;
+  const cntFail = chanRows.filter(t => t.status === "FAILED").length;
+  const labelMap = { ALL: `Tất cả (${cntAll})`, SCHEDULED: `Chờ đăng (${cntSched})`, PUBLISHED: `Đã đăng (${cntPub})`, FAILED: `Lỗi (${cntFail})` };
+  document.querySelectorAll("#pub-filters .filter-pill").forEach(btn => {
+    const k = btn.dataset.st;
+    if (k && labelMap[k]) btn.textContent = labelMap[k];
+    btn.classList.toggle("active", k === state.pubFilter);
+  });
+  const cleanBtn = document.getElementById("btn-clean-failed-pub");
+  if (cleanBtn) {
+    cleanBtn.style.display = cntFail > 0 ? "" : "none";
+    cleanBtn.textContent = `Dọn lỗi (${cntFail})`;
+  }
+
+  const rows = state.pubFilter === "ALL" ? chanRows : chanRows.filter(t => t.status === state.pubFilter);
+  _updateScheduleBulkBar(rows);
+
   if (!rows.length) {
-    setHtmlIfChanged(wrap, `EMPTY::${state.pubFilter}::${state.scheduleBatchId}`, `<div class="empty"><h3>Chưa có lịch đăng${state.scheduleBatchId !== "__ALL__" ? " trong batch này" : ""}</h3><p>${state.scheduleBatchId !== "__ALL__" ? "Chọn \"Tất cả Batch\" để xem toàn bộ lịch đăng." : "Duyệt video ở mục Duyệt để tự động xếp lịch đăng."}</p></div>`);
+    setHtmlIfChanged(
+      wrap,
+      `EMPTY::${state.pubFilter}::${state.scheduleBatchId}::${state.schedChannelFilter}::${approvedCount}`,
+      `<div class="empty">
+        <h3>Chưa có lịch đăng phù hợp</h3>
+        <p>${approvedCount ? `Đang có ${approvedCount} video đã duyệt sẵn sàng — bấm "+ Lên lịch (${approvedCount})" ở góc trên để dàn vào khung giờ vàng.` : "Duyệt video ở mục Duyệt để xếp lịch đăng theo khung giờ vàng."}</p>
+      </div>`
+    );
     return;
   }
 
-  const sig = `${state.pubFilter}::${state.scheduleBatchId}::` + rows.map(t =>
-    `${t.id}:${t.status}:${t.scheduled_at}:${t.video_url || ""}:${t.remote_url || ""}:${t.error_message || ""}:${t.job_title || ""}:${t.batch_name || batchNameById[t.batch_id || jobBatchMap[t.job_id]] || ""}`
+  const selKey = Array.from(state.selectedPubIds).sort().join(",");
+  const sig = `${state.schedViewMode}::${state.pubFilter}::${state.scheduleBatchId}::${state.schedChannelFilter}::${selKey}::` + rows.map(t =>
+    `${t.id}:${t.status}:${t.scheduled_at}:${t.title || ""}:${t.caption || ""}:${t.account_id || ""}:${t.account_name || ""}:${t.platform}:${t.auto_publish_ready ? 1 : 0}:${t.video_url || ""}:${t.remote_url || ""}:${t.error_message || ""}`
   ).join("|");
   if (wrap.dataset.sig === sig) return;
   wrap.dataset.sig = sig;
 
-  const PLAT_LABELS = {
-    tiktok: "TikTok",
-    youtube_shorts: "YouTube Shorts",
-    instagram_reels: "IG Reels",
-    webhook: "Webhook",
-  };
-  const jobById = Object.fromEntries(state.jobs.map(j => [j.id, j]));
+  if (state.schedViewMode === "timeline") {
+    const byDay = new Map();
+    for (const t of rows) {
+      const slot = formatVnSlot(t.scheduled_at);
+      if (!byDay.has(slot.dayLabel)) byDay.set(slot.dayLabel, []);
+      byDay.get(slot.dayLabel).push(t);
+    }
+    wrap.innerHTML = Array.from(byDay.entries()).map(([dayLbl, items]) => `
+      <div class="sched-day-head">
+        <span class="pill brand">${esc(dayLbl)}</span>
+        <span class="muted-sm">${items.length} bài đăng</span>
+      </div>
+      <div class="sched-posts-stack">${items.map(t => _renderSchedPostCard(t, false)).join("")}</div>
+    `).join("");
+    return;
+  }
 
-  wrap.innerHTML = rows.map(t => {
-    const job = jobById[t.job_id];
-    const bName = t.batch_name || batchNameById[t.batch_id || jobBatchMap[t.job_id]] || "";
-    const thumb = t.thumb_url || (job?.image_urls && job.image_urls[0]) || job?.qa_sheet_url || "";
-    const platLabel = PLAT_LABELS[t.platform] || (t.platform || "").replace("_", " ");
-    const durStr = t.part_duration ? `${Math.round(Number(t.part_duration))}s` : "";
-    const schedStr = new Date(t.scheduled_at).toLocaleString("vi-VN", {
-      hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit",
-    });
-    const partZeroIdx = Math.max(0, Number(t.part_index || 1) - 1);
-    const thumbAction = `onclick="openVideoModal('${esc(t.job_id)}', ${partZeroIdx})"`;
-
+  // Default 1A: Group by Video
+  const byJob = new Map();
+  for (const t of rows) {
+    if (!byJob.has(t.job_id)) byJob.set(t.job_id, []);
+    byJob.get(t.job_id).push(t);
+  }
+  wrap.innerHTML = Array.from(byJob.values()).map(items => {
+    const head = items[0];
+    const job = jobById[head.job_id];
+    const bName = head.batch_name || batchNameById[head.batch_id || jobBatchMap[head.job_id]] || "";
+    const thumb = head.thumb_url || (job?.image_urls && job.image_urls[0]) || job?.poster_url || job?.qa_sheet_url || "";
+    const durStr = head.part_duration ? `${Math.round(Number(head.part_duration))}s` : "";
+    const partsUsed = Array.from(new Set(items.map(i => `P${i.part_index}/${i.total_parts}`))).join(", ");
+    const chansUsed = Array.from(new Set(items.map(i => i.account_name || (SCHED_PLAT_META[i.platform]?.label || i.platform)))).join(" · ");
+    const partZeroIdx = Math.max(0, Number(head.part_index || 1) - 1);
     return `
-    <div class="list-row">
-      <div class="list-row-main">
-        <div class="sched-thumb" ${thumbAction} title="Bấm xem video">
-          ${thumb ? `<img src="${esc(thumb)}" alt="" />` : esc((t.job_title || "H")[0].toUpperCase())}
-          <span class="sched-thumb-play">${ICO.play}</span>
-          <span class="sched-thumb-badge">P${t.part_index}/${t.total_parts}${durStr ? ` · ${durStr}` : ""}</span>
+      <div class="sched-group">
+        <div class="sched-group-head">
+          <div class="sched-thumb" onclick="openVideoModal('${esc(head.job_id)}', ${partZeroIdx})" title="Bấm xem video">
+            ${thumb ? `<img src="${esc(thumb)}" alt="" />` : esc((head.job_title || "V")[0].toUpperCase())}
+            <span class="sched-thumb-play">${ICO.play}</span>
+            ${durStr ? `<span class="sched-thumb-badge">${durStr}</span>` : ""}
+          </div>
+          <div style="min-width:0;flex:1;">
+            <h3 class="sched-group-title">${esc(head.job_title)}</h3>
+            <div class="sched-group-meta">
+              ${bName ? `<span class="pill" style="padding:1px 7px;font-size:11px;">${esc(bName)}</span>` : ""}
+              <span><strong>${items.length} bài</strong> · ${esc(partsUsed)} → ${esc(chansUsed)}</span>
+              ${head.job_winner ? `<span>· Thắng: <strong>${esc(head.job_winner)}</strong></span>` : ""}
+            </div>
+          </div>
         </div>
-        <div style="min-width:0;flex:1;">
-          <div class="row-head-line">
-            <span class="row-title-text">${esc(t.job_title)}</span>
-            ${pillHtml(t.status)}
-          </div>
-          <p class="sched-caption">${esc(t.title || t.caption || "")}</p>
-          <div class="row-meta">
-            ${bName ? `<span class="pill" style="padding:1px 7px;font-size:11px;">${esc(bName)}</span>` : ""}
-            <span class="pill brand" style="padding:1px 7px;font-size:11px;">${esc(platLabel)}${t.account_name ? ` · ${esc(t.account_name)}` : ""}</span>
-            <span class="mono">${ICO.clock} ${schedStr}</span>
-            ${t.job_winner ? `<span>· Thắng: <strong>${esc(t.job_winner)}</strong></span>` : ""}
-          </div>
-          ${t.error_message ? `<div class="row-err">${esc(t.error_message)}</div>` : ""}
+        <div class="sched-posts-stack">
+          ${items.map(t => _renderSchedPostCard(t, true)).join("")}
         </div>
       </div>
-      <div class="row-actions">
-        <button type="button" class="btn-chip" onclick="openVideoModal('${esc(t.job_id)}', ${partZeroIdx})">${ICO.play}<span>Xem</span></button>
-        ${t.video_url ? `<a class="btn-chip" href="${esc(t.video_url)}" download="${esc((t.job_title || "video").replace(/[^a-zA-Z0-9_-]+/g, "_"))}_P${t.part_index}.mp4">${ICO.download}<span>Tải</span></a>` : ""}
-        ${t.gdrive_web_link ? `<a class="btn-chip" href="${esc(t.gdrive_web_link)}" target="_blank">${ICO.ext}<span>Drive</span></a>` : ""}
-        ${t.remote_url ? `<a class="btn-chip" href="${esc(t.remote_url)}" target="_blank">${ICO.ext}<span>Đã đăng</span></a>` : ""}
-        ${t.status !== "PUBLISHED" ? `<button type="button" class="btn-chip primary" onclick="publishNow('${t.id}', this)">${ICO.send}<span>Đăng ngay</span></button>` : ""}
-      </div>
-    </div>
-  `;
+    `;
   }).join("");
+}
+
+function copyPublishPost(taskId) {
+  const t = state.publishTasks.find(x => x.id === taskId);
+  if (!t) return;
+  const parts = [];
+  if (t.title) parts.push(t.title.trim());
+  if (t.caption && t.caption.trim() !== (t.title || "").trim()) parts.push(t.caption.trim());
+  copyText(parts.join("\n\n"));
+}
+
+async function markPublishDone(taskId, btnEl) {
+  await withActionLock(`done:${taskId}`, btnEl, "Đang lưu...", async () => {
+    try {
+      await api(`/api/publish-tasks/${taskId}/mark-published`, { method: "POST" });
+      toast("Đã đánh dấu đã đăng tay!");
+      await refreshAll();
+    } catch (e) { toast(e.message); }
+  });
+}
+
+async function deletePublishTask(taskId, btnEl) {
+  if (!confirm("Xóa lịch đăng này?")) return;
+  await withActionLock(`delpub:${taskId}`, btnEl, "...", async () => {
+    try {
+      await api(`/api/publish-tasks/${taskId}`, { method: "DELETE" });
+      state.selectedPubIds.delete(taskId);
+      toast("Đã xóa khỏi lịch đăng.");
+      await refreshAll();
+    } catch (e) { toast(e.message); }
+  });
+}
+
+function openEditPublishTask(taskId) {
+  const t = state.publishTasks.find(x => x.id === taskId);
+  if (!t) return;
+  state.editingPubId = taskId;
+  const parsed = splitCaptionAndTags(t.caption || "");
+  document.getElementById("ep-title").value = t.title || "";
+  document.getElementById("ep-caption").value = parsed.body;
+  document.getElementById("ep-tags").value = parsed.tags.join(" ");
+  document.getElementById("ep-time").value = toVnLocalInputValue(t.scheduled_at);
+  const sel = document.getElementById("ep-channel");
+  const opts = [
+    ...state.socialAccounts.map(a => {
+      const pm = SCHED_PLAT_META[a.platform] || { label: a.platform };
+      return `<option value="acc:${esc(a.id)}">${esc(pm.label)} · ${esc(a.name)}</option>`;
+    }),
+    `<option value="plat:tiktok">TikTok (chưa gắn kênh)</option>`,
+    `<option value="plat:youtube_shorts">YouTube Shorts (chưa gắn kênh)</option>`,
+    `<option value="plat:instagram_reels">IG Reels (chưa gắn kênh)</option>`,
+  ];
+  sel.innerHTML = opts.join("");
+  sel.value = t.account_id ? `acc:${t.account_id}` : `plat:${t.platform || "tiktok"}`;
+  openModal("edit-pub-modal");
+}
+
+function appendEditPubTag(tag) {
+  const el = document.getElementById("ep-tags");
+  const cur = el.value.trim();
+  if (!cur.toLowerCase().includes(tag.toLowerCase())) {
+    el.value = (cur ? cur + " " : "") + tag;
+  }
+}
+
+async function saveEditPublishTask(btnEl) {
+  const id = state.editingPubId;
+  if (!id) return;
+  const title = document.getElementById("ep-title").value.trim();
+  if (!title) return toast("Nhập tiêu đề đăng.");
+  const body = document.getElementById("ep-caption").value.trim();
+  const tags = document.getElementById("ep-tags").value.trim();
+  const caption = [body, tags].filter(Boolean).join("\n");
+  const timeVal = document.getElementById("ep-time").value;
+  const chVal = document.getElementById("ep-channel").value;
+  const payload = { title, caption, reset_status: true };
+  if (timeVal) payload.scheduled_at = `${timeVal}:00+07:00`;
+  if (chVal.startsWith("acc:")) payload.account_id = chVal.slice(4);
+  else if (chVal.startsWith("plat:")) {
+    payload.account_id = "";
+    payload.platform = chVal.slice(5);
+  }
+  await withActionLock(`savepub:${id}`, btnEl, "Đang lưu...", async () => {
+    try {
+      await api(`/api/publish-tasks/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      closeModal("edit-pub-modal");
+      toast("Đã cập nhật bài đăng.");
+      await refreshAll();
+    } catch (e) { toast(e.message); }
+  });
+}
+
+function openScheduleJobModal() {
+  const approved = state.jobs.filter(j => (j.status === "APPROVED" || j.status === "PUBLISHED") && (j.parts || []).length > 0);
+  const jWrap = document.getElementById("sj-jobs-list");
+  if (!approved.length) {
+    jWrap.innerHTML = `<div class="muted-sm" style="padding:8px;">Chưa có video đã duyệt nào. Hãy duyệt video ở tab Duyệt trước.</div>`;
+  } else {
+    const scheduledJobIds = new Set(state.publishTasks.filter(t => t.status === "SCHEDULED").map(t => t.job_id));
+    jWrap.innerHTML = approved.map(j => {
+      const checked = !scheduledJobIds.has(j.id) ? "checked" : "";
+      return `<label class="sj-pick-item">
+        <input type="checkbox" class="sj-job-cb" value="${esc(j.id)}" ${checked} onchange="updateSchedJobPreview()" />
+        <span style="min-width:0;flex:1;"><strong>${esc(j.title)}</strong> <span class="muted-sm mono">(${(j.parts || []).length} part · ${Math.round(Number(j.total_duration || j.max_part_sec || 0))}s)</span></span>
+      </label>`;
+    }).join("");
+    if (!jWrap.querySelector(".sj-job-cb:checked")) {
+      const first = jWrap.querySelector(".sj-job-cb");
+      if (first) first.checked = true;
+    }
+  }
+  const cWrap = document.getElementById("sj-channels-list");
+  if (state.socialAccounts.length) {
+    cWrap.innerHTML = state.socialAccounts.map(a => {
+      const pm = SCHED_PLAT_META[a.platform] || { label: a.platform, icon: "•" };
+      const slots = (a.golden_slots || ["11:30", "18:00", "21:00"]).join(" · ");
+      return `<label class="sj-pick-item">
+        <input type="checkbox" class="sj-acc-cb" value="${esc(a.id)}" checked onchange="updateSchedJobPreview()" />
+        <span style="min-width:0;flex:1;"><strong>${pm.icon} ${esc(a.name)}</strong> <span class="muted-sm mono">(${slots})</span></span>
+      </label>`;
+    }).join("");
+  } else {
+    cWrap.innerHTML = ["tiktok", "youtube_shorts", "instagram_reels"].map(p => {
+      const pm = SCHED_PLAT_META[p];
+      return `<label class="sj-pick-item">
+        <input type="checkbox" class="sj-plat-cb" value="${p}" ${p !== "instagram_reels" ? "checked" : ""} onchange="updateSchedJobPreview()" />
+        <span><strong>${pm.icon} ${pm.label}</strong> <span class="muted-sm">(mặc định 11:30 · 18:00 · 21:00)</span></span>
+      </label>`;
+    }).join("");
+  }
+  document.getElementById("sj-mode").value = "golden";
+  document.getElementById("sj-start").value = "";
+  updateSchedJobPreview();
+  openModal("schedule-job-modal");
+}
+
+function toggleAllSchedJobs() {
+  const cbs = Array.from(document.querySelectorAll(".sj-job-cb"));
+  const allOn = cbs.every(c => c.checked);
+  cbs.forEach(c => { c.checked = !allOn; });
+  updateSchedJobPreview();
+}
+
+function updateSchedJobPreview() {
+  const mode = document.getElementById("sj-mode")?.value || "golden";
+  const gapWrap = document.getElementById("sj-gap-wrap");
+  if (gapWrap) gapWrap.style.display = mode === "gap" ? "block" : "none";
+  const jobIds = Array.from(document.querySelectorAll(".sj-job-cb:checked"), e => e.value);
+  const accIds = Array.from(document.querySelectorAll(".sj-acc-cb:checked"), e => e.value);
+  const plats = Array.from(document.querySelectorAll(".sj-plat-cb:checked"), e => e.value);
+  const totalParts = jobIds.reduce((s, id) => s + ((state.jobs.find(j => j.id === id)?.parts || []).length || 1), 0);
+  const chCount = accIds.length || plats.length;
+  const totalTasks = totalParts * chCount;
+  const prev = document.getElementById("sj-preview");
+  if (prev) {
+    prev.innerHTML = totalTasks
+      ? `Sẽ tạo <strong>${totalTasks} lịch đăng</strong> (${jobIds.length} video · ${chCount} kênh) — ${mode === "golden" ? "tự dàn vào các khung giờ vàng trống kế tiếp của từng kênh, không trùng giờ." : `giãn cách ${document.getElementById("sj-gap").value || 180} phút/bài.`}`
+      : "Chọn ít nhất 1 video đã duyệt và 1 kênh đăng.";
+  }
+  const btn = document.getElementById("btn-confirm-sched-job");
+  if (btn) btn.disabled = !totalTasks;
+}
+
+async function confirmScheduleJobs(btnEl) {
+  const job_ids = Array.from(document.querySelectorAll(".sj-job-cb:checked"), e => e.value);
+  const account_ids = Array.from(document.querySelectorAll(".sj-acc-cb:checked"), e => e.value);
+  const platforms = Array.from(document.querySelectorAll(".sj-plat-cb:checked"), e => e.value);
+  if (!job_ids.length || (!account_ids.length && !platforms.length)) return;
+  const mode = document.getElementById("sj-mode").value;
+  const startRaw = document.getElementById("sj-start").value;
+  const payload = {
+    job_ids,
+    account_ids,
+    platforms,
+    use_golden_slots: mode === "golden",
+    gap_minutes: Number(document.getElementById("sj-gap").value || 180),
+  };
+  if (startRaw) payload.start_at = `${startRaw}:00+07:00`;
+  await withActionLock("sched-jobs", btnEl, "Đang tạo lịch...", async () => {
+    try {
+      const r = await api("/api/publish-tasks/schedule-job", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      closeModal("schedule-job-modal");
+      toast(`Đã tạo ${r.created} lịch đăng vào khung giờ vàng.`);
+      await refreshAll();
+    } catch (e) { toast(e.message); }
+  });
+}
+
+async function bulkGoldenSlots(btnEl) {
+  const task_ids = Array.from(state.selectedPubIds);
+  if (!task_ids.length) return;
+  if (!confirm(`Tự xếp lại ${task_ids.length} bài đã chọn vào các khung giờ vàng trống kế tiếp của từng kênh?`)) return;
+  await withActionLock("bulk-golden", btnEl, "Đang xếp...", async () => {
+    try {
+      const r = await api("/api/publish-tasks/bulk-update", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ task_ids, action: "golden_slots" }),
+      });
+      selectPubTasks("none");
+      toast(`Đã xếp lại khung giờ vàng cho ${r.updated} bài.`);
+      await refreshAll();
+    } catch (e) { toast(e.message); }
+  });
+}
+
+function openBulkPubModal(mode) {
+  if (!state.selectedPubIds.size) return;
+  state.bulkPubMode = mode;
+  document.getElementById("bp-title").textContent = mode === "tags"
+    ? `Đổi / thêm #Hashtag cho ${state.selectedPubIds.size} bài`
+    : `Đổi giờ đăng cho ${state.selectedPubIds.size} bài`;
+  document.getElementById("bp-tags-section").style.display = mode === "tags" ? "flex" : "none";
+  document.getElementById("bp-time-section").style.display = mode === "time" ? "flex" : "none";
+  if (mode === "time") document.getElementById("bp-start-time").value = toVnLocalInputValue();
+  openModal("bulk-pub-modal");
+}
+
+async function confirmBulkPubUpdate(btnEl) {
+  const task_ids = Array.from(state.selectedPubIds);
+  if (!task_ids.length) return;
+  const payload = { task_ids };
+  if (state.bulkPubMode === "tags") {
+    payload.action = document.getElementById("bp-tag-mode").value;
+    payload.hashtags = document.getElementById("bp-hashtags").value.trim();
+    if (!payload.hashtags) return toast("Nhập ít nhất 1 #hashtag.");
+  } else {
+    const tVal = document.getElementById("bp-start-time").value;
+    if (!tVal) return toast("Chọn giờ đăng.");
+    payload.action = "set_time";
+    payload.scheduled_at = `${tVal}:00+07:00`;
+    payload.gap_minutes = Number(document.getElementById("bp-gap").value || 0);
+  }
+  await withActionLock("bulk-pub-upd", btnEl, "Đang cập nhật...", async () => {
+    try {
+      const r = await api("/api/publish-tasks/bulk-update", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      closeModal("bulk-pub-modal");
+      selectPubTasks("none");
+      toast(`Đã cập nhật ${r.updated} bài đăng.`);
+      await refreshAll();
+    } catch (e) { toast(e.message); }
+  });
+}
+
+async function bulkMarkPublished(btnEl) {
+  const task_ids = Array.from(state.selectedPubIds);
+  if (!task_ids.length || !confirm(`Đánh dấu ${task_ids.length} bài đã đăng tay?`)) return;
+  await withActionLock("bulk-done", btnEl, "Đang lưu...", async () => {
+    try {
+      const r = await api("/api/publish-tasks/bulk-update", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ task_ids, action: "mark_published" }),
+      });
+      selectPubTasks("none");
+      toast(`Đã đánh dấu ${r.updated} bài đã đăng.`);
+      await refreshAll();
+    } catch (e) { toast(e.message); }
+  });
+}
+
+async function bulkDeletePublishTasks(btnEl) {
+  const task_ids = Array.from(state.selectedPubIds);
+  if (!task_ids.length || !confirm(`Xóa vĩnh viễn ${task_ids.length} lịch đăng đã chọn?`)) return;
+  await withActionLock("bulk-del-pub", btnEl, "Đang xóa...", async () => {
+    try {
+      const r = await api("/api/publish-tasks/bulk-delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ task_ids }),
+      });
+      selectPubTasks("none");
+      toast(`Đã xóa ${r.deleted} lịch đăng.`);
+      await refreshAll();
+    } catch (e) { toast(e.message); }
+  });
+}
+
+async function cleanFailedPublishTasks(btnEl) {
+  const ids = _filteredScheduleRows().filter(t => t.status === "FAILED").map(t => t.id);
+  const allFailed = ids.length ? ids : state.publishTasks.filter(t => t.status === "FAILED").map(t => t.id);
+  if (!allFailed.length || !confirm(`Xóa toàn bộ ${allFailed.length} lịch đăng bị lỗi?`)) return;
+  await withActionLock("clean-failed", btnEl, "Đang dọn...", async () => {
+    try {
+      const r = await api("/api/publish-tasks/bulk-delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ task_ids: allFailed }),
+      });
+      toast(`Đã dọn ${r.deleted} lịch lỗi.`);
+      await refreshAll();
+    } catch (e) { toast(e.message); }
+  });
 }
 
 // Actions
@@ -2859,36 +3444,70 @@ async function deleteSource(id) {
   catch (e) { toast(e.message); }
 }
 
-async function confirmAddAccount() {
+function openAccountModal(accountId = null) {
+  state.editingAccountId = accountId;
+  const acc = accountId ? state.socialAccounts.find(a => a.id === accountId) : null;
+  document.getElementById("acc-modal-title").textContent = acc ? `Sửa kênh · ${acc.name}` : "Thêm kênh mạng xã hội";
+  document.getElementById("acc-name").value = acc ? acc.name : "";
+  document.getElementById("acc-platform").value = acc ? acc.platform : "tiktok";
+  document.getElementById("acc-handle").value = acc ? (acc.handle || "") : "";
+  document.getElementById("acc-golden-slots").value = acc ? (acc.golden_slots || ["11:30", "18:00", "21:00"]).join(", ") : "11:30, 18:00, 21:00";
+  document.getElementById("acc-caption-tmpl").value = acc ? (acc.default_caption_template || "") : "";
+  document.getElementById("acc-hashtags").value = acc ? (acc.default_hashtags || "") : "";
+  document.getElementById("acc-token").value = acc ? (acc.profile_id || "") : "";
+  document.getElementById("acc-webhook").value = acc ? (acc.webhook_url || "") : "";
+  const delBtn = document.getElementById("btn-acc-delete");
+  if (delBtn) delBtn.style.display = acc ? "" : "none";
+  openModal("account-modal");
+}
+
+async function confirmSaveAccount(btnEl) {
   const name = document.getElementById("acc-name").value.trim();
   if (!name) return toast("Nhập tên kênh.");
   const platform = document.getElementById("acc-platform").value;
   const tok = document.getElementById("acc-token").value.trim();
   const wh = document.getElementById("acc-webhook").value.trim();
-  const creds = {};
+  const goldenRaw = document.getElementById("acc-golden-slots").value.trim();
+  const golden_slots = goldenRaw ? goldenRaw.split(/[,\s;]+/).map(s => s.trim()).filter(Boolean) : ["11:30", "18:00", "21:00"];
+  const creds = {
+    golden_slots,
+    default_caption_template: document.getElementById("acc-caption-tmpl").value.trim(),
+    default_hashtags: document.getElementById("acc-hashtags").value.trim(),
+    webhook_url: wh,
+  };
   if (platform === "webhook") creds.profile_id = tok;
   else if (tok) creds.access_token = tok;
-  if (wh) creds.webhook_url = wh;
-  try {
-    await api("/api/social-accounts", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name,
-        platform,
-        handle: document.getElementById("acc-handle").value.trim(),
-        credentials: creds,
-      }),
-    });
-    closeModal("account-modal");
-    document.getElementById("acc-name").value = "";
-    document.getElementById("acc-handle").value = "";
-    document.getElementById("acc-token").value = "";
-    document.getElementById("acc-webhook").value = "";
-    toast("Đã thêm kênh mạng xã hội.");
-    await refreshAll();
-  } catch (e) { toast(e.message); }
+
+  const isEdit = !!state.editingAccountId;
+  const url = isEdit ? `/api/social-accounts/${state.editingAccountId}` : "/api/social-accounts";
+  await withActionLock("save-acc", btnEl, "Đang lưu...", async () => {
+    try {
+      await api(url, {
+        method: isEdit ? "PUT" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name,
+          platform,
+          handle: document.getElementById("acc-handle").value.trim(),
+          credentials: creds,
+        }),
+      });
+      closeModal("account-modal");
+      toast(isEdit ? "Đã cập nhật kênh." : "Đã thêm kênh mạng xã hội.");
+      await refreshAll();
+    } catch (e) { toast(e.message); }
+  });
 }
+
+async function deleteEditingAccount() {
+  const id = state.editingAccountId;
+  if (!id || !confirm("Xóa kênh mạng xã hội này?")) return;
+  closeModal("account-modal");
+  if (state.schedChannelFilter === id) state.schedChannelFilter = "__ALL__";
+  await deleteAccount(id);
+}
+
+async function confirmAddAccount() { return confirmSaveAccount(document.getElementById("btn-acc-save")); }
 
 async function deleteAccount(id) {
   try { await api(`/api/social-accounts/${id}`, { method: "DELETE" }); toast("Đã xóa kênh."); await refreshAll(); }

@@ -18,7 +18,7 @@ from app.agents.reviewer import review_job_outputs
 from app.config import RAW_IMPORTS_DIR, STAGING_DIR
 from app.integrations.gdrive import upload_job_to_gdrive
 from app.integrations.notifier import notify_job_ready
-from app.integrations.publisher import build_english_metadata, publish_task_now
+from app.integrations.publisher import build_english_metadata, has_auto_publish_creds, publish_task_now
 from app.integrations.tts import (
     build_kenburns_video_from_images,
     dub_video_with_voiceover,
@@ -950,9 +950,10 @@ def _scheduled_morning_run() -> None:
 
 def _scheduled_publish_poll() -> None:
     now_iso = db.utc_now()
+    settings = db.get_settings()
     tasks = db.list_publish_tasks(status="SCHEDULED")
     for t in tasks:
-        if t["scheduled_at"] <= now_iso:
+        if t["scheduled_at"] <= now_iso and has_auto_publish_creds(t, settings):
             _executor.submit(execute_publish_task, t["id"])
 
 

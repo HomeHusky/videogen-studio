@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,158 @@ from app import db
 from app.video_sdk.rules import VIETNAMESE_CHAR_RE
 
 YOUTUBE_UPLOAD_SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
+VN_TZ = timezone(timedelta(hours=7))
+DEFAULT_GOLDEN_SLOTS = ["11:30", "18:00", "21:00"]
+
+
+def parse_golden_slots(raw: Any) -> list[tuple[int, int]]:
+    items: list[str] = []
+    if isinstance(raw, list):
+        items = [str(x).strip() for x in raw]
+    elif isinstance(raw, str):
+        items = [s.strip() for s in re.split(r"[,\s;]+", raw) if s.strip()]
+    parsed: list[tuple[int, int]] = []
+    for item in items:
+        m = re.fullmatch(r"(\d{1,2}):(\d{2})", item)
+        if not m:
+            continue
+        hh, mm = int(m.group(1)), int(m.group(2))
+        if 0 <= hh <= 23 and 0 <= mm <= 59 and (hh, mm) not in parsed:
+            parsed.append((hh, mm))
+    if not parsed:
+        return [(11, 30), (18, 0), (21, 0)]
+    return sorted(parsed)
+
+
+def format_golden_slots(raw: Any) -> list[str]:
+    return [f"{h:02d}:{m:02d}" for h, m in parse_golden_slots(raw)]
+
+
+def slot_bucket_vn(iso_utc: str) -> str:
+    try:
+        dt = datetime.fromisoformat(str(iso_utc).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(VN_TZ).strftime("%Y-%m-%d %H:%M")
+    except Exception:
+        return ""
+
+
+def next_golden_slot(
+    account: dict[str, Any] | None,
+    occupied_buckets: set[str],
+    after_utc: datetime | None = None,
+) -> str:
+    creds = (account.get("credentials") or {}) if account else {}
+    slots = parse_golden_slots(creds.get("golden_slots"))
+    base_utc = after_utc or (datetime.now(timezone.utc) + timedelta(minutes=2))
+    if base_utc.tzinfo is None:
+        base_utc = base_utc.replace(tzinfo=timezone.utc)
+    base_vn = base_utc.astimezone(VN_TZ)
+    start_day = base_vn.date()
+    for day_offset in range(0, 366):
+        day = start_day + timedelta(days=day_offset)
+        for hh, mm in slots:
+            cand_vn = datetime(day.year, day.month, day.day, hh, mm, tzinfo=VN_TZ)
+            if cand_vn < base_vn:
+                continue
+            key = cand_vn.strftime("%Y-%m-%d %H:%M")
+            if key not in occupied_buckets:
+                occupied_buckets.add(key)
+                return cand_vn.astimezone(timezone.utc).isoformat()
+    fallback = base_utc + timedelta(hours=3)
+    return fallback.isoformat()
+
+
+def normalize_hashtags(raw: str) -> str:
+    tokens = [t.strip() for t in re.split(r"[\s,]+", raw or "") if t.strip()]
+    out: list[str] = []
+    seen: set[str] = set()
+    for t in tokens:
+        tag = t if t.startswith("#") else "#" + t
+        tag = re.sub(r"[^#\w]", "", tag, flags=re.UNICODE)
+        if len(tag) > 1 and tag.lower() not in seen:
+            seen.add(tag.lower())
+            out.append(tag)
+    return " ".join(out)
+
+
+def apply_hashtags_to_caption(caption: str, raw_tags: str, mode: str = "replace") -> str:
+    tags = normalize_hashtags(raw_tags)
+    lines = (caption or "").splitlines()
+    body_lines: list[str] = []
+    existing_tags: list[str] = []
+    for ln in lines:
+        stripped = ln.strip()
+        if stripped and all(w.startswith("#") for w in stripped.split()):
+            existing_tags.extend(stripped.split())
+        else:
+            body_lines.append(ln)
+    body = "\n".join(body_lines).strip()
+    if mode == "append":
+        merged = normalize_hashtags(" ".join(existing_tags) + " " + tags)
+    else:
+        merged = tags
+    if body and merged:
+        return f"{body}\n{merged}"
+    return body or merged
+
+
+def build_channel_metadata(
+    job_title: str,
+    winner: str | None,
+    part_index: int,
+    total_parts: int,
+    cta_text: str | None,
+    language: str = "en",
+    video_type: str = "silent_game",
+    account: dict[str, Any] | None = None,
+) -> tuple[str, str]:
+    title, caption = build_english_metadata(
+        job_title=job_title,
+        winner=winner,
+        part_index=part_index,
+        total_parts=total_parts,
+        cta_text=cta_text,
+        language=language,
+        video_type=video_type,
+    )
+    creds = (account.get("credentials") or {}) if account else {}
+    tmpl = str(creds.get("default_caption_template") or "").strip()
+    default_tags = str(creds.get("default_hashtags") or "").strip()
+    if tmpl:
+        caption = (
+            tmpl.replace("{title}", (job_title or "").strip())
+            .replace("{part}", str(part_index))
+            .replace("{total}", str(total_parts))
+            .replace("{winner}", (winner or "").strip())
+        ).strip()
+    if default_tags:
+        caption = apply_hashtags_to_caption(caption, default_tags, mode="replace")
+    return title, caption
+
+
+def has_auto_publish_creds(task: dict[str, Any], settings: dict[str, Any]) -> bool:
+    platform = task.get("platform") or ""
+    acc = db.get_social_account(task["account_id"]) if task.get("account_id") else None
+    creds = (acc.get("credentials") or {}) if acc else {}
+    webhook_url = (creds.get("webhook_url") or settings.get("publish_webhook_url") or "").strip()
+    profile_id = (creds.get("profile_id") or "").strip()
+    if platform == "webhook":
+        return bool(webhook_url)
+    if webhook_url and profile_id:
+        return True
+    if platform == "youtube_shorts":
+        yt_tok = creds.get("youtube_token_path") or settings.get("youtube_token_path") or ""
+        return bool((yt_tok and Path(yt_tok).exists()) or webhook_url)
+    if platform == "tiktok":
+        tt_tok = (creds.get("access_token") or settings.get("tiktok_access_token") or "").strip()
+        return bool(tt_tok or webhook_url)
+    if platform == "instagram_reels":
+        meta_tok = (creds.get("access_token") or settings.get("meta_access_token") or "").strip()
+        ig_uid = (creds.get("ig_user_id") or settings.get("meta_ig_user_id") or "").strip()
+        return bool((meta_tok and ig_uid) or webhook_url)
+    return False
 
 
 def _ascii_clean(text: str, fallback: str = "Satisfying Physics Battle") -> str:

@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from app import auth, db, pipeline, muse_qa
 from app.memory import evaluate_memory_audit
 from app.integrations import muse_drive
-from app.integrations.publisher import build_english_metadata
+from app.integrations.publisher import build_channel_metadata, next_golden_slot, slot_bucket_vn
 from app.config import PUBLIC_APP_URL
 
 PREFIX = "/api/muse"
@@ -405,10 +405,19 @@ def approve(job, req):
         qa["reviewed_by_user"] = True
         qa["memory_override"] = not audit.get("all_passed", True)
         if targets:
-            title, caption = build_english_metadata(job_title=job["title"], winner=job.get("winner"),
-                part_index=1, total_parts=1, cta_text=None, language=job["language"], video_type=job["video_type"])
-            scheduled = (datetime.now(timezone.utc) + timedelta(minutes=2)).isoformat()
+            existing_sched = conn.fetchall("SELECT account_id, platform, scheduled_at FROM publish_tasks WHERE status='SCHEDULED'")
             for acc in targets:
+                occupied = {
+                    slot_bucket_vn(r["scheduled_at"])
+                    for r in existing_sched
+                    if (r["account_id"] or r["platform"]) == acc["id"]
+                }
+                scheduled = next_golden_slot(acc, occupied)
+                title, caption = build_channel_metadata(
+                    job_title=job["title"], winner=job.get("winner"),
+                    part_index=1, total_parts=1, cta_text=None,
+                    language=job["language"], video_type=job["video_type"], account=acc,
+                )
                 tasks.append(db.create_publish_task(job_id=job["id"], part_id=job["parts"][0]["id"],
                     platform=acc["platform"], account_id=acc["id"], account_name=acc["name"],
                     title=title, caption=caption, scheduled_at=scheduled, transaction=conn))

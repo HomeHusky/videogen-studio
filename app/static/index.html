@@ -492,17 +492,63 @@
       <div class="section-bar compact-bar">
         <div style="min-width:0;">
           <h1 class="section-title">Lịch đăng</h1>
-          <p class="section-sub hide-mobile">Các Part được giãn cách tự động và đính kèm tiêu đề tiếng Anh.</p>
+          <p class="section-sub hide-mobile">Theo dõi video · part · kênh · khung giờ vàng · caption &amp; #hashtag.</p>
         </div>
-        <select id="schedule-batch-select" class="compact-select batch-filter-select" onchange="setScheduleBatchFilter(this.value)" aria-label="Lọc lịch đăng theo batch"></select>
+        <div class="sched-top-right">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-sched-approved" onclick="openScheduleJobModal()">+ Lên lịch video</button>
+          <select id="schedule-batch-select" class="compact-select batch-filter-select" onchange="setScheduleBatchFilter(this.value)" aria-label="Lọc lịch đăng theo batch"></select>
+        </div>
       </div>
 
-      <div class="filter-bar" id="pub-filters">
-        <button class="filter-pill active" onclick="setPubFilter('ALL', this)">Tất cả</button>
-        <button class="filter-pill" onclick="setPubFilter('SCHEDULED', this)">Đã lên lịch</button>
-        <button class="filter-pill" onclick="setPubFilter('PUBLISHED', this)">Đã đăng</button>
-        <button class="filter-pill" onclick="setPubFilter('FAILED', this)">Lỗi</button>
+      <!-- Kênh xã hội Strip (3B + 4B + 5B) -->
+      <div class="sched-channels-card">
+        <div class="sched-channels-head">
+          <span class="sched-kicker">Kênh xã hội · Khung giờ vàng &amp; mẫu bài</span>
+          <button type="button" class="btn btn-sm" onclick="openAccountModal()">+ Thêm kênh</button>
+        </div>
+        <div id="sched-channel-strip" class="sched-scroll-row"></div>
+        <div id="sched-channel-hint" class="muted-sm" style="margin-top:6px;display:none;"></div>
       </div>
+
+      <!-- Status Filters + View Switch -->
+      <div class="sched-toolbar">
+        <div class="filter-bar" id="pub-filters" style="margin:0;">
+          <button class="filter-pill active" data-st="ALL" onclick="setPubFilter('ALL', this)">Tất cả</button>
+          <button class="filter-pill" data-st="SCHEDULED" onclick="setPubFilter('SCHEDULED', this)">Chờ đăng</button>
+          <button class="filter-pill" data-st="PUBLISHED" onclick="setPubFilter('PUBLISHED', this)">Đã đăng</button>
+          <button class="filter-pill" data-st="FAILED" onclick="setPubFilter('FAILED', this)">Lỗi</button>
+        </div>
+        <div class="sched-toolbar-right">
+          <div class="seg-toggle" role="tablist" aria-label="Kiểu hiển thị lịch đăng">
+            <button type="button" id="sched-view-video" class="seg-btn active" onclick="setSchedViewMode('video')">Theo Video</button>
+            <button type="button" id="sched-view-timeline" class="seg-btn" onclick="setSchedViewMode('timeline')">Theo Giờ</button>
+          </div>
+          <button type="button" id="btn-clean-failed-pub" class="btn btn-danger-ghost btn-sm" style="display:none;border-color:var(--line-strong);" onclick="cleanFailedPublishTasks(this)">Dọn lỗi</button>
+        </div>
+      </div>
+
+      <!-- Bulk Management Bar (5B) -->
+      <details class="settings-acc sched-bulk-acc" id="sched-bulk-box">
+        <summary>
+          <span class="acc-title">Thao tác hàng loạt · <span id="sched-sel-summary" class="muted-sm" style="font-weight:500;">Chưa chọn bài nào</span></span>
+          <span class="chev">▾</span>
+        </summary>
+        <div class="acc-body">
+          <div class="sched-bulk-row">
+            <button type="button" class="btn btn-sm" onclick="selectPubTasks('all')">Chọn tất cả</button>
+            <button type="button" class="btn btn-sm" onclick="selectPubTasks('scheduled')">Chọn chờ đăng</button>
+            <button type="button" class="btn btn-sm" onclick="selectPubTasks('failed')">Chọn lỗi</button>
+            <button type="button" class="btn btn-sm" onclick="selectPubTasks('none')">Bỏ chọn</button>
+          </div>
+          <div class="sched-bulk-row">
+            <button type="button" class="btn btn-primary btn-sm" id="pub-bulk-golden" onclick="bulkGoldenSlots(this)" disabled>Xếp khung giờ vàng</button>
+            <button type="button" class="btn btn-sm" id="pub-bulk-time" onclick="openBulkPubModal('time')" disabled>Đổi giờ</button>
+            <button type="button" class="btn btn-sm" id="pub-bulk-tags" onclick="openBulkPubModal('tags')" disabled>Đổi / thêm #Tag</button>
+            <button type="button" class="btn btn-sm" id="pub-bulk-done" onclick="bulkMarkPublished(this)" disabled>✓ Đã đăng tay</button>
+            <button type="button" class="btn btn-danger-ghost btn-sm" id="pub-bulk-del" style="border-color:var(--line-strong);" onclick="bulkDeletePublishTasks(this)" disabled>Xóa</button>
+          </div>
+        </div>
+      </details>
 
       <div id="schedule-list"></div>
     </section>
@@ -869,7 +915,7 @@
         <div class="acc-body">
           <div id="social-accounts-list"></div>
           <div>
-            <button type="button" class="btn btn-sm" onclick="openModal('account-modal')">+ Thêm kênh</button>
+            <button type="button" class="btn btn-sm" onclick="openAccountModal()">+ Thêm kênh</button>
           </div>
         </div>
       </details>
@@ -1238,18 +1284,21 @@
     </div>
   </div>
 
-  <!-- MODAL: ADD SOCIAL ACCOUNT -->
+  <!-- MODAL: ADD / EDIT SOCIAL ACCOUNT (WITH GOLDEN SLOTS + CAPTION/HASHTAG PRESETS) -->
   <div id="account-modal" class="modal-bg" onclick="if(event.target===this) closeModal('account-modal')">
     <div class="modal">
-      <h3>Thêm kênh mạng xã hội</h3>
-      <div style="display:flex;flex-direction:column;gap:10px;margin-top:10px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <h3 id="acc-modal-title" style="margin:0;">Thêm kênh mạng xã hội</h3>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="closeModal('account-modal')">Đóng</button>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:10px;margin-top:12px;">
         <div>
-          <label class="field-label">Tên kênh hiển thị</label>
+          <label class="field-label" for="acc-name">Tên kênh hiển thị</label>
           <input id="acc-name" type="text" placeholder="VD: TikTok Marble Arcade" />
         </div>
         <div class="field-row-2">
           <div>
-            <label class="field-label">Nền tảng</label>
+            <label class="field-label" for="acc-platform">Nền tảng</label>
             <select id="acc-platform">
               <option value="tiktok">TikTok</option>
               <option value="youtube_shorts">YouTube Shorts</option>
@@ -1258,22 +1307,46 @@
             </select>
           </div>
           <div>
-            <label class="field-label">Handle / @username</label>
+            <label class="field-label" for="acc-handle">Handle / @username</label>
             <input id="acc-handle" type="text" placeholder="@marble_arena" />
           </div>
         </div>
         <div>
-          <label class="field-label">Access Token hoặc Postiz Profile ID</label>
-          <input id="acc-token" type="password" placeholder="Token nền tảng hoặc profile_id" />
+          <label class="field-label" for="acc-golden-slots">Khung giờ vàng mỗi ngày (giờ VN, cách nhau dấu phẩy)</label>
+          <input id="acc-golden-slots" type="text" value="11:30, 18:00, 21:00" placeholder="11:30, 18:00, 21:00" />
+          <div class="chip-row" style="margin-top:6px;">
+            <button type="button" class="chip-btn" onclick="document.getElementById('acc-golden-slots').value='11:30, 18:00, 21:00'">3 bài/ngày (11:30 · 18:00 · 21:00)</button>
+            <button type="button" class="chip-btn" onclick="document.getElementById('acc-golden-slots').value='09:00, 12:30, 18:30, 21:30'">4 bài/ngày</button>
+          </div>
         </div>
         <div>
-          <label class="field-label">Webhook URL riêng cho kênh (tùy chọn)</label>
-          <input id="acc-webhook" type="text" placeholder="https://..." />
+          <label class="field-label" for="acc-caption-tmpl">Mẫu Caption mặc định của kênh (tùy chọn · dùng {title}, {part}, {total}, {winner})</label>
+          <textarea id="acc-caption-tmpl" rows="2" placeholder="VD: {title} — Đợi tới giây cuối! Bình luận phe bạn chọn nhé!"></textarea>
         </div>
+        <div>
+          <label class="field-label" for="acc-hashtags">Bộ #Hashtag mặc định của kênh</label>
+          <input id="acc-hashtags" type="text" placeholder="#shorts #satisfying #fyp #viral" />
+        </div>
+        <details class="mini-acc">
+          <summary><span>Kết nối tự đăng API / Webhook (bỏ trống nếu đăng tay trên điện thoại)</span><span class="chev">▾</span></summary>
+          <div class="mini-acc-body">
+            <div>
+              <label class="field-label" for="acc-token">Access Token hoặc Postiz Profile ID</label>
+              <input id="acc-token" type="password" placeholder="Để trống nếu đăng tay trên điện thoại" />
+            </div>
+            <div>
+              <label class="field-label" for="acc-webhook">Webhook URL riêng cho kênh (tùy chọn)</label>
+              <input id="acc-webhook" type="text" placeholder="https://..." />
+            </div>
+          </div>
+        </details>
       </div>
-      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">
-        <button class="btn btn-ghost" onclick="closeModal('account-modal')">Hủy</button>
-        <button class="btn btn-primary" onclick="confirmAddAccount()">Lưu kênh</button>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:16px;">
+        <button type="button" id="btn-acc-delete" class="btn btn-danger-ghost btn-sm" style="display:none;border-color:var(--line-strong);" onclick="deleteEditingAccount()">Xóa kênh</button>
+        <div style="display:flex;gap:8px;margin-left:auto;">
+          <button type="button" class="btn btn-ghost" onclick="closeModal('account-modal')">Hủy</button>
+          <button type="button" id="btn-acc-save" class="btn btn-primary" onclick="confirmSaveAccount(this)">Lưu kênh</button>
+        </div>
       </div>
     </div>
   </div>
@@ -1404,6 +1477,137 @@
         <button class="btn btn-ghost btn-sm" onclick="closeModal('sheet-modal')">Đóng</button>
       </div>
       <img id="sheet-img" class="modal-img" src="" alt="QA Sheet" />
+    </div>
+  </div>
+
+  <!-- MODAL: EDIT PUBLISH TASK (TITLE, CAPTION, HASHTAGS, CHANNEL, TIME) -->
+  <div id="edit-pub-modal" class="modal-bg" onclick="if(event.target===this) closeModal('edit-pub-modal')">
+    <div class="modal">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+        <h3 style="margin:0;">Sửa bài đăng &amp; giờ hẹn</h3>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="closeModal('edit-pub-modal')">Đóng</button>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        <div class="field-row-2">
+          <div>
+            <label class="field-label" for="ep-channel">Kênh đăng</label>
+            <select id="ep-channel"></select>
+          </div>
+          <div>
+            <label class="field-label" for="ep-time">Giờ đăng (VN)</label>
+            <input id="ep-time" type="datetime-local" />
+          </div>
+        </div>
+        <div>
+          <label class="field-label" for="ep-title">Tiêu đề đăng (Title)</label>
+          <input id="ep-title" type="text" placeholder="Tiêu đề hiển thị trên Shorts / Reels / TikTok..." />
+        </div>
+        <div>
+          <label class="field-label" for="ep-caption">Nội dung Caption</label>
+          <textarea id="ep-caption" rows="3" placeholder="Mô tả cuốn hút, kêu gọi bình luận..."></textarea>
+        </div>
+        <div>
+          <label class="field-label" for="ep-tags">Hashtags</label>
+          <input id="ep-tags" type="text" placeholder="#shorts #satisfying #fyp #viral" />
+          <div class="chip-row" style="margin-top:6px;">
+            <button type="button" class="chip-btn" onclick="appendEditPubTag('#shorts')">+ #shorts</button>
+            <button type="button" class="chip-btn" onclick="appendEditPubTag('#satisfying')">+ #satisfying</button>
+            <button type="button" class="chip-btn" onclick="appendEditPubTag('#fyp')">+ #fyp</button>
+            <button type="button" class="chip-btn" onclick="appendEditPubTag('#viral')">+ #viral</button>
+            <button type="button" class="chip-btn" onclick="appendEditPubTag('#simulation')">+ #simulation</button>
+            <button type="button" class="chip-btn" onclick="appendEditPubTag('#reels')">+ #reels</button>
+          </div>
+        </div>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">
+        <button type="button" class="btn btn-ghost" onclick="closeModal('edit-pub-modal')">Hủy</button>
+        <button type="button" id="btn-save-pub" class="btn btn-primary" onclick="saveEditPublishTask(this)">Lưu bài đăng</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: SCHEDULE APPROVED VIDEOS IN BULK (GOLDEN SLOTS) -->
+  <div id="schedule-job-modal" class="modal-bg" onclick="if(event.target===this) closeModal('schedule-job-modal')">
+    <div class="modal wide" style="max-width:560px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+        <h3 style="margin:0;">Lên lịch hàng loạt cho video đã duyệt</h3>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="closeModal('schedule-job-modal')">Đóng</button>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:12px;">
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+            <label class="field-label" style="margin:0;">1. Chọn video đã duyệt</label>
+            <button type="button" class="text-link" onclick="toggleAllSchedJobs()">Chọn / bỏ tất cả</button>
+          </div>
+          <div id="sj-jobs-list" class="sj-pick-list"></div>
+        </div>
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+            <label class="field-label" style="margin:0;">2. Chọn kênh đăng (tự lấy mẫu Caption, #Tag &amp; Giờ vàng)</label>
+            <button type="button" class="text-link" onclick="closeModal('schedule-job-modal'); openAccountModal();">+ Thêm kênh</button>
+          </div>
+          <div id="sj-channels-list" class="sj-pick-list"></div>
+        </div>
+        <div class="field-row-2">
+          <div>
+            <label class="field-label" for="sj-mode">Cách xếp giờ</label>
+            <select id="sj-mode" onchange="updateSchedJobPreview()">
+              <option value="golden" selected>Khung giờ vàng cố định từng kênh</option>
+              <option value="gap">Giãn cách đều theo phút</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="sj-start">Bắt đầu từ (để trống = ngay bây giờ)</label>
+            <input id="sj-start" type="datetime-local" onchange="updateSchedJobPreview()" />
+          </div>
+        </div>
+        <div id="sj-gap-wrap" style="display:none;">
+          <label class="field-label" for="sj-gap">Giãn cách giữa các bài (phút)</label>
+          <input id="sj-gap" type="number" min="0" max="10080" value="180" oninput="updateSchedJobPreview()" />
+        </div>
+        <div id="sj-preview" class="muted-sm" style="padding:10px 12px;border-radius:10px;background:var(--bg-band);border:1px solid var(--line);"></div>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">
+        <button type="button" class="btn btn-ghost" onclick="closeModal('schedule-job-modal')">Hủy</button>
+        <button type="button" id="btn-confirm-sched-job" class="btn btn-primary" onclick="confirmScheduleJobs(this)">Tạo lịch đăng</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: BULK EDIT PUBLISH TASKS (HASHTAGS OR TIME) -->
+  <div id="bulk-pub-modal" class="modal-bg" onclick="if(event.target===this) closeModal('bulk-pub-modal')">
+    <div class="modal">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+        <h3 id="bp-title" style="margin:0;">Cập nhật hàng loạt</h3>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="closeModal('bulk-pub-modal')">Đóng</button>
+      </div>
+      <div id="bp-tags-section" style="display:flex;flex-direction:column;gap:10px;">
+        <div>
+          <label class="field-label" for="bp-tag-mode">Cách áp dụng #Hashtag</label>
+          <select id="bp-tag-mode">
+            <option value="append_hashtags">Nối thêm vào #Hashtag đang có</option>
+            <option value="set_hashtags">Thay toàn bộ #Hashtag bằng bộ mới</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="bp-hashtags">Danh sách #Hashtag</label>
+          <input id="bp-hashtags" type="text" placeholder="#shorts #satisfying #fyp #viral" />
+        </div>
+      </div>
+      <div id="bp-time-section" style="display:none;flex-direction:column;gap:10px;">
+        <div>
+          <label class="field-label" for="bp-start-time">Giờ đăng bài đầu tiên (VN)</label>
+          <input id="bp-start-time" type="datetime-local" />
+        </div>
+        <div>
+          <label class="field-label" for="bp-gap">Giãn cách giữa mỗi bài tiếp theo (phút)</label>
+          <input id="bp-gap" type="number" min="0" max="10080" value="180" />
+        </div>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">
+        <button type="button" class="btn btn-ghost" onclick="closeModal('bulk-pub-modal')">Hủy</button>
+        <button type="button" id="btn-confirm-bulk-pub" class="btn btn-primary" onclick="confirmBulkPubUpdate(this)">Áp dụng</button>
+      </div>
     </div>
   </div>
 

@@ -1063,7 +1063,10 @@ def api_reject_job(job_id: str):
 
 @app.get("/api/publish-tasks")
 def api_list_publish_tasks(status: str | None = None):
+    from app.integrations.publisher import has_auto_publish_creds
+
     tasks = db.list_publish_tasks(status=status)
+    settings = db.get_settings()
     for t in tasks:
         fp = t.get("file_path") or ""
         t["video_url"] = f"/api/parts/{t['part_id']}/stream" if _is_part_playable(fp) or (t["source_mode"] == "muse_hook" and t.get("gdrive_file_id")) else None
@@ -1080,9 +1083,290 @@ def api_list_publish_tasks(status: str | None = None):
             pass
         if not thumb_url:
             thumb_url = _to_media_url(qa_path)
+        if not thumb_url and t.get("source_mode") == "muse_hook" and t.get("gdrive_file_id"):
+            thumb_url = f"/api/parts/{t['part_id']}/poster"
         t["thumb_url"] = thumb_url
         t["qa_sheet_url"] = _to_media_url(qa_path)
+        t["auto_publish_ready"] = has_auto_publish_creds(t, settings)
     return {"tasks": tasks}
+
+
+class UpdatePublishTaskReq(BaseModel):
+    title: str | None = Field(None, max_length=200)
+    caption: str | None = Field(None, max_length=4000)
+    scheduled_at: str | None = Field(None, max_length=64)
+    account_id: str | None = None
+    platform: str | None = Field(None, max_length=64)
+    reset_status: bool = False
+
+
+@app.patch("/api/publish-tasks/{task_id}")
+def api_update_publish_task(task_id: str, req: UpdatePublishTaskReq):
+    task = db.get_publish_task(task_id)
+    if not task:
+        raise HTTPException(404, "Publish task not found")
+    if task["status"] == "PUBLISHED":
+        raise HTTPException(409, "Không thể sửa bài đã đăng.")
+    patch: dict[str, Any] = {}
+    if req.title is not None:
+        title = req.title.strip()
+        if not title:
+            raise HTTPException(422, "Tiêu đề không được để trống.")
+        patch["title"] = title
+    if req.caption is not None:
+        patch["caption"] = req.caption.strip()
+    if req.scheduled_at is not None and req.scheduled_at.strip():
+        raw_dt = req.scheduled_at.strip().replace("Z", "+00:00")
+        try:
+            dt = datetime.fromisoformat(raw_dt)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone(timedelta(hours=7)))
+            patch["scheduled_at"] = dt.astimezone(timezone.utc).isoformat()
+        except ValueError:
+            raise HTTPException(422, "Định dạng giờ đăng không hợp lệ.")
+    if req.account_id is not None:
+        aid = req.account_id.strip()
+        if aid:
+            acc = db.get_social_account(aid)
+            if not acc or not acc.get("active"):
+                raise HTTPException(404, "Kênh đăng không tồn tại hoặc đã tắt.")
+            patch["account_id"] = acc["id"]
+            patch["account_name"] = acc["name"]
+            patch["platform"] = acc["platform"]
+        else:
+            patch["account_id"] = None
+            patch["account_name"] = None
+            if req.platform and req.platform.strip():
+                patch["platform"] = req.platform.strip()
+    elif req.platform and req.platform.strip():
+        patch["platform"] = req.platform.strip()
+    if req.reset_status or (task["status"] == "FAILED" and "scheduled_at" in patch):
+        patch["status"] = "SCHEDULED"
+        patch["error_message"] = None
+    if patch:
+        db.update_publish_task(task_id, **patch)
+    updated = db.get_publish_task(task_id)
+    return {"ok": True, "task": updated}
+
+
+class BulkDeletePublishReq(BaseModel):
+    task_ids: list[str] = Field(min_length=1, max_length=200)
+
+
+@app.post("/api/publish-tasks/bulk-delete")
+def api_bulk_delete_publish_tasks(req: BulkDeletePublishReq):
+    deleted = sum(1 for tid in dict.fromkeys(req.task_ids) if db.delete_publish_task(tid))
+    return {"ok": True, "deleted": deleted}
+
+
+class BulkUpdatePublishReq(BaseModel):
+    task_ids: list[str] = Field(min_length=1, max_length=200)
+    action: str = Field(min_length=1, max_length=40)
+    hashtags: str | None = Field(None, max_length=1000)
+    scheduled_at: str | None = Field(None, max_length=64)
+    gap_minutes: int = Field(default=0, ge=0, le=10080)
+
+
+@app.post("/api/publish-tasks/bulk-update")
+def api_bulk_update_publish_tasks(req: BulkUpdatePublishReq):
+    from app.integrations.publisher import apply_hashtags_to_caption, next_golden_slot, slot_bucket_vn
+
+    ids = list(dict.fromkeys(req.task_ids))
+    tasks = [t for tid in ids if (t := db.get_publish_task(tid))]
+    if not tasks:
+        raise HTTPException(404, "Không tìm thấy bài đăng nào.")
+    now_iso = db.utc_now()
+    updated = 0
+
+    if req.action == "mark_published":
+        for t in tasks:
+            if t["status"] != "PUBLISHED":
+                db.update_publish_task(t["id"], status="PUBLISHED", published_at=now_iso, remote_url=t.get("remote_url") or "manual://posted", error_message=None)
+                updated += 1
+        return {"ok": True, "updated": updated}
+
+    if req.action in ("set_hashtags", "append_hashtags"):
+        mode = "append" if req.action == "append_hashtags" else "replace"
+        raw_tags = (req.hashtags or "").strip()
+        for t in tasks:
+            if t["status"] == "PUBLISHED":
+                continue
+            new_cap = apply_hashtags_to_caption(t.get("caption") or "", raw_tags, mode=mode)
+            db.update_publish_task(t["id"], caption=new_cap)
+            updated += 1
+        return {"ok": True, "updated": updated}
+
+    if req.action == "golden_slots":
+        selected_set = {t["id"] for t in tasks}
+        all_sched = db.list_publish_tasks(status="SCHEDULED")
+        occupied_by_key: dict[str, set[str]] = {}
+        for row in all_sched:
+            if row["id"] in selected_set:
+                continue
+            key = row.get("account_id") or row.get("platform") or ""
+            occupied_by_key.setdefault(key, set()).add(slot_bucket_vn(row["scheduled_at"]))
+        base_dt = None
+        if req.scheduled_at and req.scheduled_at.strip():
+            try:
+                base_dt = datetime.fromisoformat(req.scheduled_at.strip().replace("Z", "+00:00"))
+                if base_dt.tzinfo is None:
+                    base_dt = base_dt.replace(tzinfo=timezone(timedelta(hours=7)))
+                base_dt = base_dt.astimezone(timezone.utc)
+            except ValueError:
+                raise HTTPException(422, "Giờ bắt đầu không hợp lệ.")
+        for t in tasks:
+            if t["status"] == "PUBLISHED":
+                continue
+            acc = db.get_social_account(t["account_id"]) if t.get("account_id") else None
+            key = t.get("account_id") or t.get("platform") or ""
+            occ = occupied_by_key.setdefault(key, set())
+            sched = next_golden_slot(acc, occ, after_utc=base_dt)
+            db.update_publish_task(t["id"], scheduled_at=sched, status="SCHEDULED", error_message=None)
+            updated += 1
+        return {"ok": True, "updated": updated}
+
+    if req.action == "set_time":
+        if not req.scheduled_at or not req.scheduled_at.strip():
+            raise HTTPException(422, "Cần chọn giờ đăng.")
+        try:
+            base_dt = datetime.fromisoformat(req.scheduled_at.strip().replace("Z", "+00:00"))
+            if base_dt.tzinfo is None:
+                base_dt = base_dt.replace(tzinfo=timezone(timedelta(hours=7)))
+            base_dt = base_dt.astimezone(timezone.utc)
+        except ValueError:
+            raise HTTPException(422, "Định dạng giờ đăng không hợp lệ.")
+        idx = 0
+        for t in tasks:
+            if t["status"] == "PUBLISHED":
+                continue
+            sched = (base_dt + timedelta(minutes=idx * req.gap_minutes)).isoformat()
+            db.update_publish_task(t["id"], scheduled_at=sched, status="SCHEDULED", error_message=None)
+            updated += 1
+            idx += 1
+        return {"ok": True, "updated": updated}
+
+    raise HTTPException(422, "Hành động không hợp lệ.")
+
+
+@app.post("/api/publish-tasks/{task_id}/mark-published")
+def api_mark_publish_task_done(task_id: str):
+    task = db.get_publish_task(task_id)
+    if not task:
+        raise HTTPException(404, "Publish task not found")
+    db.update_publish_task(
+        task_id,
+        status="PUBLISHED",
+        published_at=db.utc_now(),
+        remote_url=task.get("remote_url") or "manual://posted",
+        error_message=None,
+    )
+    return {"ok": True, "task": db.get_publish_task(task_id)}
+
+
+@app.delete("/api/publish-tasks/{task_id}")
+def api_delete_publish_task(task_id: str):
+    if not db.delete_publish_task(task_id):
+        raise HTTPException(404, "Publish task not found")
+    return {"ok": True, "task_id": task_id}
+
+
+class ScheduleApprovedJobReq(BaseModel):
+    job_id: str | None = Field(None, max_length=128)
+    job_ids: list[str] = Field(default_factory=list, max_length=100)
+    account_ids: list[str] = Field(default_factory=list, max_length=50)
+    platforms: list[str] = Field(default_factory=list, max_length=20)
+    use_golden_slots: bool = True
+    start_at: str | None = None
+    gap_minutes: int = Field(default=180, ge=0, le=10080)
+
+
+@app.post("/api/publish-tasks/schedule-job")
+def api_schedule_approved_job(req: ScheduleApprovedJobReq):
+    from app.integrations.publisher import build_channel_metadata, next_golden_slot, slot_bucket_vn
+
+    raw_jids = list(req.job_ids)
+    if req.job_id and req.job_id.strip():
+        raw_jids.insert(0, req.job_id.strip())
+    jids = list(dict.fromkeys(j for j in raw_jids if j))
+    if not jids:
+        raise HTTPException(422, "Chọn ít nhất 1 video đã duyệt.")
+
+    jobs: list[dict[str, Any]] = []
+    for jid in jids:
+        job = db.get_job(jid)
+        if not job:
+            raise HTTPException(404, f"Job {jid} not found")
+        if job["status"] not in ("APPROVED", "PUBLISHED") or not job.get("parts"):
+            raise HTTPException(409, f"Video '{job['title']}' chưa duyệt hoặc chưa có file.")
+        jobs.append(job)
+
+    targets: list[tuple[str, str | None, str | None, dict[str, Any] | None]] = []
+    for aid in dict.fromkeys(req.account_ids):
+        acc = db.get_social_account(aid)
+        if not acc or not acc.get("active"):
+            raise HTTPException(409, "Kênh đăng không còn hoạt động.")
+        targets.append((acc["platform"], acc["id"], acc["name"], acc))
+    if not targets:
+        for plat in dict.fromkeys(p.strip() for p in req.platforms if p.strip()):
+            targets.append((plat, None, None, None))
+    if not targets:
+        raise HTTPException(422, "Chọn ít nhất 1 kênh hoặc nền tảng để lên lịch.")
+
+    if req.start_at and req.start_at.strip():
+        try:
+            base_dt = datetime.fromisoformat(req.start_at.strip().replace("Z", "+00:00"))
+            if base_dt.tzinfo is None:
+                base_dt = base_dt.replace(tzinfo=timezone(timedelta(hours=7)))
+            base_dt = base_dt.astimezone(timezone.utc)
+        except ValueError:
+            raise HTTPException(422, "Giờ bắt đầu không hợp lệ.")
+    else:
+        base_dt = datetime.now(timezone.utc) + timedelta(minutes=2)
+
+    existing_sched = db.list_publish_tasks(status="SCHEDULED")
+    occupied_by_key: dict[str, set[str]] = {}
+    for row in existing_sched:
+        key = row.get("account_id") or row.get("platform") or ""
+        occupied_by_key.setdefault(key, set()).add(slot_bucket_vn(row["scheduled_at"]))
+
+    created: list[dict[str, Any]] = []
+    step_by_key: dict[str, int] = {}
+    for job in jobs:
+        parts = job["parts"]
+        total_parts = len(parts)
+        for idx, part in enumerate(parts):
+            for plat, aid, aname, acc in targets:
+                key = aid or plat
+                if req.use_golden_slots:
+                    occ = occupied_by_key.setdefault(key, set())
+                    sched_iso = next_golden_slot(acc, occ, after_utc=base_dt)
+                else:
+                    step = step_by_key.get(key, 0)
+                    sched_iso = (base_dt + timedelta(minutes=step * req.gap_minutes)).isoformat()
+                    step_by_key[key] = step + 1
+                title, caption = build_channel_metadata(
+                    job_title=job["title"],
+                    winner=job.get("winner"),
+                    part_index=int(part.get("part_index") or (idx + 1)),
+                    total_parts=total_parts,
+                    cta_text=part.get("cta_text"),
+                    language=job.get("language") or "en",
+                    video_type=job.get("video_type") or "silent_game",
+                    account=acc,
+                )
+                created.append(
+                    db.create_publish_task(
+                        job_id=job["id"],
+                        part_id=part["id"],
+                        platform=plat,
+                        account_id=aid,
+                        account_name=aname,
+                        title=title,
+                        caption=caption,
+                        scheduled_at=sched_iso,
+                    )
+                )
+    return {"ok": True, "created": len(created), "tasks": created}
 
 
 @app.post("/api/publish-tasks/{task_id}/publish-now")
@@ -1788,12 +2072,22 @@ class SocialAccountCreateReq(BaseModel):
 
 @app.get("/api/social-accounts")
 def api_list_social_accounts():
-    # Mask sensitive token strings on read while keeping handle/profile visible
+    from app.integrations.publisher import format_golden_slots
+
+    # Mask sensitive token strings on read while keeping handle/profile/presets visible
     accounts = db.list_social_accounts()
     for a in accounts:
         creds = a.get("credentials") or {}
         a["profile_id"] = creds.get("profile_id", "")
         a["webhook_url"] = creds.get("webhook_url", "")
+        a["golden_slots"] = format_golden_slots(creds.get("golden_slots"))
+        a["default_caption_template"] = creds.get("default_caption_template", "")
+        a["default_hashtags"] = creds.get("default_hashtags", "")
+        a["auto_publish_ready"] = bool(
+            (creds.get("access_token") or "").strip()
+            or (creds.get("webhook_url") or "").strip()
+            or (creds.get("youtube_token_path") or "").strip()
+        )
         a["credentials"] = {k: ("***" if "token" in k.lower() and v else v) for k, v in creds.items()}
     return {"accounts": accounts}
 
@@ -1809,6 +2103,23 @@ def api_create_social_account(req: SocialAccountCreateReq):
         credentials=req.credentials,
         gdrive_folder_id=req.gdrive_folder_id,
     )
+
+
+@app.put("/api/social-accounts/{account_id}")
+def api_update_social_account(account_id: str, req: SocialAccountCreateReq):
+    if not req.name.strip():
+        raise HTTPException(400, "Tên kênh không được để trống")
+    updated = db.update_social_account(
+        account_id=account_id,
+        name=req.name,
+        platform=req.platform,
+        handle=req.handle,
+        credentials=req.credentials,
+        gdrive_folder_id=req.gdrive_folder_id,
+    )
+    if not updated:
+        raise HTTPException(404, "Kênh không tồn tại")
+    return updated
 
 
 @app.delete("/api/social-accounts/{account_id}")

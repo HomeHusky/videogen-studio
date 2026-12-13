@@ -330,3 +330,67 @@ class MuseTest(unittest.TestCase):
         self.assertEqual(fresh["status"], "QUEUED")
         self.assertEqual(fresh["attempt"], 0)
         self.assertEqual(fresh["parts"], [])
+
+    def test_schedule_hub_golden_slots_presets_and_bulk_ops(self):
+        from app.integrations.publisher import has_auto_publish_creds
+        acc = self.admin.post("/api/social-accounts", json={
+            "name": "TikTok Main",
+            "platform": "tiktok",
+            "handle": "@husveo",
+            "credentials": {
+                "golden_slots": ["11:30", "18:00", "21:00"],
+                "default_caption_template": "{title} · Part {part}/{total}!",
+                "default_hashtags": "#fyp #satisfying",
+            },
+        }).json()
+        self.assertIn("id", acc)
+        # Update channel presets
+        upd = self.admin.put(f"/api/social-accounts/{acc['id']}", json={
+            "name": "TikTok Main",
+            "platform": "tiktok",
+            "handle": "@husveo",
+            "credentials": {
+                "golden_slots": ["11:30", "21:00"],
+                "default_caption_template": "{title} — Watch to end!",
+                "default_hashtags": "#fyp #viral",
+            },
+        })
+        self.assertEqual(upd.status_code, 200)
+        # Create two approved jobs with parts
+        jids = []
+        for idx in range(2):
+            j = db.create_job(self.batch, f"Race {idx+1}", "Brief", [], [], 20, source_mode="muse_hook", source_provider="muse_hook")["id"]
+            db.replace_video_parts(j, [{"part_index": 1, "total_parts": 1, "file_path": "", "duration": 20.0, "is_final": True, "gdrive_file_id": f"file00000000{idx+1}"}])
+            db.update_job(j, status="APPROVED")
+            jids.append(j)
+        # Bulk schedule onto golden slots
+        res = self.admin.post("/api/publish-tasks/schedule-job", json={
+            "job_ids": jids,
+            "account_ids": [acc["id"]],
+            "use_golden_slots": True,
+        })
+        self.assertEqual(res.status_code, 200, res.text)
+        tasks = res.json()["tasks"]
+        self.assertEqual(len(tasks), 2)
+        self.assertNotEqual(tasks[0]["scheduled_at"], tasks[1]["scheduled_at"])
+        self.assertIn("Race 1 — Watch to end!", tasks[0]["caption"])
+        self.assertIn("#fyp #viral", tasks[0]["caption"])
+        # Manual-only channel must NOT be picked up by auto-publisher
+        self.assertFalse(has_auto_publish_creds(tasks[0], db.get_settings()))
+        # Bulk append hashtags
+        tids = [t["id"] for t in tasks]
+        self.admin.post("/api/publish-tasks/bulk-update", json={
+            "task_ids": tids, "action": "append_hashtags", "hashtags": "#shorts",
+        }).raise_for_status()
+        self.assertIn("#shorts", db.get_publish_task(tids[0])["caption"])
+        # Edit single task
+        self.admin.patch(f"/api/publish-tasks/{tids[0]}", json={
+            "title": "Custom Title", "caption": "New body\n#custom",
+        }).raise_for_status()
+        self.assertEqual(db.get_publish_task(tids[0])["title"], "Custom Title")
+        # Mark manual published
+        self.admin.post(f"/api/publish-tasks/{tids[0]}/mark-published").raise_for_status()
+        self.assertEqual(db.get_publish_task(tids[0])["status"], "PUBLISHED")
+        # Bulk delete
+        d = self.admin.post("/api/publish-tasks/bulk-delete", json={"task_ids": tids})
+        self.assertEqual(d.json()["deleted"], 2)

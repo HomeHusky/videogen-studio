@@ -511,6 +511,40 @@ def create_social_account(
     return get_social_account(aid) or {}
 
 
+def update_social_account(
+    account_id: str,
+    name: str | None = None,
+    platform: str | None = None,
+    handle: str | None = None,
+    credentials: dict[str, Any] | None = None,
+    gdrive_folder_id: str | None = None,
+) -> dict[str, Any] | None:
+    cur = get_social_account(account_id)
+    if not cur:
+        return None
+    new_name = name.strip() if name is not None and name.strip() else cur["name"]
+    new_plat = platform.strip() if platform is not None and platform.strip() else cur["platform"]
+    new_handle = handle.strip() if handle is not None else cur.get("handle", "")
+    new_folder = gdrive_folder_id.strip() if gdrive_folder_id is not None else cur.get("gdrive_folder_id", "")
+    merged_creds = dict(cur.get("credentials") or {})
+    if credentials is not None:
+        for k, v in credentials.items():
+            # Keep existing secret token when client sends masked "***" or omits token update
+            if "token" in k.lower() and (v == "***" or v is None):
+                continue
+            merged_creds[k] = v
+    with get_conn() as conn:
+        conn.execute(
+            """
+            UPDATE social_accounts
+            SET name = ?, platform = ?, handle = ?, credentials_json = ?, gdrive_folder_id = ?
+            WHERE id = ?
+            """,
+            (new_name, new_plat, new_handle, json.dumps(merged_creds, ensure_ascii=False), new_folder, account_id),
+        )
+    return get_social_account(account_id)
+
+
 def delete_social_account(account_id: str) -> None:
     with get_conn() as conn:
         conn.execute("DELETE FROM social_accounts WHERE id = ?", (account_id,))
@@ -980,6 +1014,25 @@ def list_publish_tasks(status: str | None = None) -> list[dict[str, Any]]:
         return conn.fetchall(q, vals)
 
 
+def get_publish_task(task_id: str) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        return conn.fetchone(
+            """
+            SELECT pt.*, j.title AS job_title, j.batch_id AS batch_id, b.name AS batch_name,
+                   j.image_paths_json AS job_image_paths_json, j.qa_sheet_path AS job_qa_sheet_path,
+                   j.winner AS job_winner, j.source_mode, j.attempt,
+                   vp.part_index, vp.total_parts, vp.duration AS part_duration,
+                   vp.file_path, vp.gdrive_file_id, vp.gdrive_web_link
+            FROM publish_tasks pt
+            JOIN jobs j ON j.id = pt.job_id
+            LEFT JOIN batches b ON b.id = j.batch_id
+            JOIN video_parts vp ON vp.id = pt.part_id
+            WHERE pt.id = ?
+            """,
+            (task_id,),
+        )
+
+
 def update_publish_task(task_id: str, **kwargs: Any) -> None:
     if not kwargs:
         return
@@ -987,6 +1040,12 @@ def update_publish_task(task_id: str, **kwargs: Any) -> None:
     vals = list(kwargs.values()) + [task_id]
     with get_conn() as conn:
         conn.execute(f"UPDATE publish_tasks SET {', '.join(cols)} WHERE id = ?", vals)
+
+
+def delete_publish_task(task_id: str) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM publish_tasks WHERE id = ?", (task_id,))
+        return bool(cur.rowcount)
 
 
 # --- Connected Agents Registry & Command Queue (Manual Run + Per-Agent Schedule) ---
