@@ -1084,7 +1084,7 @@ function renderSingleJobRow(j) {
   return `
     <div class="list-row">
       <div class="list-row-main">
-        ${canMove(j) ? `<input type="checkbox" class="muse-choice" aria-label="Chọn ${esc(j.title)}" value="${esc(j.id)}" onchange="toggleWaiting(this)" ${waitingIds.has(j.id) ? "checked" : ""}>` : ""}
+        <input type="checkbox" class="muse-choice" aria-label="Chọn ${esc(j.title)}" value="${esc(j.id)}" onchange="toggleWaiting(this)" ${waitingIds.has(j.id) ? "checked" : ""}>
         <div class="row-thumb">${thumb}</div>
         <div style="min-width:0;flex:1;">
           <div class="row-head-line">
@@ -3564,8 +3564,15 @@ function canMove(j) {
     ["auto_code", "muse_hook"].includes(j.source_mode) && !j.parts?.length;
 }
 
+function visibleQueueJobs() {
+  const batchIds = new Set(state.batches.map(b => b.id));
+  return state.jobs.filter(j => j.video_type !== "voiceover" && (
+    state.selectedBatchId === "__ALL__" ? batchIds.has(j.batch_id) : j.batch_id === state.selectedBatchId
+  ));
+}
+
 function visibleWaiting() {
-  return state.jobs.filter(j => canMove(j) && (state.selectedBatchId === "__ALL__" || j.batch_id === state.selectedBatchId));
+  return visibleQueueJobs().filter(canMove);
 }
 
 function toggleWaiting(input) {
@@ -3575,11 +3582,16 @@ function toggleWaiting(input) {
   updateQueueTools();
 }
 
-function selectWaiting(all) {
+function selectJobs(mode) {
   waitingIds.clear();
-  if (all) visibleWaiting().forEach(j => waitingIds.add(j.id));
+  if (mode === "all") visibleQueueJobs().forEach(j => waitingIds.add(j.id));
+  else if (mode === "waiting") visibleWaiting().forEach(j => waitingIds.add(j.id));
   document.querySelectorAll(".muse-choice").forEach(el => { el.checked = waitingIds.has(el.value); });
   updateQueueTools();
+}
+
+function selectWaiting(all) {
+  selectJobs(all ? "waiting" : "none");
 }
 
 function openQueueTools() {
@@ -3595,16 +3607,21 @@ function updateQueueTools() {
   const providers = [{id:"muse_hook", name:"Muse Cloud"}, ...state.videoSources.filter(s => s.kind !== "flow_dropin" && s.active !== 0)];
   setSelectOptionsIfChanged(sel, providers.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join(""),
     providers.some(s => s.id === sel.value) ? sel.value : "muse_hook");
-  const jobs = visibleWaiting();
-  const selected = jobs.filter(j => waitingIds.has(j.id));
+  const allJobs = visibleQueueJobs();
+  const selected = allJobs.filter(j => waitingIds.has(j.id));
   for (const id of waitingIds) if (!selected.some(j => j.id === id)) waitingIds.delete(id);
-  const changed = selected.filter(j => j.source_provider !== sel.value);
+  const changed = selected.filter(j => canMove(j) && j.source_provider !== sel.value);
   const clips = changed.reduce((sum,j) => sum + clipCount(j), 0);
   const isMuse = sel.value === "muse_hook";
   const invalid = changed.some(j => isMuse ? j.max_part_sec < 10 || j.max_part_sec > 60 : j.max_part_sec < 15);
   document.getElementById("queue-apply").disabled = !changed.length || invalid;
+  const delBtn = document.getElementById("queue-delete");
+  if (delBtn) {
+    delBtn.disabled = !selected.length;
+    delBtn.textContent = selected.length ? `Xóa (${selected.length})` : "Xóa đã chọn";
+  }
   document.getElementById("queue-selection").textContent =
-    `Đã chọn ${selected.length}/${jobs.length} video đang chờ · Đổi nguồn ${changed.length} video` +
+    `Đã chọn ${selected.length}/${allJobs.length} video · Có thể đổi nguồn ${changed.length} video` +
     (isMuse && changed.length ? ` · Tổng ${clips} clip` : "") +
     (invalid ? (isMuse ? " · Muse cần 10–60 giây mỗi video." : " · Nguồn này cần ít nhất 15 giây.") : "");
   const limits = state.settings.muse_limits;
@@ -3636,9 +3653,30 @@ async function applyQueueSource(btn) {
     try {
       const result = await api("/api/muse/queue/source", {method:"POST",headers:{"Content-Type":"application/json","X-Muse-Admin":"1"},
         body:JSON.stringify({job_ids:ids,provider:sel.value})});
-      selectWaiting(false);
+      selectJobs("none");
       toast(`Đã chuyển ${result.updated} video.`);
     } catch(e) { toast(e.message); }
+    await refreshAll();
+  });
+  updateQueueTools();
+}
+
+async function bulkDeleteJobs(btn) {
+  const selected = visibleQueueJobs().filter(j => waitingIds.has(j.id));
+  if (!selected.length) return;
+  const rendering = selected.filter(j => j.status === "MUSE_RENDERING").length;
+  const note = rendering ? `\nLưu ý: ${rendering} video đang được Muse render sẽ dừng ở mốc kiểm tra tiếp theo.` : "";
+  if (!confirm(`Xóa vĩnh viễn ${selected.length} ý tưởng đã chọn?${note}`)) return;
+  await withActionLock("bulk-del", btn, "Đang xóa…", async () => {
+    try {
+      const result = await api("/api/jobs/bulk-delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ job_ids: selected.map(j => j.id) }),
+      });
+      selectJobs("none");
+      toast(`Đã xóa ${result.deleted} ý tưởng.`);
+    } catch (e) { toast(e.message); }
     await refreshAll();
   });
   updateQueueTools();

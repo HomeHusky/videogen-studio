@@ -21,7 +21,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app import auth, db, muse, pipeline
 from app.agents.antigravity_bridge import get_antigravity_bridge_status
@@ -1012,6 +1012,25 @@ def api_requeue_job(job_id: str):
     pipeline._refresh_batch_status(job["batch_id"])
     fresh = db.get_job(job_id)
     return {"ok": True, "job": _decorate_job(fresh) if fresh else None}
+
+
+class BulkDeleteJobsReq(BaseModel):
+    job_ids: list[str] = Field(min_length=1, max_length=200)
+
+
+@app.post("/api/jobs/bulk-delete")
+def api_bulk_delete_jobs(req: BulkDeleteJobsReq):
+    ids = list(dict.fromkeys(req.job_ids))
+    deleted = 0
+    batch_ids: set[str] = set()
+    for jid in ids:
+        bid = db.delete_job(jid)
+        if bid:
+            deleted += 1
+            batch_ids.add(bid)
+    for bid in batch_ids:
+        pipeline._refresh_batch_status(bid)
+    return {"ok": True, "deleted": deleted}
 
 
 @app.delete("/api/jobs/{job_id}")

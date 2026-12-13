@@ -306,3 +306,16 @@ class MuseTest(unittest.TestCase):
         unknown = self.client.get("/api/muse/jobs/job_missing/status", headers=self.headers)
         self.assertEqual(unknown.status_code, 200)
         self.assertEqual(unknown.json(), {"exists": False, "status": "DELETED", "active": False})
+
+    def test_bulk_delete_jobs(self):
+        ids = [self.create(), self.create()]
+        self.dispatch = self.poll()["batch_id"]
+        self.claim(1).raise_for_status()
+        self.assertEqual(self.client.post("/api/jobs/bulk-delete", json={"job_ids": ids}).status_code, 401)
+        res = self.admin.post("/api/jobs/bulk-delete", json={"job_ids": ids})
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()["deleted"], 2)
+        for jid in ids:
+            self.assertIsNone(db.get_job(jid))
+            st = self.client.get(f"/api/muse/jobs/{jid}/status", headers=self.headers)
+            self.assertEqual(st.json(), {"exists": False, "status": "DELETED", "active": False})
