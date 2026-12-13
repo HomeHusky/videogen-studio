@@ -38,11 +38,11 @@ class Claim(BaseModel):
 class MemoryCheck(BaseModel):
     id: str = Field(max_length=128)
     status: Literal["APPLIED", "NOT_APPLICABLE", "VIOLATED"]
-    note: str = Field(default="", max_length=600)
+    note: str | None = Field(default="", max_length=600)
 
 
 class Result(BaseModel):
-    memory_checks: list[MemoryCheck] = Field(default_factory=list, max_length=500)
+    memory_checks: list[MemoryCheck] | None = Field(default_factory=list, max_length=500)
     winner: str | None = Field(None, max_length=120)
     qa_notes: str | None = Field(None, max_length=2000)
     batch_id: str
@@ -309,7 +309,7 @@ def result(req: Result, background: BackgroundTasks, x_api_key: str = Header("")
             if any(v["file_id"] == req.drive_file_id for v in json.loads(row["muse_versions"])):
                 raise HTTPException(409, "Revision must use a new Drive file")
             rules = json.loads(row["qa_report_json"] or "{}").get("memory_rules", [])
-            audit = evaluate_memory_audit(rules, {"memory_checks": [c.model_dump() for c in req.memory_checks]})
+            audit = evaluate_memory_audit(rules, {"memory_checks": [c.model_dump() for c in (req.memory_checks or [])]})
             report = {"memory_audit": audit, "qa_notes": req.qa_notes, "technical_status": "RUNNING"}
             conn.execute("""UPDATE jobs SET num_parts=1,total_duration=max_part_sec,qa_report_json=?,
                 qa_passed=NULL,qa_score=NULL,winner=? WHERE id=?""",

@@ -245,7 +245,7 @@ class MuseTest(unittest.TestCase):
         self.dispatch = self.poll()["batch_id"]
         first = self.claim().json()
         self.assertIn(rule["rule_text"], first["jobs"][0]["prompt"])
-        self.send(first, "DONE", drive_file_id="file0000000001").raise_for_status()
+        self.send(first, "DONE", drive_file_id="file0000000001", memory_checks=None).raise_for_status()
         approve = f"/api/jobs/{job}/approve"
         self.assertEqual(self.admin.post(approve,json={"version":1}).status_code,409)
         revision = f"/api/jobs/{job}/request-revision"
