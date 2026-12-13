@@ -8,10 +8,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 COPY pyproject.toml ./
+RUN mkdir -p app /app/data/credentials && touch app/__init__.py \
+    && pip install --no-cache-dir -e .
+
 COPY app ./app
 COPY run.py ./
-
-RUN pip install --no-cache-dir . && mkdir -p /app/data/credentials
 
 ENV HOST=0.0.0.0
 ENV PORT=10000

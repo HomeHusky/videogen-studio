@@ -4,6 +4,8 @@ services:
     runtime: docker
     plan: free
     region: singapore
+    branch: main
+    autoDeploy: true
     healthCheckPath: /api/health
     envVars:
       - key: APP_AUTH_ENABLED
