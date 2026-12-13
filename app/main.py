@@ -895,6 +895,99 @@ def api_request_revision(job_id: str, req: RevisionReq):
     }
 
 
+@app.post("/api/jobs/{job_id}/revise")
+async def api_revise_job_with_edits(
+    job_id: str,
+    title: str = Form(...),
+    brief: str = Form(...),
+    feedback: str = Form(""),
+    batch_id: str | None = Form(None),
+    max_part_sec: int | None = Form(None),
+    segment_sec: int | None = Form(None),
+    keep_image_paths_json: str | None = Form(None),
+    images: list[UploadFile] = File(default=[]),
+):
+    """
+    Revision with full edits (title, multi-frame brief, duration, segment_sec, reference images, feedback):
+    - Validates inputs BEFORE mutating job state
+    - Archives previous Muse version & appends versioned feedback (and Memory inbox entry)
+    - Applies all edits and returns job to QUEUED for the next Muse render version (v2+)
+    """
+    job = db.get_job(job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    if not title.strip() or not brief.strip():
+        raise HTTPException(400, "Tên và kịch bản không được để trống")
+
+    is_muse = job["source_mode"] == "muse_hook"
+    if is_muse and job["status"] != "PENDING_APPROVAL":
+        raise HTTPException(409, "Video Muse không còn chờ duyệt.")
+
+    final_sec = (
+        muse.duration(job["max_part_sec"] if max_part_sec is None else max_part_sec)
+        if is_muse
+        else max(15, min(90, int(job["max_part_sec"] if max_part_sec is None else max_part_sec)))
+    )
+    old_batch_id = job["batch_id"]
+    new_batch_id = (batch_id or "").strip() or old_batch_id
+    if new_batch_id != old_batch_id and not db.get_batch(new_batch_id):
+        raise HTTPException(404, "Batch mới không tồn tại")
+
+    if keep_image_paths_json is not None:
+        try:
+            kept = json.loads(keep_image_paths_json)
+            if not isinstance(kept, list):
+                kept = list(job.get("image_paths") or [])
+        except Exception:
+            kept = list(job.get("image_paths") or [])
+    else:
+        kept = list(job.get("image_paths") or [])
+
+    existing_set = set(job.get("image_paths") or [])
+    final_paths = [p for p in kept if p in existing_set]
+    for idx, up in enumerate(images):
+        if not up.filename:
+            continue
+        raw = await up.read()
+        if not raw:
+            continue
+        final_paths.append(
+            _persist_image_bytes(
+                raw,
+                filename=up.filename or f"ref_rev_{idx + 1}.jpg",
+                require_jpeg=is_muse,
+                kind="ref_image",
+                job_id=job_id,
+            )
+        )
+
+    fb_text = (feedback or "").strip()
+    try:
+        updated = db.append_job_feedback(job_id, fb_text, requeue=True)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if not updated:
+        raise HTTPException(404, "Job not found")
+
+    patch: dict[str, Any] = {
+        "title": title.strip(),
+        "brief": brief.strip(),
+        "batch_id": new_batch_id,
+        "max_part_sec": final_sec,
+        "image_paths": final_paths,
+        "external_prompt": build_external_video_prompt(title.strip(), brief.strip(), int(final_sec)),
+    }
+    if segment_sec is not None:
+        patch["segment_sec"] = max(3, min(60, int(segment_sec)))
+    db.update_job(job_id, **patch)
+    db.append_job_log(job_id, "EDIT", f"Cập nhật kịch bản/ảnh & tạo bản v{max(1, int(updated.get('attempt') or 2))}")
+    pipeline._refresh_batch_status(new_batch_id)
+    if new_batch_id != old_batch_id:
+        pipeline._refresh_batch_status(old_batch_id)
+    fresh = db.get_job(job_id) or updated
+    return {"ok": True, "job": _decorate_job(fresh), "requeued": True}
+
+
 @app.post("/api/jobs/{job_id}/edit")
 async def api_edit_job(
     job_id: str,
@@ -2232,6 +2325,7 @@ def api_update_settings(patch: dict[str, Any]):
 class OptimizeScenesReq(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     brief: str = Field(default="", max_length=8000)
+    feedback: str = Field(default="", max_length=2000)
     total_seconds: int = Field(ge=10, le=60)
     frame_seconds: int = Field(default=10, ge=3, le=60)
     current_scenes: list[str] = Field(default_factory=list, max_length=20)
@@ -2296,12 +2390,14 @@ def api_ai_optimize_scenes(req: OptimizeScenesReq):
         "Viết tiếng Việt rõ ràng, súc tích, dễ render. "
         'CHỈ trả về JSON hợp lệ theo đúng mẫu: {"scenes": ["Khung 1 ...", "Khung 2 ..."]}.'
     )
+    fb_block = f"\n\nGóp ý cần sửa từ bản trước (ưu tiên áp dụng):\n{req.feedback.strip()}" if req.feedback.strip() else ""
     user_prompt = (
         f"Tiêu đề: {req.title.strip()}\n"
         f"Tổng thời lượng: {req.total_seconds}s · Chia thành ĐÚNG {n} khung:\n"
         + "\n".join(slots_desc)
-        + f"\n\nQuy tắc Memory đang bật (cần tuân thủ nếu liên quan):\n{mem_text}\n\n"
-        f"Kịch bản gốc / ghi chú hiện tại:\n{source_brief or req.title.strip()}\n\n"
+        + f"\n\nQuy tắc Memory đang bật (cần tuân thủ nếu liên quan):\n{mem_text}"
+        + fb_block
+        + f"\n\nKịch bản gốc / ghi chú hiện tại:\n{source_brief or req.title.strip()}\n\n"
         f"Trả về JSON với mảng `scenes` có ĐÚNG {n} phần tử tương ứng {n} khung trên."
     )
 

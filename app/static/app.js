@@ -2508,12 +2508,13 @@ async function optimizeEditJobScenes(btnEl) {
   const frame_seconds = Math.max(3, Math.min(60, Math.round(Number(document.getElementById("edit-job-frame-sec").value || 10))));
   const current_scenes = readEditSceneValues().map(s => s.trim()).filter(Boolean);
   const brief = current_scenes.join("\n\n") || document.getElementById("edit-job-brief").value.trim();
+  const feedback = state.editJobMode === "revision" ? (document.getElementById("edit-job-feedback")?.value.trim() || "") : "";
   await withActionLock("ai-opt-scenes", btnEl, "Đang tối ưu AI...", async () => {
     try {
       const r = await api("/api/ai/optimize-scenes", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title, brief, total_seconds, frame_seconds, current_scenes }),
+        body: JSON.stringify({ title, brief, feedback, total_seconds, frame_seconds, current_scenes }),
       });
       renderEditSceneBoxes(r.scenes || []);
       toast(`Đã tối ưu ${(r.scenes || []).length} khung qua ${r.provider || r.model}.`);
@@ -2521,12 +2522,49 @@ async function optimizeEditJobScenes(btnEl) {
   });
 }
 
-function openEditJob(jobId) {
+function addEditFeedbackChip(txt) {
+  const ta = document.getElementById("edit-job-feedback");
+  if (!ta) return;
+  ta.value = (ta.value.trim() ? ta.value.trim() + " " : "") + txt;
+}
+
+function openEditJob(jobId, mode = "edit") {
   const job = state.jobs.find(j => j.id === jobId);
   if (!job) return;
   state.editingJobId = jobId;
+  state.editJobMode = mode;
   state.editKeepPaths = [...(job.image_paths || [])];
   state.editNewFiles = [];
+  const isRev = mode === "revision";
+  const curVer = Math.max(1, Number(job.attempt || 1));
+  const titleEl = document.getElementById("edit-job-modal-title");
+  if (titleEl) titleEl.textContent = isRev ? "Chưa đồng ý · Sửa lại & tạo bản mới" : "Sửa ý tưởng & chia khung cảnh";
+  const verPill = document.getElementById("edit-job-ver-pill");
+  if (verPill) {
+    verPill.style.display = isRev ? "inline-flex" : "none";
+    verPill.textContent = `v${curVer} → v${curVer + 1}`;
+  }
+  const fbWrap = document.getElementById("edit-rev-feedback-wrap");
+  if (fbWrap) fbWrap.style.display = isRev ? "flex" : "none";
+  const fbInput = document.getElementById("edit-job-feedback");
+  if (fbInput) fbInput.value = "";
+  const histBox = document.getElementById("edit-rev-history");
+  const hist = job.feedback_history || [];
+  if (histBox) {
+    if (isRev && hist.length) {
+      histBox.style.display = "flex";
+      histBox.innerHTML = `<div class="fb-history-title">Feedback các version trước</div>` +
+        hist.map(f => `<div class="fb-item"><span class="fb-ver">v${esc(f.attempt || 1)}</span><span>${esc(f.text)}</span></div>`).join("");
+    } else {
+      histBox.style.display = "none";
+      histBox.innerHTML = "";
+    }
+  }
+  const reqWrap = document.getElementById("edit-job-requeue-wrap");
+  if (reqWrap) reqWrap.style.display = isRev ? "none" : "inline-flex";
+  const saveLbl = document.getElementById("btn-save-edit-job-lbl");
+  if (saveLbl) saveLbl.textContent = isRev ? `Lưu & tạo bản v${curVer + 1} bằng Muse` : "Lưu thay đổi";
+
   document.getElementById("edit-job-title").value = job.title || "";
   document.getElementById("edit-job-brief").value = job.brief || "";
   const totalSec = Math.max(10, Math.min(60, Number(job.max_part_sec || 30)));
@@ -2597,12 +2635,13 @@ function renderEditThumbs(job) {
 async function confirmEditJob(btnEl) {
   const jobId = state.editingJobId;
   if (!jobId) return;
+  const isRev = state.editJobMode === "revision";
   const title = document.getElementById("edit-job-title").value.trim();
   const scenes = readEditSceneValues().map(s => s.trim()).filter(Boolean);
   const brief = scenes.join("\n\n") || document.getElementById("edit-job-brief").value.trim();
   if (!title || !brief) return toast("Tên và kịch bản không được để trống.");
 
-  await withActionLock(`edit-job:${jobId}`, btnEl, "Đang lưu...", async () => {
+  await withActionLock(`edit-job:${jobId}`, btnEl, isRev ? "Đang tạo bản mới..." : "Đang lưu...", async () => {
     const fd = new FormData();
     fd.append("title", title);
     fd.append("brief", brief);
@@ -2610,13 +2649,18 @@ async function confirmEditJob(btnEl) {
     fd.append("max_part_sec", document.getElementById("edit-job-max-part").value);
     fd.append("segment_sec", document.getElementById("edit-job-frame-sec")?.value || "10");
     fd.append("keep_image_paths_json", JSON.stringify(state.editKeepPaths));
-    fd.append("requeue", document.getElementById("edit-job-requeue").checked ? "true" : "false");
+    if (isRev) {
+      fd.append("feedback", (document.getElementById("edit-job-feedback")?.value || "").trim());
+    } else {
+      fd.append("requeue", document.getElementById("edit-job-requeue").checked ? "true" : "false");
+    }
     for (const f of state.editNewFiles) fd.append("images", f);
 
     try {
-      await api(`/api/jobs/${jobId}/edit`, { method: "POST", body: fd });
+      const endpoint = isRev ? `/api/jobs/${jobId}/revise` : `/api/jobs/${jobId}/edit`;
+      await api(endpoint, { method: "POST", body: fd });
       closeModal("edit-job-modal");
-      toast("Đã lưu chỉnh sửa ý tưởng.");
+      toast(isRev ? "Đã lưu chỉnh sửa & đưa bản mới vào hàng chờ Muse." : "Đã lưu chỉnh sửa ý tưởng.");
       await refreshAll();
     } catch (e) { toast(e.message); }
   });
@@ -2681,27 +2725,7 @@ async function rejectJob(jobId, btnEl) {
 
 function openRegen(jobId) {
   pauseAllVideos();
-  state.regenJobId = jobId;
-  const job = state.jobs.find(j => j.id === jobId);
-  const muse = job?.source_mode === "muse_hook";
-  document.getElementById("btn-regen-now").style.display = muse ? "none" : "";
-  document.querySelector("#btn-regen-queue span").textContent = muse ? "Tạo bản mới bằng Muse" : "Trả về hàng chờ";
-  document.getElementById("regen-note").value = "";
-  const vp = document.getElementById("regen-ver-pill");
-  if (vp) vp.textContent = `v${Math.max(1, Number(job?.attempt || 1))}`;
-  const histBox = document.getElementById("regen-history");
-  const hist = job?.feedback_history || [];
-  if (histBox) {
-    if (hist.length) {
-      histBox.style.display = "flex";
-      histBox.innerHTML = `<div class="fb-history-title">Feedback các version trước (tự giữ lại)</div>` +
-        hist.map(f => `<div class="fb-item"><span class="fb-ver">v${esc(f.attempt || 1)}</span><span>${esc(f.text)}</span></div>`).join("");
-    } else {
-      histBox.style.display = "none";
-      histBox.innerHTML = "";
-    }
-  }
-  openModal("regen-modal");
+  openEditJob(jobId, "revision");
 }
 function addRegenChip(txt) {
   const ta = document.getElementById("regen-note");

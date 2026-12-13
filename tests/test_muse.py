@@ -551,3 +551,76 @@ class MuseTest(unittest.TestCase):
             self.assertEqual(body["scenes"], ["A", "B", "C"])
             self.assertIn("OpenRouter", body["provider"])
             self.assertEqual(len(calls), 3)
+
+    def test_revise_muse_job_with_edits_images_and_feedback(self):
+        import io
+        from PIL import Image
+
+        def make_png(color):
+            buf = io.BytesIO()
+            Image.new("RGB", (64, 64), color).save(buf, format="PNG")
+            return buf.getvalue()
+
+        r0 = self.admin.post(
+            "/api/jobs",
+            data=dict(batch_id=self.batch, title="Old Title", brief="Old brief", max_part_sec=20, source_provider="muse_hook"),
+            files=[("images", ("orig.png", make_png((20, 40, 80)), "image/png"))],
+        )
+        self.assertEqual(r0.status_code, 200, r0.text)
+        job = r0.json()["id"]
+        old_imgs = db.get_job(job)["image_paths"]
+        self.assertEqual(len(old_imgs), 1)
+
+        # Render v1 -> PENDING_APPROVAL
+        self.dispatch = self.poll()["batch_id"]
+        first = self.claim().json()
+        self.send(first, "DONE", drive_file_id="file_v1_000001").raise_for_status()
+        self.assertEqual(db.get_job(job)["status"], "PENDING_APPROVAL")
+
+        # Revise with full edits: new title, multi-frame brief, duration 25s / 10s frame, drop old img + upload new img + feedback
+        rev = self.admin.post(
+            f"/api/jobs/{job}/revise",
+            data={
+                "title": "New Revised Title",
+                "brief": "Scene 1 clean start\n\nScene 2 fast clash\n\nScene 3 clear winner",
+                "feedback": "Remove HUD text and slow down finish",
+                "max_part_sec": 25,
+                "segment_sec": 10,
+                "keep_image_paths_json": "[]",
+            },
+            files=[("images", ("new_ref.png", make_png((200, 60, 40)), "image/png"))],
+        )
+        self.assertEqual(rev.status_code, 200, rev.text)
+        body = rev.json()
+        self.assertTrue(body["ok"])
+        self.assertTrue(body["requeued"])
+
+        fresh = db.get_job(job)
+        self.assertEqual(fresh["status"], "QUEUED")
+        self.assertEqual(fresh["attempt"], 2)
+        self.assertEqual(fresh["title"], "New Revised Title")
+        self.assertEqual(fresh["max_part_sec"], 25)
+        self.assertEqual(fresh["segment_sec"], 10)
+        self.assertEqual(fresh["parts"], [])
+        self.assertEqual(fresh["muse_versions"][0]["file_id"], "file_v1_000001")
+        self.assertEqual(len(fresh["image_paths"]), 1)
+        self.assertNotEqual(fresh["image_paths"][0], old_imgs[0])
+        self.assertTrue(fresh["image_paths"][0].endswith(".jpg"))
+        self.assertEqual(len(fresh["feedback_history"]), 1)
+        self.assertIn("Remove HUD text", fresh["feedback_history"][0]["text"])
+
+        # Claim v2 and verify drive_filename, segments [10, 10, 5], prompt, and signed image URL
+        self.dispatch = self.poll()["batch_id"]
+        second = self.claim().json()
+        item = second["jobs"][0]
+        self.assertEqual(item["drive_filename"], f"{job}_v2.mp4")
+        self.assertEqual([s["duration_seconds"] for s in item["segments"]], [10, 10, 5])
+        self.assertEqual([s["prompt"] for s in item["segments"]], [
+            "Scene 1 clean start", "Scene 2 fast clash", "Scene 3 clear winner",
+        ])
+        self.assertIn("New Revised Title", item["prompt"])
+        self.assertIn("Remove HUD text", item["prompt"])
+        img_resp = self.client.get(item["reference_image_url"])
+        self.assertEqual(img_resp.status_code, 200)
+        self.assertTrue(img_resp.content.startswith(b"\xff\xd8"))
+

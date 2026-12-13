@@ -1237,14 +1237,30 @@
     </div>
   </div>
 
-  <!-- MODAL: EDIT IDEA IN BATCH (MULTI-FRAME EDITOR + GROQ AI OPTIMIZER) -->
+  <!-- MODAL: EDIT IDEA / REVISION WITH FULL MULTI-FRAME EDITOR + AI OPTIMIZER -->
   <div id="edit-job-modal" class="modal-bg" onclick="if(event.target===this) closeModal('edit-job-modal')">
-    <div class="modal wide" style="max-width:660px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-        <h3 style="margin:0;">Sửa ý tưởng &amp; chia khung cảnh</h3>
+    <div class="modal wide" style="max-width:680px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+        <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+          <h3 id="edit-job-modal-title" style="margin:0;">Sửa ý tưởng &amp; chia khung cảnh</h3>
+          <span id="edit-job-ver-pill" class="pill brand" style="display:none;">v1 → v2</span>
+        </div>
         <button type="button" class="btn btn-ghost btn-sm" onclick="closeModal('edit-job-modal')">Đóng</button>
       </div>
       <div style="display:flex;flex-direction:column;gap:10px;">
+        <!-- Revision Feedback Block (shown when opened from Review "Chưa đồng ý") -->
+        <div id="edit-rev-feedback-wrap" style="display:none;flex-direction:column;gap:8px;padding:10px 12px;border-radius:12px;border:1px solid var(--brand);background:var(--brand-soft);">
+          <label class="field-label" for="edit-job-feedback" style="margin:0;">Góp ý bản hiện tại (tùy chọn · tự lưu vào Memory &amp; gửi cho AI tối ưu khung)</label>
+          <textarea id="edit-job-feedback" rows="2" placeholder="VD: Nhân vật lệch ảnh gốc, chuyển động quá nhanh, đoạn cuối chưa rõ bên thắng..." style="background:var(--bg);"></textarea>
+          <div class="chip-row" style="margin:0;">
+            <button type="button" class="chip-btn" onclick="addEditFeedbackChip('Cần giống ảnh gốc 100%, giữ đúng chất liệu và ánh sáng.')">Giống ảnh gốc</button>
+            <button type="button" class="chip-btn" onclick="addEditFeedbackChip('Chậm lại chút, bỏ hiệu ứng tia sáng gây rối mắt.')">Chậm &amp; sạch hơn</button>
+            <button type="button" class="chip-btn" onclick="addEditFeedbackChip('Bỏ chữ HUD và số đếm trên màn hình.')">Bỏ chữ HUD</button>
+            <button type="button" class="chip-btn" onclick="addEditFeedbackChip('Khung cuối kết thúc dứt khoát, rõ bên thắng.')">Kết thúc rõ hơn</button>
+          </div>
+          <div id="edit-rev-history" class="fb-inline-box" style="display:none;margin:0;background:var(--bg);"></div>
+        </div>
+
         <div>
           <label class="field-label" for="edit-job-title">Tên ý tưởng</label>
           <input id="edit-job-title" type="text" required />
@@ -1283,7 +1299,7 @@
             <input id="edit-job-images" type="file" accept="image/*" multiple style="display:none;" onchange="addEditFiles(this.files); this.value='';" />
           </div>
         </div>
-        <label style="display:inline-flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;">
+        <label id="edit-job-requeue-wrap" style="display:inline-flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;">
           <input id="edit-job-requeue" type="checkbox" />
           <span>Đưa lại vào hàng chờ render (QUEUED)</span>
         </label>
@@ -1292,7 +1308,7 @@
         <button type="button" class="btn btn-ghost" onclick="closeModal('edit-job-modal')">Hủy</button>
         <button type="button" id="btn-save-edit-job" class="btn btn-primary" onclick="confirmEditJob(this)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"/></svg>
-          <span>Lưu thay đổi</span>
+          <span id="btn-save-edit-job-lbl">Lưu thay đổi</span>
         </button>
       </div>
     </div>
