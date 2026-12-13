@@ -477,8 +477,8 @@ async def api_create_job(
     title: str = Form(...),
     brief: str = Form(...),
     max_part_sec: int | None = Form(None),
-    source_mode: str = Form("auto_code"),
-    source_provider: str = Form("src_antigravity"),
+    source_mode: str = Form("muse_hook"),
+    source_provider: str = Form("muse_hook"),
     platforms_json: str = Form('["youtube_shorts","tiktok"]'),
     target_account_ids_json: str = Form("[]"),
     images: list[UploadFile] = File(default=[]),
@@ -2013,7 +2013,7 @@ def _is_safe_public_url(url: str) -> bool:
         return False
 
 
-def _save_intake_images(batch_id: str, raw_images: list[Any]) -> list[str]:
+def _save_intake_images(batch_id: str, raw_images: list[Any], require_jpeg: bool = False) -> list[str]:
     if not raw_images:
         return []
     saved: list[str] = []
@@ -2043,7 +2043,7 @@ def _save_intake_images(batch_id: str, raw_images: list[Any]) -> list[str]:
                     continue
                 if not raw or len(raw) > max_bytes:
                     continue
-                saved.append(_persist_image_bytes(raw, filename=fname or f"ref_{idx + 1}.jpg", kind="ref_image"))
+                saved.append(_persist_image_bytes(raw, filename=fname or f"ref_{idx + 1}.jpg", kind="ref_image", require_jpeg=require_jpeg))
             elif url and _is_safe_public_url(url):
                 try:
                     resp = client.get(url)
@@ -2052,7 +2052,7 @@ def _save_intake_images(batch_id: str, raw_images: list[Any]) -> list[str]:
                     content = resp.content
                     if not content or len(content) > max_bytes:
                         continue
-                    saved.append(_persist_image_bytes(content, filename=fname or f"ref_{idx + 1}.jpg", kind="ref_image"))
+                    saved.append(_persist_image_bytes(content, filename=fname or f"ref_{idx + 1}.jpg", kind="ref_image", require_jpeg=require_jpeg))
                 except Exception:
                     continue
     return saved
@@ -2136,15 +2136,19 @@ async def api_intake_ideas(request: Request):
         brief = str(item.get("brief") or "").strip()
         if not title or not brief:
             continue
-        max_part = max(15, min(90, int(item.get("max_part_sec") or default_max_sec)))
-        source_provider = str(item.get("source_provider") or "src_antigravity").strip() or "src_antigravity"
-        src = db.get_video_source(source_provider)
-        mode = "external_dropin" if (src and src.get("kind") == "flow_dropin") else "auto_code"
+        source_provider = str(item.get("source_provider") or "muse_hook").strip() or "muse_hook"
+        if source_provider == "muse_hook":
+            mode = "muse_hook"
+            max_part = muse.duration(max(10, min(60, int(item.get("max_part_sec") or 20))))
+        else:
+            src = db.get_video_source(source_provider)
+            mode = "external_dropin" if (src and src.get("kind") == "flow_dropin") else "auto_code"
+            max_part = max(15, min(90, int(item.get("max_part_sec") or default_max_sec)))
         plats = item.get("platforms") if isinstance(item.get("platforms"), list) and item.get("platforms") else default_plats
         target_accs = item.get("target_account_ids") if isinstance(item.get("target_account_ids"), list) else []
 
         img_list = item.get("images") or ([] if not item.get("image_url") else [item.get("image_url")])
-        saved_paths = _save_intake_images(batch["id"], img_list if isinstance(img_list, list) else [])
+        saved_paths = _save_intake_images(batch["id"], img_list if isinstance(img_list, list) else [], require_jpeg=(mode == "muse_hook"))
 
         ext_prompt = build_external_video_prompt(title, brief, max_part)
         job = db.create_job(
@@ -2202,13 +2206,14 @@ async def api_intake_upload(
     brief: str = Form(...),
     batch_id: str = Form(""),
     batch_name: str = Form(""),
-    max_part_sec: int = Form(45),
-    source_provider: str = Form("src_antigravity"),
+    max_part_sec: int = Form(20),
+    source_provider: str = Form("muse_hook"),
     auto_run: bool = Form(False),
     images: list[UploadFile] = File(default=[]),
 ):
     """Multipart alternative for AI/CLI tools pushing binary local image files directly."""
     batch = _resolve_intake_batch(batch_id or None, batch_name or None)
+    is_muse = source_provider == "muse_hook"
     saved_paths: list[str] = []
     if images:
         for idx, up in enumerate(images[:8]):
@@ -2217,20 +2222,25 @@ async def api_intake_upload(
             raw = await up.read()
             if not raw:
                 continue
-            saved_paths.append(_persist_image_bytes(raw, filename=up.filename or f"ref_{idx + 1}.jpg", kind="ref_image"))
+            saved_paths.append(_persist_image_bytes(raw, filename=up.filename or f"ref_{idx + 1}.jpg", kind="ref_image", require_jpeg=is_muse))
 
     settings = db.get_settings()
     plats = settings.get("default_platforms") or ["youtube_shorts", "tiktok"]
-    src = db.get_video_source(source_provider)
-    mode = "external_dropin" if (src and src.get("kind") == "flow_dropin") else "auto_code"
-    ext_prompt = build_external_video_prompt(title.strip(), brief.strip(), int(max_part_sec))
+    if is_muse:
+        mode = "muse_hook"
+        final_sec = muse.duration(int(max_part_sec))
+    else:
+        src = db.get_video_source(source_provider)
+        mode = "external_dropin" if (src and src.get("kind") == "flow_dropin") else "auto_code"
+        final_sec = max(15, min(90, int(max_part_sec)))
+    ext_prompt = build_external_video_prompt(title.strip(), brief.strip(), final_sec)
     job = db.create_job(
         batch_id=batch["id"],
         title=title.strip(),
         brief=brief.strip(),
         image_paths=saved_paths,
         platforms=plats,
-        max_part_sec=max(15, min(90, int(max_part_sec))),
+        max_part_sec=final_sec,
         source_mode=mode,
         source_provider=source_provider,
         external_prompt=ext_prompt,

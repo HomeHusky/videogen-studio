@@ -319,3 +319,14 @@ class MuseTest(unittest.TestCase):
             self.assertIsNone(db.get_job(jid))
             st = self.client.get(f"/api/muse/jobs/{jid}/status", headers=self.headers)
             self.assertEqual(st.json(), {"exists": False, "status": "DELETED", "active": False})
+
+    def test_migrate_legacy_job_with_stale_parts_to_muse(self):
+        legacy = db.create_job(self.batch, "Old AGY", "Old script", [], [], 45)["id"]
+        db.replace_video_parts(legacy, [{"part_index": 1, "total_parts": 1, "file_path": "", "duration": 45.0, "is_final": True}])
+        db.update_job(legacy, status="QUEUED", attempt=1)
+        self.admin.post("/api/muse/queue/source", json={"job_ids": [legacy], "provider": "muse_hook"}).raise_for_status()
+        fresh = db.get_job(legacy)
+        self.assertEqual(fresh["source_mode"], "muse_hook")
+        self.assertEqual(fresh["status"], "QUEUED")
+        self.assertEqual(fresh["attempt"], 0)
+        self.assertEqual(fresh["parts"], [])

@@ -113,11 +113,16 @@ def change_source(req: SourceChange, request: Request):
             image_paths_json,attempt FROM jobs WHERE id IN ({marks}) ORDER BY id{lock}""", ids)
         if len(rows) != len(ids):
             raise HTTPException(409, "Danh sách đã thay đổi, hãy chọn lại.")
+        stale_parts_ids = []
         for row in rows:
-            if (row["status"] != "QUEUED" or row["claimed_by"] or row["video_type"] != "silent_game"
-                    or row["source_mode"] not in ("auto_code","muse_hook")
-                    or conn.fetchone("SELECT id FROM video_parts WHERE job_id=?", (row["id"],))):
+            has_parts = bool(conn.fetchone("SELECT id FROM video_parts WHERE job_id=?", (row["id"],)))
+            allow_legacy_parts = mode == "muse_hook" and row["source_mode"] == "auto_code" and row["status"] in ("QUEUED", "FAILED", "QA_FAILED", "REJECTED")
+            if (row["claimed_by"] or row["video_type"] != "silent_game"
+                    or row["source_mode"] not in ("auto_code", "muse_hook")
+                    or (not allow_legacy_parts and (row["status"] != "QUEUED" or has_parts))):
                 raise HTTPException(409, "Chỉ đổi nguồn cho video chưa được nhận và đang chờ.")
+            if allow_legacy_parts:
+                stale_parts_ids.append(row["id"])
             if mode == "muse_hook":
                 duration(row["max_part_sec"])
                 for path in json.loads(row["image_paths_json"]):
@@ -128,6 +133,12 @@ def change_source(req: SourceChange, request: Request):
                         raise HTTPException(422, "Hãy tải lại ảnh tham chiếu trước khi chuyển sang Muse.")
             if mode == "auto_code" and row["max_part_sec"] < 15:
                 raise HTTPException(422, "Nguồn này cần thời lượng ít nhất 15 giây.")
+        if stale_parts_ids:
+            smarks = ",".join("?" for _ in stale_parts_ids)
+            conn.execute(f"DELETE FROM video_parts WHERE job_id IN ({smarks})", stale_parts_ids)
+            conn.execute(f"""UPDATE jobs SET status='QUEUED',attempt=0,num_parts=0,total_duration=NULL,
+                qa_report_json=NULL,qa_passed=NULL,qa_score=NULL,qa_sheet_path=NULL,winner=NULL
+                WHERE id IN ({smarks})""", stale_parts_ids)
         conn.execute(f"""UPDATE jobs SET source_mode=?,source_provider=?,updated_at=?,error_message=NULL
                         WHERE id IN ({marks})""", (mode, req.provider, db.utc_now(), *ids))
     return {"updated": len(ids)}

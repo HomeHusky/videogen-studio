@@ -526,39 +526,25 @@ function renderCounts() {
     revPill.className = pending > 0 ? "pill brand" : "pill";
   }
 
-  const bridge = state.settings.antigravity_bridge || {};
   const ep = document.getElementById("engine-pill");
   const ept = document.getElementById("engine-pill-txt");
-  const sAgy = document.getElementById("set-agy-status");
-  const localOnline = state.agents.filter(a => a.live_status !== "OFFLINE" && !isCloudAgent(a));
-  const cloudOnline = state.agents.filter(a => a.live_status !== "OFFLINE" && isCloudAgent(a));
-  const onlineAgents = state.agents.filter(a => a.live_status !== "OFFLINE");
-  const availAgents = onlineAgents.filter(a => a.live_status === "AVAILABLE").length;
-  const busyAgents = onlineAgents.filter(a => a.live_status === "BUSY").length;
-  const primaryQuota = localOnline.map(getAgentQuotaSummary).find(Boolean) || state.agents.map(getAgentQuotaSummary).find(Boolean);
-
-  if (primaryQuota && primaryQuota.exhausted && localOnline.length > 0 && cloudOnline.length === 0) {
-    ep.className = "pill danger";
-    ept.textContent = primaryQuota.reset ? `Hết quota · ${primaryQuota.reset}` : "Hết quota";
-  } else if (availAgents > 0) {
-    ep.className = primaryQuota && primaryQuota.cls === "warn" && cloudOnline.length === 0 ? "pill warn" : "pill ok";
-    const cTag = cloudOnline.length > 0 ? ` · ${cloudOnline.length}☁` : "";
-    const qTag = primaryQuota ? ` · ${primaryQuota.eff}%` : "";
-    ept.textContent = `${availAgents} sẵn sàng${cTag}${qTag}`;
-  } else if (busyAgents > 0) {
+  const museRendering = state.jobs.filter(j => j.status === "MUSE_RENDERING").length;
+  const museQueued = state.jobs.filter(j => j.source_mode === "muse_hook" && j.status === "QUEUED").length;
+  if (museRendering > 0) {
     ep.className = "pill brand";
-    ept.textContent = primaryQuota ? `${busyAgents} chạy · ${primaryQuota.eff}%` : `${busyAgents} đang chạy`;
-  } else if (bridge.connected) {
-    ep.className = "pill ok";
-    ept.textContent = "Local OK";
-  } else {
+    ept.textContent = `Muse đang tạo (${museRendering})`;
+  } else if (!state.settings.muse_configured) {
     ep.className = "pill warn";
-    ept.textContent = "0 Agent";
-  }
-  if (sAgy) {
-    const online = availAgents + busyAgents;
-    sAgy.className = (online > 0 || bridge.connected) ? "pill ok" : "pill warn";
-    sAgy.innerHTML = `<span class="dot"></span>${online > 0 ? `${online} online` : (bridge.connected ? "Local OK" : "Offline")}`;
+    ept.textContent = "Muse chưa kết nối";
+  } else if (state.settings.muse_paused) {
+    ep.className = "pill warn";
+    ept.textContent = "Muse tạm dừng";
+  } else if (museQueued > 0) {
+    ep.className = "pill ok";
+    ept.textContent = `Muse · ${museQueued} chờ`;
+  } else {
+    ep.className = "pill ok";
+    ept.textContent = "Muse sẵn sàng";
   }
 
   const spBox = document.getElementById("schedule-prompt-box");
@@ -874,20 +860,12 @@ async function deleteAgent(agentId) {
 
 function renderSourcesAndChannels() {
   const srcWrap = document.getElementById("composer-source-wrap");
-  if (srcWrap) {
-    srcWrap.style.display = state.videoSources.length > 2 ? "block" : "none";
-  }
+  if (srcWrap) srcWrap.style.display = "none";
   const sel = document.getElementById("job-source-provider");
   if (sel) {
-    const cur = sel.value || "src_antigravity";
-    const sources = [...state.videoSources, {id: "muse_hook", name: "Muse Cloud · 10–60s · 9:16 · hỗ trợ ảnh"}];
-    const optsHtml = sources.map(s =>
-      `<option value="${esc(s.id)}">${esc(s.name)}</option>`
-    ).join("");
-    const valid = sources.some(s => s.id === cur) ? cur : (state.videoSources[0]?.id || "");
-    setSelectOptionsIfChanged(sel, optsHtml, valid);
-    sel.onchange = () => setJobDuration("", sel.value === "muse_hook");
-    setJobDuration("", sel.value === "muse_hook");
+    const optsHtml = `<option value="muse_hook">Muse Cloud · 10–60s · 9:16 · hỗ trợ ảnh</option>`;
+    setSelectOptionsIfChanged(sel, optsHtml, "muse_hook");
+    setJobDuration("", true);
   }
   const vSel = document.getElementById("voice-source-provider");
   if (vSel) {
@@ -1070,12 +1048,12 @@ function renderSingleJobRow(j) {
     primaryBtn = `<button type="button" class="btn-chip primary" onclick="switchView('review')">${ICO.check}<span>Duyệt</span></button>`;
   } else if (j.status === "QUEUED") {
     primaryBtn = j.source_mode === "muse_hook"
-      ? `<span class="pill">${esc(museQueueLabel(j))}</span>` : localOk
-      ? `<button type="button" class="btn-chip primary" onclick="rerunJob('${j.id}', this)">${ICO.play}<span>Chạy PC</span></button>`
-      : `<span class="pill">${ICO.clock}<span>Chờ giờ chẵn</span></span>`;
+      ? `<span class="pill">${esc(museQueueLabel(j))}</span>`
+      : `<button type="button" class="btn-chip primary" onclick="convertSingleToMuse('${j.id}', this)"><span>Chuyển sang Muse</span></button>`;
   } else if (j.status === "FAILED" || j.status === "QA_FAILED" || j.status === "REJECTED") {
-    primaryBtn = j.source_mode === "muse_hook" && j.status === "REJECTED"
-      ? '<span class="pill">Đã loại</span>' : `<button type="button" class="btn-chip primary" onclick="requeueJob('${j.id}', this)">${ICO.requeue}<span>Hàng chờ</span></button>`;
+    primaryBtn = j.source_mode === "muse_hook"
+      ? (j.status === "REJECTED" ? '<span class="pill">Đã loại</span>' : `<button type="button" class="btn-chip primary" onclick="requeueJob('${j.id}', this)">${ICO.requeue}<span>Hàng chờ</span></button>`)
+      : `<button type="button" class="btn-chip primary" onclick="convertSingleToMuse('${j.id}', this)"><span>Chuyển sang Muse</span></button>`;
   } else if (j.status === "APPROVED" || j.status === "PUBLISHED") {
     primaryBtn = `<button type="button" class="btn-chip primary" onclick="openVideoModal('${j.id}', 0)">${ICO.play}<span>Xem</span></button>`
       + (j.gdrive_folder_url ? `<a class="btn-chip" href="${esc(j.gdrive_folder_url)}" target="_blank">${ICO.ext}<span>Drive</span></a>` : "");
@@ -1207,7 +1185,6 @@ function renderJobsList() {
               <span class="muted-sm mono">${bJobs.length} video</span>
             </div>
             <div class="batch-group-actions" onclick="event.preventDefault(); event.stopPropagation()">
-              ${localOk && qCnt > 0 ? `<button type="button" class="btn-chip primary" onclick="event.preventDefault(); event.stopPropagation(); runBatchById('${esc(b.id)}', this)" title="Chạy batch này trên PC ngay">${ICO.play}<span>Chạy</span></button>` : ""}
               <button type="button" class="btn-chip" onclick="renameBatchById('${esc(b.id)}', event)" title="Đổi tên batch" aria-label="Đổi tên batch">${ICO.edit}<span>Sửa tên</span></button>
               <button type="button" class="icon-chip danger" onclick="deleteBatchById('${esc(b.id)}', event)" title="Xóa batch" aria-label="Xóa batch">${ICO.trash}</button>
             </div>
@@ -1738,9 +1715,8 @@ async function submitJob(ev) {
       });
       targetBatchId = b.id;
     }
-    const providerId = document.getElementById("job-source-provider")?.value || "src_antigravity";
-    const srcObj = state.videoSources.find(s => s.id === providerId);
-    const mode = (srcObj && srcObj.kind === "flow_dropin") ? "external_dropin" : "auto_code";
+    const providerId = "muse_hook";
+    const mode = "muse_hook";
     const plats = state.settings.default_platforms || ["youtube_shorts", "tiktok"];
     const fd = new FormData();
     fd.append("batch_id", targetBatchId);
@@ -1756,11 +1732,11 @@ async function submitJob(ev) {
     try {
       await api("/api/jobs", { method: "POST", body: fd });
       document.getElementById("job-form").reset();
-      setJobDuration("", false, state.settings.max_part_seconds || 45);
+      setJobDuration("", true, 10);
       state.stagedFiles = [];
       renderThumbs();
       toggleComposer(false);
-      toast(providerId === "muse_hook" ? "Đã thêm vào hàng chờ Muse Cloud." : "Đã thêm vào hàng chờ — Cloud sẽ tự render ở giờ chẵn tiếp theo.");
+      toast("Đã thêm vào hàng chờ Muse Cloud.");
       await refreshAll();
     } catch (e) { toast(e.message); }
   });
@@ -3560,8 +3536,8 @@ function museQueueLabel(j) {
 }
 
 function canMove(j) {
-  return j.status === "QUEUED" && !j.claimed_by && j.video_type !== "voiceover" &&
-    ["auto_code", "muse_hook"].includes(j.source_mode) && !j.parts?.length;
+  return j.source_mode === "auto_code" && !j.claimed_by && j.video_type !== "voiceover" &&
+    ["QUEUED", "FAILED", "QA_FAILED", "REJECTED"].includes(j.status);
 }
 
 function visibleQueueJobs() {
@@ -3604,26 +3580,27 @@ function openQueueTools() {
 function updateQueueTools() {
   const sel = document.getElementById("queue-provider");
   if (!sel) return;
-  const providers = [{id:"muse_hook", name:"Muse Cloud"}, ...state.videoSources.filter(s => s.kind !== "flow_dropin" && s.active !== 0)];
-  setSelectOptionsIfChanged(sel, providers.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join(""),
-    providers.some(s => s.id === sel.value) ? sel.value : "muse_hook");
+  setSelectOptionsIfChanged(sel, `<option value="muse_hook">Muse Cloud</option>`, "muse_hook");
   const allJobs = visibleQueueJobs();
   const selected = allJobs.filter(j => waitingIds.has(j.id));
   for (const id of waitingIds) if (!selected.some(j => j.id === id)) waitingIds.delete(id);
-  const changed = selected.filter(j => canMove(j) && j.source_provider !== sel.value);
+  const changed = selected.filter(j => canMove(j));
   const clips = changed.reduce((sum,j) => sum + clipCount(j), 0);
-  const isMuse = sel.value === "muse_hook";
-  const invalid = changed.some(j => isMuse ? j.max_part_sec < 10 || j.max_part_sec > 60 : j.max_part_sec < 15);
-  document.getElementById("queue-apply").disabled = !changed.length || invalid;
+  const invalid = changed.some(j => j.max_part_sec < 10 || j.max_part_sec > 60);
+  const applyBtn = document.getElementById("queue-apply");
+  if (applyBtn) {
+    applyBtn.disabled = !changed.length || invalid;
+    applyBtn.style.display = allJobs.some(canMove) ? "" : "none";
+  }
   const delBtn = document.getElementById("queue-delete");
   if (delBtn) {
     delBtn.disabled = !selected.length;
     delBtn.textContent = selected.length ? `Xóa (${selected.length})` : "Xóa đã chọn";
   }
   document.getElementById("queue-selection").textContent =
-    `Đã chọn ${selected.length}/${allJobs.length} video · Có thể đổi nguồn ${changed.length} video` +
-    (isMuse && changed.length ? ` · Tổng ${clips} clip` : "") +
-    (invalid ? (isMuse ? " · Muse cần 10–60 giây mỗi video." : " · Nguồn này cần ít nhất 15 giây.") : "");
+    `Đã chọn ${selected.length}/${allJobs.length} video` +
+    (changed.length ? ` · Chuyển sang Muse ${changed.length} video (${clips} clip)` : "") +
+    (invalid ? " · Muse cần 10–60 giây mỗi video." : "");
   const limits = state.settings.muse_limits;
   if (!limits) return;
   for (const [id, value] of [["muse-clips",limits.clip_limit], ["muse-videos",limits.video_limit]]) {
@@ -3646,19 +3623,32 @@ function previewLimits() {
 }
 
 async function applyQueueSource(btn) {
-  const sel = document.getElementById("queue-provider");
-  const ids = visibleWaiting().filter(j => waitingIds.has(j.id) && j.source_provider !== sel.value).map(j => j.id);
-  if (!ids.length || !confirm(`Chuyển ${ids.length} video sang ${sel.selectedOptions[0].text}? Nguồn mới có thể nhận việc ngay và sử dụng hạn mức.`)) return;
+  const ids = visibleWaiting().filter(j => waitingIds.has(j.id)).map(j => j.id);
+  if (!ids.length || !confirm(`Chuyển ${ids.length} video sang Muse Cloud? Muse sẽ tự nhận việc trong 60 giây.`)) return;
   await withActionLock("source",btn,"Đang chuyển…",async () => {
     try {
       const result = await api("/api/muse/queue/source", {method:"POST",headers:{"Content-Type":"application/json","X-Muse-Admin":"1"},
-        body:JSON.stringify({job_ids:ids,provider:sel.value})});
+        body:JSON.stringify({job_ids:ids,provider:"muse_hook"})});
       selectJobs("none");
-      toast(`Đã chuyển ${result.updated} video.`);
+      toast(`Đã chuyển ${result.updated} video sang Muse Cloud.`);
     } catch(e) { toast(e.message); }
     await refreshAll();
   });
   updateQueueTools();
+}
+
+async function convertSingleToMuse(jobId, btn) {
+  await withActionLock("conv:" + jobId, btn, "Đang chuyển…", async () => {
+    try {
+      await api("/api/muse/queue/source", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Muse-Admin": "1" },
+        body: JSON.stringify({ job_ids: [jobId], provider: "muse_hook" }),
+      });
+      toast("Đã chuyển sang hàng chờ Muse Cloud.");
+      await refreshAll();
+    } catch (e) { toast(e.message); }
+  });
 }
 
 async function bulkDeleteJobs(btn) {

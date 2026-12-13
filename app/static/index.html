@@ -72,16 +72,16 @@
         </div>
 
         <div class="control-pair" id="pc-run-pair">
-          <select id="run-agent-select" class="ctrl-select" onchange="updateRunButtonState()" aria-label="Chọn máy PC chạy ngay"></select>
-          <button type="button" id="btn-run-batch" class="btn btn-primary ctrl-run" onclick="runSelectedBatch()">
+          <select id="run-agent-select" class="ctrl-select" onchange="updateRunButtonState()" aria-label="Chọn máy PC chạy ngay" style="display:none;"></select>
+          <button type="button" id="btn-run-batch" class="btn btn-primary ctrl-run" onclick="runSelectedBatch()" style="display:none;">
             <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
             <span id="btn-run-batch-lbl">Chạy PC</span>
           </button>
         </div>
       </div>
 
-      <!-- Live Top-of-the-Hour Cloud Countdown Strip -->
-      <div id="hourly-countdown-bar" class="hourly-strip">
+      <!-- Legacy Hourly Strip Hidden (Muse polls every 60s) -->
+      <div id="hourly-countdown-bar" class="hourly-strip" style="display:none;">
         <div class="hourly-strip-left">
           <span class="hourly-dot"></span>
           <span id="hourly-countdown-txt">☁ Lượt tự render giờ chẵn tiếp theo...</span>
@@ -125,8 +125,8 @@
                   <select id="composer-batch-select"></select>
                 </div>
                 <div>
-                  <label class="field-label" for="job-max-part">Max (s)</label>
-                  <input id="job-max-part" type="number" min="15" max="90" value="45" />
+                  <label class="field-label" for="job-max-part">Giây · 1 clip</label>
+                  <input id="job-max-part" type="number" min="10" max="60" value="10" required />
                 </div>
               </div>
             </div>
@@ -168,14 +168,14 @@
       <div class="list-section">
         <div class="eyebrow" id="queue-eyebrow">Trong batch này</div>
         <details class="settings-acc" id="queue-tools">
-          <summary><span class="acc-title">Chọn hàng loạt (Đổi nguồn · Xóa) · Giới hạn Muse</span></summary>
+          <summary><span class="acc-title">Chọn hàng loạt (Xóa · Chuyển Muse) · Giới hạn Muse</span></summary>
           <div class="acc-body">
             <div class="muse-controls">
               <button type="button" class="btn btn-sm" onclick="selectJobs('all')">Chọn tất cả</button>
-              <button type="button" class="btn btn-sm" onclick="selectJobs('waiting')">Chọn đang chờ</button>
+              <button type="button" class="btn btn-sm" onclick="selectJobs('waiting')">Chọn nguồn cũ</button>
               <button type="button" class="btn btn-sm" onclick="selectJobs('none')">Bỏ chọn</button>
-              <select id="queue-provider" aria-label="Nguồn mới" onchange="updateQueueTools()"></select>
-              <button type="button" class="btn btn-primary btn-sm" id="queue-apply" onclick="applyQueueSource(this)">Đổi nguồn</button>
+              <select id="queue-provider" aria-label="Nguồn mới" onchange="updateQueueTools()" style="display:none;"></select>
+              <button type="button" class="btn btn-primary btn-sm" id="queue-apply" onclick="applyQueueSource(this)">Chuyển sang Muse</button>
               <button type="button" class="btn btn-danger-ghost btn-sm" id="queue-delete" style="border-color:var(--line-strong);" onclick="bulkDeleteJobs(this)">Xóa đã chọn</button>
             </div>
             <p class="muted-sm" id="queue-selection" aria-live="polite"></p>
@@ -520,8 +520,26 @@
         </button>
       </div>
 
-      <!-- Primary Settings Block: Agents, Schedule & System Health (Merged & Zero Redundancy) -->
+      <!-- Primary Settings Block: Muse Cloud -->
       <div class="settings-primary">
+        <div class="settings-primary-head">
+          <div>
+            <h3>Muse Cloud · <span id="muse-status"></span></h3>
+            <p class="muted-sm">Video dọc 9:16 dài 10–60 giây, kèm ảnh tham chiếu. Mỗi cảnh 10 giây viết thành 1 đoạn cách nhau 1 dòng trống. Tối đa 6 clip/lượt.</p>
+          </div>
+          <div class="status-pills-inline">
+            <span id="set-db-pill" class="pill"><span class="dot"></span>DB</span>
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-primary btn-sm" onclick="openQueueTools()">Giới hạn video / lượt</button>
+          <button type="button" class="btn btn-sm" onclick="manageMuse('rotate')">Tạo / đổi API key</button>
+          <button type="button" class="btn btn-sm" id="muse-toggle" onclick="manageMuse(state.settings.muse_paused ? 'resume' : 'pause')"></button>
+        </div>
+      </div>
+
+      <!-- Legacy Antigravity Block Hidden -->
+      <div class="settings-primary" style="display:none;">
         <div class="settings-primary-head">
           <div>
             <h3>Agents &amp; Lịch tự chạy</h3>
@@ -529,7 +547,6 @@
           </div>
           <div class="status-pills-inline">
             <span id="set-agy-status" class="pill ok"><span class="dot"></span>Kiểm tra...</span>
-            <span id="set-db-pill" class="pill"><span class="dot"></span>DB</span>
           </div>
         </div>
 
@@ -592,15 +609,6 @@
         </details>
       </div>
 
-      <details class="settings-acc">
-        <summary><div class="acc-title">Muse Cloud · <span id="muse-status"></span></div></summary>
-        <div class="acc-body">
-          <p>Video dọc 9:16 dài 10–60 giây, có thể kèm ảnh tham chiếu. Để chia cảnh, viết mỗi cảnh 10 giây thành một đoạn, cách nhau một dòng trống. Muse ghép các clip 10 giây và tải một MP4 lên Drive. Mỗi lượt tối đa 6 clip.</p>
-          <button type="button" class="btn btn-sm" onclick="openQueueTools()">Giới hạn video / lượt</button>
-          <button type="button" class="btn btn-sm" onclick="manageMuse('rotate')">Tạo / đổi API key</button>
-          <button type="button" class="btn btn-sm" id="muse-toggle" onclick="manageMuse(state.settings.muse_paused ? 'resume' : 'pause')"></button>
-        </div>
-      </details>
       <details class="settings-acc">
         <summary>
           <div>
