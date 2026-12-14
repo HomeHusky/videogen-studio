@@ -138,6 +138,14 @@ def parse_9router_quotas(provider: str, usage_data: dict[str, Any] | None) -> tu
         return "", [], ""
 
     raw_plan = str(usage_data.get("plan") or "").strip()
+    sub_info = usage_data.get("subscriptionInfo")
+    if isinstance(sub_info, dict):
+        paid_name = str((sub_info.get("paidTier") or {}).get("name") or "").strip()
+        cur_name = str((sub_info.get("currentTier") or {}).get("name") or "").strip()
+        if paid_name and paid_name.lower() not in ("unknown", "none", "null"):
+            raw_plan = paid_name
+        elif (not raw_plan or raw_plan.lower() in ("unknown", "none", "null")) and cur_name:
+            raw_plan = cur_name
     plan_name = "" if raw_plan.lower() in ("", "unknown", "none", "null") else raw_plan
     msg = str(usage_data.get("error") or usage_data.get("message") or "").strip()
 

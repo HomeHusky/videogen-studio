@@ -4738,9 +4738,14 @@ function _formatQuotaReset(iso) {
   return `Reset sau ${days}d ${remH}h`;
 }
 
-function _formatAiCost(amount, currency, cycle) {
+function _formatAiCost(amount, currency, cycle, planName = "") {
   const n = Number(amount || 0);
-  if (!n) return "Miễn phí / $0";
+  if (!n) {
+    if (cycle === "none" || String(planName || "").trim().toLowerCase() === "free") {
+      return "Miễn phí";
+    }
+    return "Chưa nhập phí";
+  }
   const cMap = { monthly: "/tháng", quarterly: "/3 tháng", yearly: "/năm", none: "" };
   const suffix = cMap[cycle] ?? "/tháng";
   if ((currency || "USD").toUpperCase() === "VND") {
@@ -4855,6 +4860,10 @@ function renderAiAccounts() {
 
     const syncLabel = acc.last_synced_at ? _formatSyncedAgo(acc.last_synced_at) : "";
     const cycleCanAdvance = acc.billing_cycle !== "none";
+    const costLabel = _formatAiCost(acc.cost_amount, acc.cost_currency, acc.billing_cycle, acc.plan_name);
+    const renewalBadgeHtml = rState === "unset"
+      ? `<button type="button" class="btn btn-ghost btn-sm" onclick="openAiAccountModal('${esc(acc.id)}')" style="padding:3px 9px;min-height:26px;font-size:12px;">Đặt ngày gia hạn</button>`
+      : `<span class="pill ${renewalPillCls}">${esc(acc.renewal_label)}</span>`;
 
     return `<div class="${cardCls}">
       <div class="ai-acc-top">
@@ -4878,10 +4887,10 @@ function renderAiAccounts() {
 
       <div class="ai-acc-renewal">
         <div>
-          <span>Gia hạn: <strong class="mono">${esc(acc.renewal_date_display || "—")}</strong></span>
-          <span style="margin-left:8px;color:var(--muted);">· ${esc(_formatAiCost(acc.cost_amount, acc.cost_currency, acc.billing_cycle))}</span>
+          <span>Gia hạn: <strong class="mono">${esc(acc.renewal_date_display || "Chưa đặt")}</strong></span>
+          <span style="margin-left:8px;color:var(--muted);">· ${esc(costLabel)}</span>
         </div>
-        <span class="pill ${renewalPillCls}">${esc(acc.renewal_label || "Chưa đặt ngày")}</span>
+        ${renewalBadgeHtml}
       </div>
 
       ${quotaHtml}
@@ -4890,7 +4899,7 @@ function renderAiAccounts() {
     </div>`;
   }).join("");
 
-  const sig = accounts.map(a => `${a.id}:${a.updated_at}:${a.last_synced_at}:${a.renewal_date}:${a.renewal_label}:${(a.quotas || []).length}`).join("|");
+  const sig = accounts.map(a => `${a.id}:${a.updated_at}:${a.last_synced_at}:${a.renewal_date}:${a.renewal_label}:${a.cost_amount}:${a.billing_cycle}:${(a.quotas || []).length}`).join("|");
   setHtmlIfChanged(listEl, sig, html);
 }
 
