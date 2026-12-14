@@ -1497,6 +1497,8 @@ def api_get_settings():
     s["gemini_api_keys"] = ""
     s["openrouter_api_keys"] = ""
     s["groq_api_key"] = ""
+    s["has_nine_router_password"] = bool((s.get("nine_router_password") or "").strip())
+    s["nine_router_password"] = ""
     s["has_elevenlabs_key"] = bool((s.get("elevenlabs_api_key") or "").strip())
     s["antigravity_bridge"] = get_antigravity_bridge_status()
     s["db_info"] = db.get_db_info()
@@ -2305,20 +2307,33 @@ async def api_messenger_webhook(request: Request):
 @app.post("/api/settings")
 def api_update_settings(patch: dict[str, Any]):
     from app.ai_pool import parse_key_pool
+    from app.integrations.nine_router import normalize_nine_router_url
+
     clean = dict(patch)
-    # Never overwrite stored AI secret pools when UI sends blank inputs
-    for secret_field in ("groq_api_key", "gemini_api_keys", "openrouter_api_keys", "gemini_api_key"):
+    # Never overwrite stored AI secret pools or 9Router password when UI sends blank inputs
+    for secret_field in ("groq_api_key", "gemini_api_keys", "openrouter_api_keys", "gemini_api_key", "nine_router_password"):
         if secret_field in clean and not str(clean.get(secret_field) or "").strip():
             clean.pop(secret_field, None)
+    if "nine_router_url" in clean:
+        raw_nr = str(clean.get("nine_router_url") or "").strip()
+        if raw_nr:
+            try:
+                clean["nine_router_url"] = normalize_nine_router_url(raw_nr)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+        else:
+            clean["nine_router_url"] = ""
     updated = db.update_settings(clean)
     pipeline.sync_schedule_from_settings()
     updated["gemini_key_count"] = len(parse_key_pool((updated.get("gemini_api_keys") or "") or (updated.get("gemini_api_key") or "")))
     updated["openrouter_key_count"] = len(parse_key_pool(updated.get("openrouter_api_keys") or ""))
     updated["has_groq_key"] = bool((updated.get("groq_api_key") or "").strip())
+    updated["has_nine_router_password"] = bool((updated.get("nine_router_password") or "").strip())
     updated["gemini_api_key"] = ""
     updated["gemini_api_keys"] = ""
     updated["openrouter_api_keys"] = ""
     updated["groq_api_key"] = ""
+    updated["nine_router_password"] = ""
     return updated
 
 
@@ -2877,3 +2892,232 @@ def api_intake_openapi():
             },
         },
     }
+
+
+# --- Personal AI Coding Accounts & 9Router Quota Tracker (Settings UI) ---
+
+class AiAccountCreateReq(BaseModel):
+    provider: str = Field(default="codex", max_length=60)
+    label: str = Field(min_length=1, max_length=160)
+    email: str = Field(default="", max_length=160)
+    plan_name: str = Field(default="", max_length=80)
+    renewal_date: str = Field(default="", max_length=20)
+    billing_cycle: str = Field(default="monthly", max_length=20)
+    cost_amount: float = Field(default=0.0, ge=0.0)
+    cost_currency: str = Field(default="USD", max_length=10)
+    status: str = Field(default="active", max_length=20)
+    notes: str = Field(default="", max_length=1000)
+    quotas: list[dict[str, Any]] | None = None
+
+
+class AiAccountUpdateReq(BaseModel):
+    provider: str | None = Field(default=None, max_length=60)
+    label: str | None = Field(default=None, max_length=160)
+    email: str | None = Field(default=None, max_length=160)
+    plan_name: str | None = Field(default=None, max_length=80)
+    renewal_date: str | None = Field(default=None, max_length=20)
+    billing_cycle: str | None = Field(default=None, max_length=20)
+    cost_amount: float | None = Field(default=None, ge=0.0)
+    cost_currency: str | None = Field(default=None, max_length=10)
+    status: str | None = Field(default=None, max_length=20)
+    notes: str | None = Field(default=None, max_length=1000)
+    quotas: list[dict[str, Any]] | None = None
+
+
+class SyncNineRouterReq(BaseModel):
+    url: str | None = Field(default=None, max_length=400)
+    password: str | None = Field(default=None, max_length=300)
+    alert_days: int | None = Field(default=None, ge=0, le=60)
+    force: bool = False
+
+
+def _build_ai_accounts_response(settings: dict[str, Any] | None = None) -> dict[str, Any]:
+    from app.integrations.nine_router import decorate_ai_account, summarize_ai_accounts
+
+    s = settings if settings is not None else db.get_settings()
+    alert_days = int(s.get("ai_renewal_alert_days") or 3)
+    raw = db.list_ai_coding_accounts()
+    decorated = [decorate_ai_account(a, alert_days=alert_days) for a in raw]
+    # Sort: overdue/today/soon first by days_left, then by provider & label
+    order_rank = {"overdue": 0, "today": 1, "soon": 2, "ok": 3, "unset": 4}
+    decorated.sort(
+        key=lambda a: (
+            order_rank.get(a.get("renewal_state") or "unset", 5),
+            a.get("days_left") if isinstance(a.get("days_left"), int) else 99999,
+            (a.get("provider") or ""),
+            (a.get("label") or "").lower(),
+        )
+    )
+    return {
+        "accounts": decorated,
+        "summary": summarize_ai_accounts(decorated),
+        "config": {
+            "nine_router_url": (s.get("nine_router_url") or "").strip(),
+            "has_nine_router_password": bool((s.get("nine_router_password") or "").strip()),
+            "ai_renewal_alert_days": alert_days,
+        },
+    }
+
+
+@app.get("/api/ai-accounts")
+def api_list_ai_accounts():
+    return _build_ai_accounts_response()
+
+
+@app.post("/api/ai-accounts")
+def api_create_ai_account(req: AiAccountCreateReq):
+    from app.integrations.nine_router import decorate_ai_account
+
+    created = db.create_ai_coding_account(
+        provider=req.provider,
+        label=req.label,
+        source="manual",
+        email=req.email,
+        plan_name=req.plan_name,
+        renewal_date=req.renewal_date,
+        billing_cycle=req.billing_cycle,
+        cost_amount=req.cost_amount,
+        cost_currency=req.cost_currency,
+        status=req.status,
+        quotas=req.quotas or [],
+        notes=req.notes,
+    )
+    s = db.get_settings()
+    return {
+        "ok": True,
+        "account": decorate_ai_account(created, alert_days=int(s.get("ai_renewal_alert_days") or 3)),
+        **_build_ai_accounts_response(s),
+    }
+
+
+@app.patch("/api/ai-accounts/{account_id}")
+def api_update_ai_account(account_id: str, req: AiAccountUpdateReq):
+    from app.integrations.nine_router import decorate_ai_account
+
+    patch = req.model_dump(exclude_none=True)
+    updated = db.update_ai_coding_account(account_id, patch)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tài khoản AI.")
+    s = db.get_settings()
+    return {
+        "ok": True,
+        "account": decorate_ai_account(updated, alert_days=int(s.get("ai_renewal_alert_days") or 3)),
+        **_build_ai_accounts_response(s),
+    }
+
+
+@app.post("/api/ai-accounts/{account_id}/renew")
+def api_renew_ai_account(account_id: str):
+    from app.integrations.nine_router import decorate_ai_account
+
+    updated = db.advance_ai_coding_account_renewal(account_id)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tài khoản AI.")
+    s = db.get_settings()
+    return {
+        "ok": True,
+        "account": decorate_ai_account(updated, alert_days=int(s.get("ai_renewal_alert_days") or 3)),
+        **_build_ai_accounts_response(s),
+    }
+
+
+@app.delete("/api/ai-accounts/{account_id}")
+def api_delete_ai_account(account_id: str):
+    ok = db.delete_ai_coding_account(account_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tài khoản AI.")
+    return {"ok": True, **_build_ai_accounts_response()}
+
+
+@app.post("/api/ai-accounts/sync-9router")
+def api_sync_nine_router(req: SyncNineRouterReq | None = None):
+    from app.integrations.nine_router import normalize_nine_router_url, sync_from_nine_router
+
+    body = req or SyncNineRouterReq()
+    s = db.get_settings()
+    raw_url = (body.url if body.url is not None else s.get("nine_router_url") or "").strip()
+    pwd = (body.password if (body.password and body.password.strip()) else s.get("nine_router_password") or "").strip()
+
+    if not raw_url:
+        raise HTTPException(status_code=400, detail="Vui lòng nhập URL 9Router trên Render (ví dụ: https://my-9router.onrender.com).")
+    if not pwd:
+        raise HTTPException(status_code=400, detail="Vui lòng nhập mật khẩu dashboard 9Router.")
+
+    try:
+        norm_url = normalize_nine_router_url(raw_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    # Persist updated 9Router config before/with sync so user doesn't have to hit Save twice
+    cfg_patch: dict[str, Any] = {"nine_router_url": norm_url}
+    if body.password and body.password.strip():
+        cfg_patch["nine_router_password"] = body.password.strip()
+    if body.alert_days is not None:
+        cfg_patch["ai_renewal_alert_days"] = int(body.alert_days)
+    s = db.update_settings(cfg_patch)
+
+    try:
+        sync_res = sync_from_nine_router(norm_url, pwd, force_refresh=body.force)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+    synced_at = db.utc_now()
+    for item in sync_res.get("items") or []:
+        db.upsert_synced_ai_coding_account(
+            source="9router",
+            external_id=item["external_id"],
+            provider=item["provider"],
+            label=item["label"],
+            email=item.get("email") or "",
+            plan_name=item.get("plan_name") or "",
+            status=item.get("status") or "active",
+            quotas=item.get("quotas") or [],
+            usage_message=item.get("usage_message") or "",
+            synced_at=synced_at,
+        )
+
+    payload = _build_ai_accounts_response(s)
+    return {
+        "ok": True,
+        "synced_count": len(sync_res.get("items") or []),
+        "total_connections": sync_res.get("total_connections", 0),
+        "sync_errors": sync_res.get("errors") or [],
+        "synced_at": synced_at,
+        **payload,
+    }
+
+
+@app.post("/api/ai-accounts/notify-renewals")
+def api_notify_ai_account_renewals():
+    from app.integrations.nine_router import build_renewal_notification_text
+    from app.integrations.notifier import send_messenger_message, send_telegram_message
+
+    s = db.get_settings()
+    payload = _build_ai_accounts_response(s)
+    alert_days = int(s.get("ai_renewal_alert_days") or 3)
+    msg = build_renewal_notification_text(payload["accounts"], alert_days=alert_days)
+
+    results: dict[str, Any] = {}
+    if s.get("telegram_enabled"):
+        results["telegram"] = send_telegram_message(
+            bot_token=s.get("telegram_bot_token", ""),
+            chat_id=s.get("telegram_chat_id", ""),
+            text=msg,
+        )
+    if s.get("messenger_enabled"):
+        results["messenger"] = send_messenger_message(
+            page_access_token=s.get("messenger_page_access_token", ""),
+            recipient_psid=s.get("messenger_recipient_psid", ""),
+            text=msg,
+            buttons=[{"type": "web_url", "url": f"{PUBLIC_APP_URL}/#settings", "title": "Mở Cài đặt"}],
+        )
+    if not results:
+        raise HTTPException(
+            status_code=400,
+            detail="Chưa bật Telegram hoặc Messenger trong mục Thông báo điện thoại.",
+        )
+    ok = any(r.get("ok") for r in results.values())
+    return {"ok": ok, "message": msg, "channels": results}
+

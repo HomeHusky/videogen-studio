@@ -1069,6 +1069,52 @@
           </div>
         </div>
       </details>
+
+      <details class="settings-acc" id="acc-ai-accounts">
+        <summary>
+          <div>
+            <div class="acc-title">Tài khoản AI Coding &amp; Quota <span id="scent-ai-accounts" class="acc-scent">Chưa kết nối</span></div>
+            <div class="acc-sub">Kết nối 9Router (Render) xem quota Codex / Antigravity live &amp; quản lý ngày gia hạn</div>
+          </div>
+          <span class="chev">▾</span>
+        </summary>
+        <div class="acc-body">
+          <div id="ai-accounts-summary" class="ai-acc-summary"></div>
+
+          <div class="ai-nr-box">
+            <div class="ai-nr-head">
+              <div>
+                <div style="font-weight:700;font-size:13.5px;">Kết nối 9Router (Render / Self-host)</div>
+                <div class="muted-sm">Đăng nhập các tài khoản Codex, Antigravity, Claude Code… trên 9Router rồi bấm Đồng bộ để kéo quota live về đây.</div>
+              </div>
+              <a id="btn-open-9router" class="btn btn-ghost btn-sm" href="#" target="_blank" rel="noopener" style="display:none;">Mở 9Router ↗</a>
+            </div>
+            <div class="ai-nr-grid">
+              <div>
+                <label class="field-label" for="set-9router-url">9Router URL</label>
+                <input id="set-9router-url" type="url" placeholder="https://my-9router.onrender.com" />
+              </div>
+              <div>
+                <label class="field-label" for="set-9router-pass">Dashboard Password (INITIAL_PASSWORD)</label>
+                <input id="set-9router-pass" type="password" autocomplete="new-password" placeholder="Nhập mật khẩu dashboard 9Router" />
+              </div>
+              <div>
+                <label class="field-label" for="set-ai-alert-days">Cảnh báo trước (ngày)</label>
+                <input id="set-ai-alert-days" type="number" min="0" max="60" value="3" />
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <button type="button" id="btn-sync-9router" class="btn btn-primary btn-sm" onclick="syncNineRouterAccounts(this, false)">Đồng bộ 9Router</button>
+              <button type="button" id="btn-force-sync-9router" class="btn btn-sm" onclick="syncNineRouterAccounts(this, true)" title="Bỏ qua cache token trên 9Router để kéo lại mới nhất">Làm mới mạnh</button>
+              <button type="button" class="btn btn-sm" onclick="openAiAccountModal()">+ Thêm tài khoản thủ công</button>
+              <button type="button" class="btn btn-ghost btn-sm" onclick="notifyAiAccountRenewals(this)">Gửi nhắc gia hạn</button>
+            </div>
+            <div id="ai-nr-status" class="muted-sm" style="display:none;"></div>
+          </div>
+
+          <div id="ai-accounts-list" class="ai-acc-list"></div>
+        </div>
+      </details>
     </section>
   </main>
 
@@ -1705,6 +1751,85 @@
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
         <button type="button" class="btn btn-ghost" onclick="closeModal('muse-setup-modal')">Đóng</button>
         <button type="button" class="btn btn-primary" onclick="copyText(document.getElementById('ms-prompt').value)">Copy Prompt cài Muse</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: ADD / EDIT AI CODING ACCOUNT & RENEWAL -->
+  <div id="ai-account-modal" class="modal-bg" onclick="if(event.target===this) closeModal('ai-account-modal')">
+    <div class="modal" style="max-width:520px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+        <h3 id="aiacc-modal-title" style="margin:0;">Thêm tài khoản AI Coding</h3>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="closeModal('ai-account-modal')">Đóng</button>
+      </div>
+      <input type="hidden" id="aiacc-id" />
+      <div class="ai-acc-form">
+        <div class="field-row-2">
+          <div>
+            <label class="field-label" for="aiacc-provider">Nền tảng</label>
+            <select id="aiacc-provider">
+              <option value="codex">OpenAI Codex</option>
+              <option value="antigravity">Antigravity</option>
+              <option value="claude">Claude Code</option>
+              <option value="cursor">Cursor</option>
+              <option value="github">GitHub Copilot</option>
+              <option value="gemini-cli">Gemini CLI</option>
+              <option value="openrouter">OpenRouter</option>
+              <option value="kiro">Kiro</option>
+              <option value="other">Khác</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="aiacc-plan">Gói cước</label>
+            <input id="aiacc-plan" type="text" placeholder="Plus / Pro / Ultra / Team" />
+          </div>
+        </div>
+        <div class="field-row-2">
+          <div>
+            <label class="field-label" for="aiacc-label">Tên gợi nhớ</label>
+            <input id="aiacc-label" type="text" placeholder="VD: Codex chính / Antigravity #2" />
+          </div>
+          <div>
+            <label class="field-label" for="aiacc-email">Email tài khoản (tùy chọn)</label>
+            <input id="aiacc-email" type="text" placeholder="user@gmail.com" />
+          </div>
+        </div>
+        <div class="field-row-2">
+          <div>
+            <label class="field-label" for="aiacc-renewal">Ngày gia hạn kế tiếp</label>
+            <input id="aiacc-renewal" type="date" />
+          </div>
+          <div>
+            <label class="field-label" for="aiacc-cycle">Chu kỳ gia hạn</label>
+            <select id="aiacc-cycle">
+              <option value="monthly">Hàng tháng</option>
+              <option value="quarterly">Mỗi 3 tháng</option>
+              <option value="yearly">Hàng năm</option>
+              <option value="none">Không gia hạn / Free</option>
+            </select>
+          </div>
+        </div>
+        <div class="field-row-2">
+          <div>
+            <label class="field-label" for="aiacc-cost">Chi phí mỗi kỳ</label>
+            <input id="aiacc-cost" type="number" min="0" step="0.01" placeholder="20" />
+          </div>
+          <div>
+            <label class="field-label" for="aiacc-currency">Đơn vị tiền</label>
+            <select id="aiacc-currency">
+              <option value="USD">USD ($)</option>
+              <option value="VND">VND (đ)</option>
+            </select>
+          </div>
+        </div>
+        <div>
+          <label class="field-label" for="aiacc-notes">Ghi chú (tùy chọn)</label>
+          <input id="aiacc-notes" type="text" placeholder="VD: Thẻ Visa đuôi 4242, share team..." />
+        </div>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">
+        <button type="button" class="btn btn-ghost" onclick="closeModal('ai-account-modal')">Hủy</button>
+        <button type="button" id="btn-save-aiacc" class="btn btn-primary" onclick="saveAiAccountModal(this)">Lưu tài khoản</button>
       </div>
     </div>
   </div>

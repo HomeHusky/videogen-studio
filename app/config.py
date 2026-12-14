@@ -115,6 +115,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "telegram_enabled": os.getenv("TELEGRAM_ENABLED", "false").lower() == "true",
     "telegram_bot_token": os.getenv("TELEGRAM_BOT_TOKEN", ""),
     "telegram_chat_id": os.getenv("TELEGRAM_CHAT_ID", ""),
+    # Personal AI coding accounts & 9Router quota tracker (Settings UI only)
+    "nine_router_url": os.getenv("NINE_ROUTER_URL", ""),
+    "nine_router_password": os.getenv("NINE_ROUTER_PASSWORD", ""),
+    "ai_renewal_alert_days": int(os.getenv("AI_RENEWAL_ALERT_DAYS", "3")),
 }
 
 

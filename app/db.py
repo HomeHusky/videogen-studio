@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import calendar
 import json
 import sqlite3
 import uuid
 from contextlib import contextmanager, nullcontext
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Iterator
 
 from app.config import DATABASE_URL, DB_PATH, DEFAULT_SETTINGS, deserialize_setting, serialize_setting
@@ -327,11 +328,37 @@ def init_db() -> None:
             created_at TEXT NOT NULL
         )
         """,
+        """
+        CREATE TABLE IF NOT EXISTS ai_coding_accounts (
+            id TEXT PRIMARY KEY,
+            source TEXT NOT NULL DEFAULT 'manual',
+            external_id TEXT,
+            provider TEXT NOT NULL DEFAULT 'other',
+            label TEXT NOT NULL,
+            email TEXT,
+            plan_name TEXT,
+            renewal_date TEXT,
+            billing_cycle TEXT NOT NULL DEFAULT 'monthly',
+            cost_amount REAL NOT NULL DEFAULT 0,
+            cost_currency TEXT NOT NULL DEFAULT 'USD',
+            status TEXT NOT NULL DEFAULT 'active',
+            quotas_json TEXT NOT NULL DEFAULT '[]',
+            usage_message TEXT,
+            notes TEXT,
+            last_synced_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """,
     ]
 
     with get_conn() as conn:
         for stmt in ddl_statements:
             conn.execute(stmt)
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS ai_coding_accounts_ext_idx "
+            "ON ai_coding_accounts(source, external_id)"
+        )
 
         # Idempotent migrations for older SQLite/Postgres databases
         job_cols = _existing_columns(conn, "jobs")
@@ -1808,3 +1835,265 @@ def get_active_memory_digest() -> dict[str, Any]:
             for r in rules
         ],
     }
+
+
+# --- Personal AI Coding Accounts & 9Router Quota Tracker ---
+
+def _hydrate_ai_coding_account(row: dict[str, Any]) -> dict[str, Any]:
+    out = dict(row)
+    raw_q = out.pop("quotas_json", "[]") or "[]"
+    try:
+        parsed = json.loads(raw_q)
+        out["quotas"] = parsed if isinstance(parsed, list) else []
+    except Exception:
+        out["quotas"] = []
+    try:
+        out["cost_amount"] = float(out.get("cost_amount") or 0)
+    except Exception:
+        out["cost_amount"] = 0.0
+    out["cost_currency"] = (out.get("cost_currency") or "USD").upper()
+    out["billing_cycle"] = (out.get("billing_cycle") or "monthly").lower()
+    out["provider"] = (out.get("provider") or "other").lower()
+    out["source"] = (out.get("source") or "manual").lower()
+    out["status"] = (out.get("status") or "active").lower()
+    return out
+
+
+def list_ai_coding_accounts() -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.fetchall(
+            "SELECT * FROM ai_coding_accounts ORDER BY provider ASC, label ASC, created_at ASC"
+        )
+    return [_hydrate_ai_coding_account(r) for r in rows]
+
+
+def get_ai_coding_account(account_id: str) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.fetchone("SELECT * FROM ai_coding_accounts WHERE id = ?", (account_id,))
+    return _hydrate_ai_coding_account(row) if row else None
+
+
+def create_ai_coding_account(
+    *,
+    provider: str,
+    label: str,
+    source: str = "manual",
+    external_id: str | None = None,
+    email: str = "",
+    plan_name: str = "",
+    renewal_date: str = "",
+    billing_cycle: str = "monthly",
+    cost_amount: float = 0.0,
+    cost_currency: str = "USD",
+    status: str = "active",
+    quotas: list[dict[str, Any]] | None = None,
+    usage_message: str = "",
+    notes: str = "",
+    last_synced_at: str | None = None,
+) -> dict[str, Any]:
+    aid = new_id("aiacc")
+    now = utc_now()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO ai_coding_accounts(
+                id, source, external_id, provider, label, email, plan_name,
+                renewal_date, billing_cycle, cost_amount, cost_currency,
+                status, quotas_json, usage_message, notes, last_synced_at,
+                created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                aid,
+                (source or "manual").strip().lower(),
+                (external_id or "").strip() or None,
+                (provider or "other").strip().lower(),
+                (label or "Tài khoản AI").strip(),
+                (email or "").strip(),
+                (plan_name or "").strip(),
+                (renewal_date or "").strip(),
+                (billing_cycle or "monthly").strip().lower(),
+                float(cost_amount or 0),
+                (cost_currency or "USD").strip().upper(),
+                (status or "active").strip().lower(),
+                json.dumps(quotas or [], ensure_ascii=False),
+                (usage_message or "").strip(),
+                (notes or "").strip(),
+                last_synced_at,
+                now,
+                now,
+            ),
+        )
+        row = conn.fetchone("SELECT * FROM ai_coding_accounts WHERE id = ?", (aid,))
+    return _hydrate_ai_coding_account(row) if row else {}
+
+
+def upsert_synced_ai_coding_account(
+    *,
+    source: str,
+    external_id: str,
+    provider: str,
+    label: str,
+    email: str = "",
+    plan_name: str = "",
+    status: str = "active",
+    quotas: list[dict[str, Any]] | None = None,
+    usage_message: str = "",
+    synced_at: str | None = None,
+) -> dict[str, Any]:
+    """
+    Upsert a synced account (e.g. from 9Router) while preserving user-managed
+    metadata such as renewal_date, billing_cycle, cost_amount, cost_currency,
+    and notes.
+    """
+    src = (source or "9router").strip().lower()
+    ext = (external_id or "").strip()
+    now = synced_at or utc_now()
+    with get_conn() as conn:
+        existing = conn.fetchone(
+            "SELECT * FROM ai_coding_accounts WHERE source = ? AND external_id = ?",
+            (src, ext),
+        )
+        if not existing:
+            aid = new_id("aiacc")
+            conn.execute(
+                """
+                INSERT INTO ai_coding_accounts(
+                    id, source, external_id, provider, label, email, plan_name,
+                    renewal_date, billing_cycle, cost_amount, cost_currency,
+                    status, quotas_json, usage_message, notes, last_synced_at,
+                    created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, '', 'monthly', 0, 'USD', ?, ?, ?, '', ?, ?, ?)
+                """,
+                (
+                    aid,
+                    src,
+                    ext,
+                    (provider or "other").strip().lower(),
+                    (label or ext or "Tài khoản AI").strip(),
+                    (email or "").strip(),
+                    (plan_name or "").strip(),
+                    (status or "active").strip().lower(),
+                    json.dumps(quotas or [], ensure_ascii=False),
+                    (usage_message or "").strip(),
+                    now,
+                    now,
+                    now,
+                ),
+            )
+            row = conn.fetchone("SELECT * FROM ai_coding_accounts WHERE id = ?", (aid,))
+            return _hydrate_ai_coding_account(row) if row else {}
+
+        # Preserve user-edited plan if 9Router didn't return a concrete plan name
+        next_plan = (plan_name or "").strip() or (existing.get("plan_name") or "")
+        next_email = (email or "").strip() or (existing.get("email") or "")
+        next_label = (existing.get("label") or "").strip() or (label or ext or "Tài khoản AI").strip()
+        conn.execute(
+            """
+            UPDATE ai_coding_accounts
+            SET provider = ?,
+                label = ?,
+                email = ?,
+                plan_name = ?,
+                status = ?,
+                quotas_json = ?,
+                usage_message = ?,
+                last_synced_at = ?,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                (provider or existing.get("provider") or "other").strip().lower(),
+                next_label,
+                next_email,
+                next_plan,
+                (status or "active").strip().lower(),
+                json.dumps(quotas or [], ensure_ascii=False),
+                (usage_message or "").strip(),
+                now,
+                now,
+                existing["id"],
+            ),
+        )
+        row = conn.fetchone("SELECT * FROM ai_coding_accounts WHERE id = ?", (existing["id"],))
+    return _hydrate_ai_coding_account(row) if row else {}
+
+
+def update_ai_coding_account(account_id: str, patch: dict[str, Any]) -> dict[str, Any] | None:
+    if not patch:
+        return get_ai_coding_account(account_id)
+    sets: list[str] = []
+    vals: list[Any] = []
+    str_fields = ("provider", "label", "email", "plan_name", "renewal_date", "billing_cycle", "cost_currency", "status", "usage_message", "notes")
+    for k in str_fields:
+        if k in patch and patch[k] is not None:
+            v = str(patch[k]).strip()
+            if k in ("provider", "billing_cycle", "status"):
+                v = v.lower()
+            elif k == "cost_currency":
+                v = v.upper() or "USD"
+            sets.append(f"{k} = ?")
+            vals.append(v)
+    if "cost_amount" in patch and patch["cost_amount"] is not None:
+        try:
+            sets.append("cost_amount = ?")
+            vals.append(max(0.0, float(patch["cost_amount"])))
+        except Exception:
+            pass
+    if "quotas" in patch and isinstance(patch["quotas"], list):
+        sets.append("quotas_json = ?")
+        vals.append(json.dumps(patch["quotas"], ensure_ascii=False))
+        sets.append("last_synced_at = ?")
+        vals.append(utc_now())
+    if not sets:
+        return get_ai_coding_account(account_id)
+    sets.append("updated_at = ?")
+    vals.append(utc_now())
+    vals.append(account_id)
+    with get_conn() as conn:
+        conn.execute(f"UPDATE ai_coding_accounts SET {', '.join(sets)} WHERE id = ?", vals)
+        row = conn.fetchone("SELECT * FROM ai_coding_accounts WHERE id = ?", (account_id,))
+    return _hydrate_ai_coding_account(row) if row else None
+
+
+def advance_ai_coding_account_renewal(account_id: str) -> dict[str, Any] | None:
+    acc = get_ai_coding_account(account_id)
+    if not acc:
+        return None
+    cycle = (acc.get("billing_cycle") or "monthly").lower()
+    raw_date = (acc.get("renewal_date") or "").strip()
+    try:
+        base = date.fromisoformat(raw_date) if raw_date else date.today()
+    except ValueError:
+        base = date.today()
+
+    if cycle == "yearly":
+        next_year = base.year + 1
+        last_day = calendar.monthrange(next_year, base.month)[1]
+        next_date = date(next_year, base.month, min(base.day, last_day))
+    elif cycle == "quarterly":
+        total_m = base.month - 1 + 3
+        next_year = base.year + total_m // 12
+        next_month = total_m % 12 + 1
+        last_day = calendar.monthrange(next_year, next_month)[1]
+        next_date = date(next_year, next_month, min(base.day, last_day))
+    else:
+        total_m = base.month - 1 + 1
+        next_year = base.year + total_m // 12
+        next_month = total_m % 12 + 1
+        last_day = calendar.monthrange(next_year, next_month)[1]
+        next_date = date(next_year, next_month, min(base.day, last_day))
+
+    return update_ai_coding_account(account_id, {"renewal_date": next_date.isoformat()})
+
+
+def delete_ai_coding_account(account_id: str) -> bool:
+    with get_conn() as conn:
+        existing = conn.fetchone("SELECT id FROM ai_coding_accounts WHERE id = ?", (account_id,))
+        if not existing:
+            return False
+        conn.execute("DELETE FROM ai_coding_accounts WHERE id = ?", (account_id,))
+    return True
+

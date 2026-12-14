@@ -362,7 +362,7 @@ let _refreshInFlight = null;
 let _refreshPending = false;
 async function _doRefreshAll() {
   try {
-    const [bRes, jRes, pRes, sRes, vsRes, saRes, agRes, memRes] = await Promise.all([
+    const [bRes, jRes, pRes, sRes, vsRes, saRes, agRes, memRes, aiAccRes] = await Promise.all([
       api("/api/batches"),
       api("/api/jobs"),
       api("/api/publish-tasks"),
@@ -371,6 +371,7 @@ async function _doRefreshAll() {
       api("/api/social-accounts"),
       api("/api/agents"),
       api("/api/memory"),
+      api("/api/ai-accounts").catch(() => null),
     ]);
     state.batches = bRes.batches || [];
     state.jobs = jRes.jobs || [];
@@ -385,6 +386,11 @@ async function _doRefreshAll() {
     state.memoryRules = memRes.rules || [];
     state.memoryFeedbacks = memRes.feedbacks || [];
     state.memoryStats = memRes.stats || {};
+    if (aiAccRes) {
+      state.aiAccounts = aiAccRes.accounts || [];
+      state.aiAccountsSummary = aiAccRes.summary || {};
+      state.aiAccountsConfig = aiAccRes.config || {};
+    }
 
     if (state.batches.length && state.collapsedBatchIds.size) {
       const validIds = new Set(state.batches.map(b => b.id));
@@ -427,6 +433,7 @@ async function _doRefreshAll() {
     updateReviewSyncLive();
     renderMemoryView();
     renderScheduleList();
+    renderAiAccounts();
     if (!state.ttsLoaded) loadTtsCatalog();
     adjustPollCadence();
   } catch (err) {
@@ -4171,6 +4178,19 @@ function populateSettings() {
   }
   const defPlats = new Set(s.default_platforms || ["youtube_shorts", "tiktok"]);
   document.querySelectorAll('input[name="def-plat"]').forEach(c => { c.checked = defPlats.has(c.value); });
+
+  const nrUrl = document.getElementById("set-9router-url");
+  if (nrUrl) nrUrl.value = s.nine_router_url || "";
+  const nrPass = document.getElementById("set-9router-pass");
+  if (nrPass) {
+    nrPass.value = "";
+    nrPass.placeholder = s.has_nine_router_password
+      ? "Đã lưu mật khẩu 9Router (để trống nếu giữ nguyên)"
+      : "Nhập mật khẩu dashboard 9Router";
+  }
+  const alertDays = document.getElementById("set-ai-alert-days");
+  if (alertDays) alertDays.value = s.ai_renewal_alert_days ?? 3;
+  _syncNineRouterOpenLink(s.nine_router_url || "");
 }
 
 async function saveSettings(btnEl) {
@@ -4219,6 +4239,9 @@ async function saveSettings(btnEl) {
       openrouter_model: (document.getElementById("set-openrouter-model")?.value || "openrouter/free").trim() || "openrouter/free",
       groq_api_key: (document.getElementById("set-groq-key")?.value || "").trim(),
       groq_model: (document.getElementById("set-groq-model")?.value || "openai/gpt-oss-120b").trim() || "openai/gpt-oss-120b",
+      nine_router_url: (document.getElementById("set-9router-url")?.value || "").trim(),
+      nine_router_password: (document.getElementById("set-9router-pass")?.value || "").trim(),
+      ai_renewal_alert_days: Math.max(0, Number(document.getElementById("set-ai-alert-days")?.value ?? 3)),
       default_platforms: defPlats.length ? defPlats : ["youtube_shorts"],
     };
     try {
@@ -4229,6 +4252,7 @@ async function saveSettings(btnEl) {
       });
       toast("Đã lưu cài đặt.");
       state.ttsLoaded = false;
+      state.settingsLoaded = false;
       await refreshAll();
     } catch (e) { toast(e.message); }
   });
@@ -4683,3 +4707,339 @@ async function approveMuse(id,schedule,btn) {
     } catch(e) {toast(e.message);}
   });
 }
+
+// --- Personal AI Coding Accounts & 9Router Quota Manager (Settings Bottom Panel) ---
+
+function _syncNineRouterOpenLink(url) {
+  const link = document.getElementById("btn-open-9router");
+  if (!link) return;
+  const clean = String(url || "").trim().replace(/\/+$/, "");
+  if (clean && /^https?:\/\//i.test(clean)) {
+    link.href = clean + "/dashboard/quota";
+    link.style.display = "inline-flex";
+  } else {
+    link.style.display = "none";
+  }
+}
+
+function _formatQuotaReset(iso) {
+  if (!iso) return "";
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return "";
+  const diffMs = dt.getTime() - Date.now();
+  if (diffMs <= 0) return "Đã reset";
+  const mins = Math.ceil(diffMs / 60000);
+  if (mins < 60) return `Reset sau ${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  const remM = mins % 60;
+  if (hrs < 24) return `Reset sau ${hrs}h ${remM}m`;
+  const days = Math.floor(hrs / 24);
+  const remH = hrs % 24;
+  return `Reset sau ${days}d ${remH}h`;
+}
+
+function _formatAiCost(amount, currency, cycle) {
+  const n = Number(amount || 0);
+  if (!n) return "Miễn phí / $0";
+  const cMap = { monthly: "/tháng", quarterly: "/3 tháng", yearly: "/năm", none: "" };
+  const suffix = cMap[cycle] ?? "/tháng";
+  if ((currency || "USD").toUpperCase() === "VND") {
+    return `${Math.round(n).toLocaleString("vi-VN")}đ${suffix}`;
+  }
+  return `$${Number.isInteger(n) ? n : n.toFixed(2)}${suffix}`;
+}
+
+function _formatSyncedAgo(iso) {
+  if (!iso) return "";
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return "";
+  const diffSec = Math.max(0, Math.floor((Date.now() - dt.getTime()) / 1000));
+  if (diffSec < 60) return "vừa đồng bộ";
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins} phút trước`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs} giờ trước`;
+  return dt.toLocaleDateString("vi-VN");
+}
+
+function renderAiAccounts() {
+  const accounts = state.aiAccounts || [];
+  const summary = state.aiAccountsSummary || {};
+  const cfg = state.aiAccountsConfig || {};
+
+  _syncNineRouterOpenLink(cfg.nine_router_url || state.settings?.nine_router_url || "");
+
+  const scent = document.getElementById("scent-ai-accounts");
+  if (scent) {
+    const dueCnt = (summary.overdue || 0) + (summary.expiring_soon || 0);
+    if (!accounts.length) {
+      scent.textContent = cfg.nine_router_url ? "Đã cấu hình · Chưa đồng bộ" : "Chưa kết nối";
+      scent.className = "acc-scent";
+    } else if (dueCnt > 0) {
+      scent.textContent = `${accounts.length} TK · ${dueCnt} sắp gia hạn`;
+      scent.className = "acc-scent";
+      scent.style.background = summary.overdue ? "var(--danger-soft)" : "var(--warn-soft)";
+      scent.style.color = summary.overdue ? "var(--danger)" : "var(--warn)";
+    } else {
+      scent.textContent = `${accounts.length} tài khoản`;
+      scent.className = "acc-scent ok";
+      scent.style.background = "";
+      scent.style.color = "";
+    }
+  }
+
+  const sumEl = document.getElementById("ai-accounts-summary");
+  if (sumEl) {
+    const pills = [];
+    pills.push(`<span class="ai-acc-stat">${accounts.length} tài khoản</span>`);
+    if (summary.overdue) {
+      pills.push(`<span class="ai-acc-stat danger">${summary.overdue} quá hạn gia hạn</span>`);
+    }
+    if (summary.expiring_soon) {
+      pills.push(`<span class="ai-acc-stat warn">${summary.expiring_soon} sắp đến hạn</span>`);
+    }
+    if (summary.low_quota) {
+      pills.push(`<span class="ai-acc-stat warn">${summary.low_quota} sắp hết quota</span>`);
+    }
+    const costParts = [];
+    if (summary.monthly_usd > 0) costParts.push(`$${summary.monthly_usd.toFixed(summary.monthly_usd % 1 ? 2 : 0)}/tháng`);
+    if (summary.monthly_vnd > 0) costParts.push(`${Math.round(summary.monthly_vnd).toLocaleString("vi-VN")}đ/tháng`);
+    if (costParts.length) {
+      pills.push(`<span class="ai-acc-stat ok">Ước tính: ${esc(costParts.join(" + "))}</span>`);
+    }
+    const sig = pills.join("");
+    setHtmlIfChanged(sumEl, sig, sig);
+  }
+
+  const listEl = document.getElementById("ai-accounts-list");
+  if (!listEl) return;
+
+  if (!accounts.length) {
+    const emptyHtml = `<div class="muted-sm" style="padding:10px 2px;">Chưa có tài khoản AI Coding nào. Nhập URL + mật khẩu 9Router trên Render rồi bấm <strong>Đồng bộ 9Router</strong>, hoặc bấm <strong>+ Thêm tài khoản thủ công</strong>.</div>`;
+    setHtmlIfChanged(listEl, "empty", emptyHtml);
+    return;
+  }
+
+  const html = accounts.map(acc => {
+    const rState = acc.renewal_state || "unset";
+    const cardCls = [
+      "ai-acc-card",
+      rState === "overdue" ? "is-overdue" : (rState === "today" || rState === "soon" ? "is-soon" : ""),
+      acc.status === "inactive" ? "is-inactive" : "",
+    ].filter(Boolean).join(" ");
+
+    const renewalPillCls =
+      rState === "overdue" ? "danger"
+      : (rState === "today" || rState === "soon") ? "warn"
+      : rState === "ok" ? "ok"
+      : "";
+
+    const quotas = Array.isArray(acc.quotas) ? acc.quotas : [];
+    const quotaHtml = quotas.length
+      ? `<div class="ai-acc-quotas">${quotas.map(q => {
+          const pct = q.unlimited ? 100 : Math.max(0, Math.min(100, Number(q.remaining_pct ?? 0)));
+          const fillCls = q.unlimited || pct > 60 ? "ok" : (pct >= 25 ? "warn" : "danger");
+          const resetTxt = _formatQuotaReset(q.reset_at);
+          return `<div class="ai-q-row">
+            <div class="ai-q-head">
+              <span class="ai-q-name">${esc(q.name || q.key || "Quota")}</span>
+              <span class="ai-q-meta">
+                <span>${q.unlimited ? "Unlimited" : `Còn ${pct}%`}</span>
+                ${resetTxt ? `<span>· ${esc(resetTxt)}</span>` : ""}
+              </span>
+            </div>
+            <div class="ai-q-bar"><div class="ai-q-fill ${fillCls}" style="width:${pct}%"></div></div>
+          </div>`;
+        }).join("")}</div>`
+      : "";
+
+    const syncLabel = acc.last_synced_at ? _formatSyncedAgo(acc.last_synced_at) : "";
+    const cycleCanAdvance = acc.billing_cycle !== "none";
+
+    return `<div class="${cardCls}">
+      <div class="ai-acc-top">
+        <div class="ai-acc-title-wrap">
+          <div class="ai-acc-title-row">
+            <span class="pill brand">${esc(acc.provider_label || acc.provider)}</span>
+            <span class="ai-acc-name">${esc(acc.label)}</span>
+            ${acc.plan_name ? `<span class="pill">${esc(acc.plan_name)}</span>` : ""}
+            <span class="pill">${acc.source === "9router" ? "9Router" : "Thủ công"}</span>
+            ${acc.status === "error" ? `<span class="pill danger">Lỗi token</span>` : ""}
+            ${acc.status === "inactive" ? `<span class="pill">Tạm tắt</span>` : ""}
+          </div>
+          ${(acc.email || syncLabel) ? `<div class="muted-sm">${[acc.email ? esc(acc.email) : "", syncLabel ? `Đồng bộ ${esc(syncLabel)}` : ""].filter(Boolean).join(" · ")}</div>` : ""}
+        </div>
+        <div class="ai-acc-actions">
+          ${cycleCanAdvance ? `<button type="button" class="btn btn-sm" onclick="renewAiAccount('${esc(acc.id)}', this)" title="Cộng thêm 1 chu kỳ vào ngày gia hạn">+1 kỳ</button>` : ""}
+          <button type="button" class="btn btn-sm" onclick="openAiAccountModal('${esc(acc.id)}')">Sửa</button>
+          <button type="button" class="btn btn-ghost btn-sm" onclick="deleteAiAccount('${esc(acc.id)}', this)">Xóa</button>
+        </div>
+      </div>
+
+      <div class="ai-acc-renewal">
+        <div>
+          <span>Gia hạn: <strong class="mono">${esc(acc.renewal_date_display || "—")}</strong></span>
+          <span style="margin-left:8px;color:var(--muted);">· ${esc(_formatAiCost(acc.cost_amount, acc.cost_currency, acc.billing_cycle))}</span>
+        </div>
+        <span class="pill ${renewalPillCls}">${esc(acc.renewal_label || "Chưa đặt ngày")}</span>
+      </div>
+
+      ${quotaHtml}
+      ${acc.usage_message ? `<div class="ai-acc-msg">${esc(acc.usage_message)}</div>` : ""}
+      ${acc.notes ? `<div class="ai-acc-notes">Ghi chú: ${esc(acc.notes)}</div>` : ""}
+    </div>`;
+  }).join("");
+
+  const sig = accounts.map(a => `${a.id}:${a.updated_at}:${a.last_synced_at}:${a.renewal_date}:${a.renewal_label}:${(a.quotas || []).length}`).join("|");
+  setHtmlIfChanged(listEl, sig, html);
+}
+
+async function syncNineRouterAccounts(btn, force = false) {
+  const url = (document.getElementById("set-9router-url")?.value || "").trim();
+  const password = (document.getElementById("set-9router-pass")?.value || "").trim();
+  const alertDays = Math.max(0, Number(document.getElementById("set-ai-alert-days")?.value ?? 3));
+  const statusEl = document.getElementById("ai-nr-status");
+
+  await withActionLock("sync-9router", btn, force ? "Đang làm mới..." : "Đang đồng bộ...", async () => {
+    try {
+      const res = await api("/api/ai-accounts/sync-9router", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url, password, alert_days: alertDays, force: !!force }),
+      });
+      state.aiAccounts = res.accounts || [];
+      state.aiAccountsSummary = res.summary || {};
+      state.aiAccountsConfig = res.config || {};
+      if (state.settings) {
+        state.settings.nine_router_url = res.config?.nine_router_url || url;
+        state.settings.has_nine_router_password = !!res.config?.has_nine_router_password;
+        state.settings.ai_renewal_alert_days = res.config?.ai_renewal_alert_days ?? alertDays;
+      }
+      const passEl = document.getElementById("set-9router-pass");
+      if (passEl) {
+        passEl.value = "";
+        passEl.placeholder = "Đã lưu mật khẩu 9Router (để trống nếu giữ nguyên)";
+      }
+      renderAiAccounts();
+      const errNote = (res.sync_errors || []).length ? ` (${res.sync_errors.length} tài khoản cần đăng nhập lại trên 9Router)` : "";
+      const msg = `Đã đồng bộ ${res.synced_count}/${res.total_connections} tài khoản từ 9Router${errNote}.`;
+      if (statusEl) {
+        statusEl.textContent = msg;
+        statusEl.style.display = "block";
+      }
+      toast(msg);
+    } catch (e) {
+      if (statusEl) {
+        statusEl.textContent = e.message;
+        statusEl.style.display = "block";
+      }
+      toast(e.message);
+    }
+  });
+}
+
+function openAiAccountModal(accountId = "") {
+  const acc = accountId ? (state.aiAccounts || []).find(a => a.id === accountId) : null;
+  document.getElementById("aiacc-modal-title").textContent = acc
+    ? `Sửa tài khoản: ${acc.label}`
+    : "Thêm tài khoản AI Coding";
+  document.getElementById("aiacc-id").value = acc ? acc.id : "";
+  const provSel = document.getElementById("aiacc-provider");
+  const provVal = acc ? (acc.provider || "other") : "codex";
+  if (provSel) {
+    if (!Array.from(provSel.options).some(o => o.value === provVal)) {
+      const opt = document.createElement("option");
+      opt.value = provVal;
+      opt.textContent = acc?.provider_label || provVal;
+      provSel.appendChild(opt);
+    }
+    provSel.value = provVal;
+    provSel.disabled = acc?.source === "9router";
+  }
+  document.getElementById("aiacc-plan").value = acc?.plan_name || "";
+  document.getElementById("aiacc-label").value = acc?.label || "";
+  document.getElementById("aiacc-email").value = acc?.email || "";
+  document.getElementById("aiacc-renewal").value = acc?.renewal_date || "";
+  document.getElementById("aiacc-cycle").value = acc?.billing_cycle || "monthly";
+  document.getElementById("aiacc-cost").value = acc && acc.cost_amount ? String(acc.cost_amount) : "";
+  document.getElementById("aiacc-currency").value = acc?.cost_currency || "USD";
+  document.getElementById("aiacc-notes").value = acc?.notes || "";
+  openModal("ai-account-modal");
+}
+
+async function saveAiAccountModal(btn) {
+  const id = (document.getElementById("aiacc-id")?.value || "").trim();
+  const label = (document.getElementById("aiacc-label")?.value || "").trim();
+  if (!label) return toast("Vui lòng nhập tên gợi nhớ cho tài khoản.");
+  const payload = {
+    provider: document.getElementById("aiacc-provider")?.value || "other",
+    plan_name: (document.getElementById("aiacc-plan")?.value || "").trim(),
+    label,
+    email: (document.getElementById("aiacc-email")?.value || "").trim(),
+    renewal_date: (document.getElementById("aiacc-renewal")?.value || "").trim(),
+    billing_cycle: document.getElementById("aiacc-cycle")?.value || "monthly",
+    cost_amount: Number(document.getElementById("aiacc-cost")?.value || 0),
+    cost_currency: document.getElementById("aiacc-currency")?.value || "USD",
+    notes: (document.getElementById("aiacc-notes")?.value || "").trim(),
+  };
+  await withActionLock("save-aiacc", btn, "Đang lưu...", async () => {
+    try {
+      const url = id ? `/api/ai-accounts/${encodeURIComponent(id)}` : "/api/ai-accounts";
+      const res = await api(url, {
+        method: id ? "PATCH" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      state.aiAccounts = res.accounts || [];
+      state.aiAccountsSummary = res.summary || {};
+      state.aiAccountsConfig = res.config || state.aiAccountsConfig || {};
+      renderAiAccounts();
+      closeModal("ai-account-modal");
+      toast(id ? "Đã cập nhật tài khoản." : "Đã thêm tài khoản.");
+    } catch (e) {
+      toast(e.message);
+    }
+  });
+}
+
+async function renewAiAccount(accountId, btn) {
+  await withActionLock("renew-aiacc:" + accountId, btn, "Đang cập nhật...", async () => {
+    try {
+      const res = await api(`/api/ai-accounts/${encodeURIComponent(accountId)}/renew`, { method: "POST" });
+      state.aiAccounts = res.accounts || [];
+      state.aiAccountsSummary = res.summary || {};
+      renderAiAccounts();
+      toast(`Đã gia hạn đến ${res.account?.renewal_date_display || "kỳ tiếp theo"}.`);
+    } catch (e) {
+      toast(e.message);
+    }
+  });
+}
+
+async function deleteAiAccount(accountId, btn) {
+  const acc = (state.aiAccounts || []).find(a => a.id === accountId);
+  if (!confirm(`Xóa tài khoản "${acc?.label || accountId}" khỏi danh sách theo dõi?`)) return;
+  await withActionLock("del-aiacc:" + accountId, btn, "Đang xóa...", async () => {
+    try {
+      const res = await api(`/api/ai-accounts/${encodeURIComponent(accountId)}`, { method: "DELETE" });
+      state.aiAccounts = res.accounts || [];
+      state.aiAccountsSummary = res.summary || {};
+      renderAiAccounts();
+      toast("Đã xóa tài khoản.");
+    } catch (e) {
+      toast(e.message);
+    }
+  });
+}
+
+async function notifyAiAccountRenewals(btn) {
+  await withActionLock("notify-aiacc", btn, "Đang gửi...", async () => {
+    try {
+      const res = await api("/api/ai-accounts/notify-renewals", { method: "POST" });
+      toast(res.ok ? "Đã gửi nhắc lịch gia hạn qua kênh thông báo." : "Gửi thông báo chưa thành công — kiểm tra token Telegram/Messenger.");
+    } catch (e) {
+      toast(e.message);
+    }
+  });
+}
+
