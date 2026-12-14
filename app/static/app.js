@@ -4370,17 +4370,17 @@ BỐI CẢNH
 
 6. ẢNH THAM CHIẾU, MEMORY RULES, FEEDBACK
 - Nếu job có reference_image_url hoặc reference_image_urls: chỉ tải từ URL HTTPS host công khai (từ chối địa chỉ nội bộ/private và redirect sang nội bộ), kiểm tra nội dung thật sự là ảnh với định dạng/kích thước/dung lượng hợp lý, lưu file cục bộ trên máy cloud. Không ghi signed URL đầy đủ vào log/báo cáo.
-- Ánh xạ ảnh tham chiếu THEO TỪNG SEGMENT: nếu segments[i] có `reference_image_urls` (hoặc `reference_image_indices`), CHỈ truyền đúng ảnh của segment đó cho Muse Video (tránh nhồi 2 ảnh tạo hình trái ngược vào cùng 1 cảnh gây morph/biến dạng nhân vật). Chỉ fallback dùng ảnh tổng của job khi segment không khai báo riêng.
-- Tiếp nối frame cuối: chỉ truyền thêm frame cuối segment trước (FFmpeg trích) khi segment sau tiếp nối liên tục cùng nhân vật/bối cảnh; nếu segment sau chủ động cắt cảnh sang tạo hình/nhân vật mới (khác `reference_image_indices` hoàn toàn), ưu tiên dùng ảnh tham chiếu mới của segment đó để tránh kéo lỗi biến dạng từ cảnh trước.
+- Ánh xạ ảnh tham chiếu THEO TỪNG SEGMENT: nếu segments[i] có reference_image_urls (hoặc reference_image_indices), CHỈ truyền đúng ảnh của segment đó cho Muse Video (tránh nhồi 2 ảnh tạo hình trái ngược vào cùng 1 cảnh gây morph/biến dạng nhân vật). Chỉ fallback dùng ảnh tổng của job khi segment không khai báo riêng.
+- Tiếp nối frame cuối: chỉ truyền thêm frame cuối segment trước (FFmpeg trích) khi segment sau tiếp nối liên tục cùng nhân vật/bối cảnh; nếu segment sau chủ động cắt cảnh sang tạo hình/nhân vật mới (khác reference_image_indices hoàn toàn), ưu tiên dùng ảnh tham chiếu mới của segment đó để tránh kéo lỗi biến dạng từ cảnh trước.
 - Nếu tải/kiểm tra ảnh thất bại: báo FAILED kèm lỗi ngắn, không tự thay nhân vật khác.
 - Áp dụng từng memory_rules như ràng buộc sáng tạo khi viết prompt segment, miễn không xung đột quy trình cố định. Đọc feedback_history để tránh lặp lỗi version trước và ưu tiên điểm đã được khen.
 - Lưu ý: giữ nhân vật chỉ là nhất quán tương đối, không bảo đảm giống hệt từng khung hình; ghi trung thực các điểm trôi trong qa_notes.
 
 7. TẠO VIDEO VÀ FFMPEG
 - Muse Video tạo mỗi segment khoảng 10 giây, không có tham số duration/aspect_ratio/resolution riêng, không có Extend Video và không nhận video đầu vào.
-- Prompt mỗi segment gửi vào Muse Video phải viết bằng tiếng Anh điện ảnh giàu động lực (Subject + 1-2 hành động vật lý rõ nét + góc máy + chất liệu/ánh sáng + âm thanh hiện trường diegetic SFX), kèm `exactly 9:16 aspect ratio, vertical 720x1280`; lược bỏ câu phủ định dài dòng ("no text/no subtitle") dễ phản tác dụng.
+- Prompt mỗi segment gửi vào Muse Video phải viết bằng tiếng Anh điện ảnh giàu động lực (Subject + 1-2 hành động vật lý rõ nét + góc máy + chất liệu/ánh sáng + âm thanh hiện trường diegetic SFX), kèm exactly 9:16 aspect ratio, vertical 720x1280; lược bỏ câu phủ định dài dòng ("no text/no subtitle") dễ phản tác dụng.
 - Generate tuần tự theo đúng thứ tự segments[] nếu backend cung cấp (segments[].prompt/dialogue), hoặc chia prompt tổng thành các đoạn nối tiếp.
-- Giữ segment trên máy cloud. Dùng FFmpeg: ghép các segment thành một MP4 duy nhất bằng **hard cut** dứt khoát cho hình ảnh (KHÔNG dùng crossfade làm mờ hình 0.25s trừ khi kịch bản yêu cầu chuyển cảnh mờ) và chỉ dùng crossfade âm thanh cực ngắn **0.08 giây** (theo `audio_crossfade_sec`) để tránh tiếng nổ tách; cắt đúng duration_seconds với sai số tối đa ±0,15 giây; chuẩn hoá loudness/sample rate; encode 720x1280, 24fps, H.264 + AAC.
+- Giữ segment trên máy cloud. Dùng FFmpeg: ghép các segment thành một MP4 duy nhất bằng hard cut dứt khoát cho hình ảnh (KHÔNG dùng crossfade làm mờ hình 0.25s trừ khi kịch bản yêu cầu chuyển cảnh mờ) và chỉ dùng crossfade âm thanh cực ngắn 0.08 giây (theo audio_crossfade_sec) để tránh tiếng nổ tách; cắt đúng duration_seconds với sai số tối đa ±0,15 giây; chuẩn hoá loudness/sample rate; encode 720x1280, 24fps, H.264 + AAC.
 - Kiểm tra file cuối bằng ffprobe: thời lượng trong ±0,15 giây, kích thước 720x1280, 24fps, codec hình H.264, codec âm thanh AAC. Nếu segment gốc trả kích thước gần đúng như 704x1248 thì crop/scale/pad không kéo méo, ưu tiên giữ chủ thể. Ngoài sai số thì sửa bằng FFmpeg trước khi upload.
 
 8. POST KẾT QUẢ
