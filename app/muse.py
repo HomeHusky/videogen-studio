@@ -28,6 +28,7 @@ router = APIRouter(prefix=PREFIX)
 def is_connector_path(path: str) -> bool:
     return path in CONNECTOR_PATHS or bool(_STATUS_PATH.match(path))
 LEASE_SECONDS = 3600
+REISSUE_SECONDS = 3600
 QUOTA_COOLDOWN_SECONDS = 6 * 3600
 MAX_CLIPS = 6
 READY = """source_mode='muse_hook' AND
@@ -336,6 +337,18 @@ def _worker_busy(conn, worker_id, now):
         AND status='MUSE_RENDERING' AND lease_until > ? AND muse_worker_id=? LIMIT 1""", (now, worker_id))
 
 
+def _unpaused_workers_fingerprint(conn, config, now) -> str:
+    if config["paused"]:
+        return ""
+    ids: list[str] = []
+    if config["key_hash"] and not _is_worker_paused(config.get("primary_paused"), config.get("primary_quota_paused_at"), now):
+        ids.append(PRIMARY_WORKER)
+    for w in conn.fetchall("SELECT id, paused, quota_paused_at, key_hash FROM muse_workers ORDER BY id"):
+        if w["key_hash"] and not _is_worker_paused(w["paused"], w.get("quota_paused_at"), now):
+            ids.append(w["id"])
+    return ",".join(ids)
+
+
 def _has_available_worker(conn, config, now):
     if config["paused"]:
         return False
@@ -353,16 +366,27 @@ def duration(seconds: int) -> int:
     return seconds
 
 
-def _dispatch_id(head, config):
-    # Stable across polls, changes on partial completion, requeue or lease recovery.
-    stamp = f"{head['id']}:{head['updated_at']}:{config['clip_limit']}:{config['video_limit']}"
+def _dispatch_epoch() -> int:
+    return int(time.time() // REISSUE_SECONDS)
+
+
+def _dispatch_id(head, config, workers_fp: str = "", epoch: int | None = None):
+    # Stable across polls within an epoch; rotates on partial completion, requeue,
+    # lease expiry recovery, worker cooldown recovery, or hourly anti-deadlock reissue.
+    if epoch is None:
+        epoch = _dispatch_epoch()
+    lease_part = (head.get("lease_until") or "") if head.get("status") == "MUSE_RENDERING" else ""
+    stamp = (
+        f"{head['id']}:{head['updated_at']}:{head.get('status', '')}:{lease_part}:"
+        f"{config['clip_limit']}:{config['video_limit']}:{workers_fp}:{epoch}"
+    )
     return head["batch_id"] + "-" + hashlib.sha256(stamp.encode()).hexdigest()[:20]
 
 
 def _next_jobs(conn, now, batch, budget, lock=False):
     suffix = " FOR UPDATE" if lock and conn.is_pg else ""
     content = ",title,brief,image_paths_json,attempt,user_note,feedback_history_json,segment_sec" if lock else ""
-    rows = conn.fetchall(f"""SELECT id,batch_id,updated_at,max_part_sec{content} FROM jobs WHERE {READY}
+    rows = conn.fetchall(f"""SELECT id,batch_id,status,lease_until,updated_at,max_part_sec{content} FROM jobs WHERE {READY}
         AND batch_id=? AND max_part_sec<=? ORDER BY created_at,id LIMIT ?{suffix}""", (now, batch, budget * 10, MAX_CLIPS))
     selected = []
     for row in rows:
@@ -372,6 +396,20 @@ def _next_jobs(conn, now, batch, budget, lock=False):
         selected.append(row)
         budget -= cost
     return selected
+
+
+@router.post("/reissue")
+def reissue_ready(request: Request):
+    """Force a fresh dispatch batch_id for all currently queued/expired Muse jobs."""
+    _admin(request)
+    now = db.utc_now()
+    with db.get_conn(immediate=True) as conn:
+        cur = conn.execute(
+            f"UPDATE jobs SET updated_at=? WHERE {READY}",
+            (now, now),
+        )
+        updated = cur.rowcount if cur.rowcount is not None else 0
+    return {"ok": True, "reissued": max(0, int(updated)), "updated_at": now}
 
 
 @router.get("")
@@ -402,7 +440,8 @@ def has_jobs(response: Response):
         rows = _next_jobs(conn, now, head["batch_id"], config["clip_limit"])[:config["video_limit"]] if head else []
         if not rows:
             return {"has_jobs": False}
-        return {"has_jobs": True, "batch_id": _dispatch_id(rows[0], config), "count": len(rows)}
+        workers_fp = _unpaused_workers_fingerprint(conn, config, now)
+        return {"has_jobs": True, "batch_id": _dispatch_id(rows[0], config, workers_fp), "count": len(rows)}
 
 
 def _signature(token, job_id, index, path):
@@ -431,6 +470,51 @@ def reference(request: Request, job_id: str, index: int, sig: str):
                     headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 
+_REF_TAG_RE = re.compile(r"\[REF[:\s]*([0-9,\s]+)\]", re.IGNORECASE)
+_REF_MENTION_RE = re.compile(
+    r"(?:ảnh\s*(?:tham\s*chiếu|gốc)|reference\s*(?:image)?|ref|image)\s*#?\s*(\d+)",
+    re.IGNORECASE,
+)
+_BOTH_REFS_RE = re.compile(
+    r"(?:hai\s+ảnh\s+tham\s+chiếu|cả\s*(?:2|hai)\s*ảnh|both\s+references?|all\s+references?)",
+    re.IGNORECASE,
+)
+
+
+def _segment_ref_indices(scene_text: str, seg_idx: int, total_segs: int, num_urls: int) -> list[int]:
+    if num_urls <= 0:
+        return []
+    if num_urls == 1:
+        return [0]
+    found: list[int] = []
+    for m in _REF_TAG_RE.finditer(scene_text):
+        for raw_num in re.findall(r"\d+", m.group(1)):
+            idx = int(raw_num) - 1
+            if 0 <= idx < num_urls and idx not in found:
+                found.append(idx)
+    if found:
+        return found
+    if _BOTH_REFS_RE.search(scene_text):
+        return list(range(num_urls))
+    for m in _REF_MENTION_RE.finditer(scene_text):
+        idx = int(m.group(1)) - 1
+        if 0 <= idx < num_urls and idx not in found:
+            found.append(idx)
+    if found:
+        return found
+    if num_urls == total_segs:
+        return [seg_idx]
+    if seg_idx == 0:
+        return [0]
+    if seg_idx == total_segs - 1:
+        return [num_urls - 1]
+    return [min(seg_idx, num_urls - 1)]
+
+
+def _clean_segment_prompt(scene_text: str) -> str:
+    return re.sub(r"\s*\[REF[:\s]*[0-9,\s]+\]\s*", " ", scene_text, flags=re.IGNORECASE).strip()
+
+
 def _claim_item(row, token, rules):
     jid = row["id"]
     seconds = row["max_part_sec"]
@@ -443,7 +527,8 @@ def _claim_item(row, token, rules):
         prompt += "\nRevision feedback (latest takes priority):\n" + row["user_note"]
     item = {"version": version, "memory_rules": rules,
             "feedback_history": json.loads(row["feedback_history_json"]), "job_id": jid, "prompt": prompt, "aspect_ratio": "9:16",
-            "duration_seconds": seconds, "drive_filename": muse_drive.filename(jid, version)}
+            "duration_seconds": seconds, "drive_filename": muse_drive.filename(jid, version),
+            "transition_style": "hard_cut", "audio_crossfade_sec": 0.08}
     urls = [
         f"{PUBLIC_APP_URL.rstrip('/')}{PREFIX}/reference?job_id={jid}&index={i}&sig={_signature(token, jid, i, path)}"
         for i, path in enumerate(json.loads(row["image_paths_json"]))
@@ -459,9 +544,19 @@ def _claim_item(row, token, rules):
         durations.append(d)
         rem -= d
     if len(scenes) > 1 and len(scenes) == len(durations):
-        item["segments"] = [{"index": i + 1, "prompt": scenes[i],
-                             "duration_seconds": durations[i]}
-                            for i in range(len(durations))]
+        segs = []
+        for i in range(len(durations)):
+            seg = {
+                "index": i + 1,
+                "prompt": _clean_segment_prompt(scenes[i]),
+                "duration_seconds": durations[i],
+            }
+            if urls:
+                ref_idxs = _segment_ref_indices(scenes[i], i, len(durations), len(urls))
+                seg["reference_image_indices"] = ref_idxs
+                seg["reference_image_urls"] = [urls[k] for k in ref_idxs]
+            segs.append(seg)
+        item["segments"] = segs
     return item
 
 
@@ -483,7 +578,14 @@ def claim(req: Claim, x_api_key: str = Header(""), authorization: str = Header("
             conn.execute("UPDATE muse_workers SET worker_limit=?, last_seen_at=?, paused=0, quota_paused_at=NULL WHERE id=?", (worker_limit, now, worker["id"]))
         budget = min(worker_limit, config["clip_limit"])
         rows = _next_jobs(conn, now, batch, budget, lock=True)[:config["video_limit"]]
-        if not rows or req.batch_id != _dispatch_id(rows[0], config):
+        workers_fp = _unpaused_workers_fingerprint(conn, config, now)
+        epoch = _dispatch_epoch()
+        valid_dispatches = (
+            (_dispatch_id(rows[0], config, workers_fp, epoch), _dispatch_id(rows[0], config, workers_fp, epoch - 1))
+            if rows
+            else ()
+        )
+        if not rows or req.batch_id not in valid_dispatches:
             return empty
         token = secrets.token_urlsafe(24)
         expires = db.utc_plus_seconds(LEASE_SECONDS)

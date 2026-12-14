@@ -624,3 +624,74 @@ class MuseTest(unittest.TestCase):
         self.assertEqual(img_resp.status_code, 200)
         self.assertTrue(img_resp.content.startswith(b"\xff\xd8"))
 
+    def test_per_segment_reference_mapping_and_hard_cut(self):
+        import io
+        from PIL import Image
+
+        def make_png(color):
+            buf = io.BytesIO()
+            Image.new("RGB", (45, 80), color).save(buf, format="PNG")
+            return buf.getvalue()
+
+        r = self.admin.post(
+            "/api/jobs",
+            data=dict(
+                batch_id=self.batch,
+                title="Duck Twist",
+                brief="[REF:1] Small duck faces hydraulic press.\n\n[REF:1,2] Arms burst out and grab piston.\n\n[REF:2] Buff duck shatters steel piston.",
+                max_part_sec=30,
+                source_provider="muse_hook",
+            ),
+            files=[
+                ("images", ("ref1.png", make_png((255, 220, 0)), "image/png")),
+                ("images", ("ref2.png", make_png((200, 40, 20)), "image/png")),
+            ],
+        )
+        self.assertEqual(r.status_code, 200, r.text)
+        self.dispatch = self.poll()["batch_id"]
+        item = self.claim(6).json()["jobs"][0]
+        self.assertEqual(item["transition_style"], "hard_cut")
+        self.assertEqual(item["audio_crossfade_sec"], 0.08)
+        segs = item["segments"]
+        self.assertEqual([s["reference_image_indices"] for s in segs], [[0], [0, 1], [1]])
+        self.assertEqual([len(s["reference_image_urls"]) for s in segs], [1, 2, 1])
+        self.assertTrue(all("[REF:" not in s["prompt"] for s in segs))
+        self.assertEqual(segs[0]["reference_image_urls"][0], item["reference_image_urls"][0])
+        self.assertEqual(segs[2]["reference_image_urls"][0], item["reference_image_urls"][1])
+
+    def test_dispatch_id_rotates_on_epoch_cooldown_and_reissue(self):
+        w2_res = self.admin.post("/api/muse/workers", json={"name": "Muse Acc 2"})
+        w2_res.raise_for_status()
+        j1 = self.create(max_part_sec=20)
+
+        # Pause primary with expired cooldown later -> workers_fp must rotate batch_id
+        with db.get_conn() as conn:
+            conn.execute("UPDATE muse_connector SET primary_paused=1, primary_quota_paused_at='2099-01-01T00:00:00+00:00' WHERE id=1")
+        with patch.object(muse, "_dispatch_epoch", return_value=100):
+            b_paused = self.poll()["batch_id"]
+            with db.get_conn() as conn:
+                conn.execute("UPDATE muse_connector SET primary_quota_paused_at='2000-01-01T00:00:00+00:00' WHERE id=1")
+            b_recovered = self.poll()["batch_id"]
+        self.assertNotEqual(b_paused, b_recovered)
+
+        # Hourly epoch rotates batch_id, while claim accepts previous epoch (epoch - 1) to prevent boundary races
+        with patch.object(muse, "_dispatch_epoch", return_value=101):
+            b_next_hour = self.poll()["batch_id"]
+            self.assertNotEqual(b_recovered, b_next_hour)
+            # Claiming with b_recovered (epoch=100) right after boundary (epoch=101) succeeds!
+            c = self.client.post("/api/muse/jobs/claim", headers=self.headers, json={"batch_id": b_recovered, "limit": 6}).json()
+            self.assertEqual([j["job_id"] for j in c["jobs"]], [j1])
+
+        # Requeue & verify manual POST /api/muse/reissue rotates batch_id immediately
+        j2 = self.create(max_part_sec=10)
+        b_before = self.poll()["batch_id"]
+        re_res = self.admin.post("/api/muse/reissue")
+        self.assertEqual(re_res.status_code, 200, re_res.text)
+        self.assertGreaterEqual(re_res.json()["reissued"], 1)
+        b_after = self.poll()["batch_id"]
+        self.assertNotEqual(b_before, b_after)
+        self.assertEqual(self.poll()["count"], 1)
+        c2 = self.client.post("/api/muse/jobs/claim", headers={"X-API-Key": w2_res.json()["key"]}, json={"batch_id": b_after, "limit": 6}).json()
+        self.assertEqual([j["job_id"] for j in c2["jobs"]], [j2])
+
+

@@ -1515,13 +1515,14 @@ def api_get_settings():
         f"POST {PUBLIC_APP_URL}/api/intake/ideas\n"
         f"Header: X-API-Key: {effective_intake_key}\n"
         "Content-Type: application/json\n"
-        'Body JSON: {"batch_name":"Batch AI","auto_run":false,"items":[{"title":"...","brief":"Cảnh 1 (0–10s): ...\\n\\nCảnh 2 (10–20s): ...\\n\\nCảnh 3 (20–30s): ...","max_part_sec":30,"images":[{"url":"https://..."},{"filename":"ref.jpg","base64":"data:image/jpeg;base64,..."}]}]}\n'
+        'Body JSON: {"batch_name":"Batch AI","auto_run":false,"items":[{"title":"...","brief":"[REF:1] Opening shot...\\n\\n[REF:1,2] Escalation...\\n\\n[REF:2] Climax payoff...","max_part_sec":30,"images":[{"url":"https://..."},{"filename":"ref.jpg","base64":"data:image/jpeg;base64,..."}]}]}\n'
         f"GET {PUBLIC_APP_URL}/api/intake/status\n\n"
-        "Quy tắc viết brief cho Muse Cloud (video dọc 9:16):\n"
+        "Quy tắc viết brief chất lượng cao cho Muse Cloud (video dọc 9:16):\n"
         "- max_part_sec: 10–60 giây (mỗi cảnh = 10s; khuyên dùng 20s hoặc 30s).\n"
-        "- BẮT BUỘC chia mỗi cảnh 10s thành 1 đoạn riêng cách nhau 1 dòng trống (\\n\\n); tổng số đoạn = ceil(max_part_sec / 10).\n"
-        "- Mô tả rõ hành động thị giác cụ thể từng cảnh, giữ nhất quán nhân vật/ánh sáng với ảnh tham chiếu.\n"
-        "- KHÔNG nhét chữ HUD/số đếm lượt phức tạp trong cảnh (ảnh tham chiếu nên sạch chữ/watermark)."
+        "- BẮT BUỘC chia mỗi cảnh 10s thành 1 đoạn cách nhau 1 dòng trống (\\n\\n); tổng số đoạn = ceil(max_part_sec / 10).\n"
+        "- VIẾT PROMPT TIẾNG ANH ĐIỆN ẢNH trực tiếp cho AI Video: Subject + 1–2 động tác vật lý dứt khoát + góc máy năng động + chất liệu/ánh sáng + âm thanh hiện trường (diegetic SFX). Hook hành động ngay giây 0–2.\n"
+        "- Khi có >= 2 ảnh tham chiếu, gắn tag `[REF:1]`, `[REF:2]` hoặc `[REF:1,2]` ở đầu từng cảnh để backend chỉ gửi đúng ảnh khớp cảnh đó (tránh AI morph/trôi nhân vật).\n"
+        "- Tránh viết câu phủ định dài ('no text/no subtitle/no music...'), tránh nhồi quá 2 hành động/cảnh 10s, tránh cảnh đông quân kiểu RTS."
     )
     s["raw_imports_dir"] = str(RAW_IMPORTS_DIR)
     s["schedule_prompt"] = (
@@ -2344,6 +2345,7 @@ class OptimizeScenesReq(BaseModel):
     total_seconds: int = Field(ge=10, le=60)
     frame_seconds: int = Field(default=10, ge=3, le=60)
     current_scenes: list[str] = Field(default_factory=list, max_length=20)
+    ref_count: int = Field(default=0, ge=0, le=8)
 
 
 def _split_frame_durations(total_seconds: int, frame_seconds: int) -> list[int]:
@@ -2396,24 +2398,34 @@ def api_ai_optimize_scenes(req: OptimizeScenesReq):
     mem_text = "\n".join(f"- {r['rule_text']}" for r in active_rules[:12]) if active_rules else "(Chưa có)"
     source_brief = "\n\n".join(s.strip() for s in req.current_scenes if s.strip()) or req.brief.strip()
 
-    system_prompt = (
-        "Bạn là đạo diễn kịch bản video ngắn dọc 9:16 chuyên tối ưu prompt cho AI Video (Muse Cloud). "
-        "Hãy viết lại kịch bản thành ĐÚNG số khung hình được yêu cầu, nối tiếp mượt mà giữa các khung, "
-        "mô tả hành động thị giác cụ thể (góc máy, chuyển động, chất liệu, ánh sáng nhất quán ảnh tham chiếu), "
-        "KHÔNG nhét chữ HUD/số đếm/luật bảng phức tạp lên màn hình (tránh AI vẽ sai chính tả/nhảy số), "
-        "khung cuối kết thúc dứt khoát rõ bên thắng hoặc cao trào. "
-        "Viết tiếng Việt rõ ràng, súc tích, dễ render. "
-        'CHỈ trả về JSON hợp lệ theo đúng mẫu: {"scenes": ["Khung 1 ...", "Khung 2 ..."]}.'
+    ref_rule = (
+        f"The job has {req.ref_count} reference images (numbered 1..{req.ref_count}). "
+        "Prefix EVERY scene with `[REF:1]`, `[REF:2]`, or `[REF:1,2]` using ONLY the image(s) whose subject/form belongs in that shot, so characters never morph across conflicting references. "
+        if req.ref_count >= 2
+        else ""
     )
-    fb_block = f"\n\nGóp ý cần sửa từ bản trước (ưu tiên áp dụng):\n{req.feedback.strip()}" if req.feedback.strip() else ""
+    system_prompt = (
+        "You are a viral vertical 9:16 short-form video director specializing in generative AI video prompts (Muse Video). "
+        "Rewrite the concept into EXACTLY the requested number of sequential shots in crisp, natural, cinematic ENGLISH. "
+        "Strict craft rules:\n"
+        "1. HOOK IN 0-2s: Shot 1 starts mid-action with urgent facial expression and clear visual stakes — never a slow static intro.\n"
+        "2. MAX 1-2 PHYSICAL BEATS PER SHOT: Each 10s shot has at most 1-2 concrete physical actions so motion stays weighty, legible, and physically coherent.\n"
+        "3. SHOT ANATOMY: Specify Subject (locked appearance/outfit/material), Kinetic Action & facial expression, Camera movement (tracking, whip-pan, low-angle push-in, handheld), Lighting/Texture, and punchy Diegetic SFX.\n"
+        "4. POSITIVE VISUAL LANGUAGE ONLY: Never include meta instructions or negative phrasing like 'no text', 'no subtitles', '100% match ref', 'Winner:', or 'do not raise music pitch' — describe only what the camera sees and hears.\n"
+        "5. CONTINUITY & PAYOFF: Maintain matching location and lighting across cuts; the final shot delivers an unmistakable, punchy climax/winner payoff.\n"
+        + (f"6. REFERENCE BINDING: {ref_rule}\n" if ref_rule else "")
+        + 'Return ONLY valid JSON: {"scenes": ["...", "..."]}.'
+    )
+    fb_block = f"\n\nRevision feedback from previous render (MUST fix):\n{req.feedback.strip()}" if req.feedback.strip() else ""
     user_prompt = (
-        f"Tiêu đề: {req.title.strip()}\n"
-        f"Tổng thời lượng: {req.total_seconds}s · Chia thành ĐÚNG {n} khung:\n"
+        f"Title: {req.title.strip()}\n"
+        f"Total duration: {req.total_seconds}s · Split into EXACTLY {n} shots:\n"
         + "\n".join(slots_desc)
-        + f"\n\nQuy tắc Memory đang bật (cần tuân thủ nếu liên quan):\n{mem_text}"
+        + (f"\nReference images attached: {req.ref_count}" if req.ref_count else "")
+        + f"\n\nActive Memory rules (follow when relevant):\n{mem_text}"
         + fb_block
-        + f"\n\nKịch bản gốc / ghi chú hiện tại:\n{source_brief or req.title.strip()}\n\n"
-        f"Trả về JSON với mảng `scenes` có ĐÚNG {n} phần tử tương ứng {n} khung trên."
+        + f"\n\nSource brief / notes:\n{source_brief or req.title.strip()}\n\n"
+        f"Return JSON with `scenes` containing EXACTLY {n} cinematic English shot prompts."
     )
 
     try:
