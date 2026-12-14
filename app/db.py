@@ -373,6 +373,8 @@ def init_db() -> None:
             ("muse_dispatch", "TEXT"),
             ("muse_worker_id", "TEXT"),
             ("muse_versions", "TEXT NOT NULL DEFAULT '[]'"),
+            ("muse_retry_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("muse_retry_after", "TEXT"),
             ("segment_sec", "INTEGER NOT NULL DEFAULT 10"),
             ("target_account_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
             ("feedback_history_json", "TEXT NOT NULL DEFAULT '[]'"),

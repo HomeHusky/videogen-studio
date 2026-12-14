@@ -1085,6 +1085,8 @@ async def api_edit_job(
         patch["claimed_by"] = None
         patch["lease_until"] = None
         patch["error_message"] = None
+        patch["muse_retry_count"] = 0
+        patch["muse_retry_after"] = None
 
     db.update_job(job_id, **patch)
     db.append_job_log(job_id, "EDIT", f"Cập nhật ý tưởng '{title.strip()}'" + (" & đưa lại hàng chờ" if requeue else ""))
@@ -1109,6 +1111,8 @@ def api_requeue_job(job_id: str):
         claimed_by=None,
         lease_until=None,
         error_message=None,
+        muse_retry_count=0,
+        muse_retry_after=None,
     )
     db.append_job_log(job_id, "QUEUE", "Đưa vào hàng chờ render tự động lượt giờ chẵn tiếp theo.")
     pipeline._refresh_batch_status(job["batch_id"])

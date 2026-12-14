@@ -732,5 +732,49 @@ class MuseTest(unittest.TestCase):
         c1 = self.client.post("/api/muse/jobs/claim", headers=self.headers, json={"batch_id": d2, "limit": 6}).json()
         self.assertEqual([j["job_id"] for j in c1["jobs"]], [j1, j2])
 
+    def test_transient_failed_auto_retries_with_bound_and_worker_revive(self):
+        j1 = self.create(max_part_sec=20)
+        d1 = self.poll()["batch_id"]
+        self.dispatch = d1
+        c1 = self.claim().json()
+        # Transient error schedules bounded auto-retry (1/2)
+        self.send(c1, "FAILED", error="reference image download failed: host is not entirely public").raise_for_status()
+        f1 = db.get_job(j1)
+        self.assertEqual(f1["status"], "FAILED")
+        self.assertIsNotNone(f1["muse_retry_after"])
+        self.assertIn("Tự thử lại", f1["error_message"])
+        # Not due yet -> has_jobs is False
+        self.assertFalse(self.poll()["has_jobs"])
+
+        # Fast-forward muse_retry_after -> automatically ready with new batch_id and claimed (retry 1)
+        with db.get_conn() as conn:
+            conn.execute("UPDATE jobs SET muse_retry_after='2000-01-01T00:00:00+00:00' WHERE id=?", (j1,))
+        p2 = self.poll()
+        self.assertTrue(p2["has_jobs"])
+        self.assertNotEqual(p2["batch_id"], d1)
+        c2 = self.client.post("/api/muse/jobs/claim", headers=self.headers, json={"batch_id": p2["batch_id"], "limit": 6}).json()
+        self.assertEqual([j["job_id"] for j in c2["jobs"]], [j1])
+        self.assertEqual(db.get_job(j1)["muse_retry_count"], 1)
+
+        # Second transient failure schedules retry 2/2; admin resume revives immediately without waiting
+        self.send(c2, "FAILED", error="network timeout").raise_for_status()
+        self.assertEqual(db.get_job(j1)["status"], "FAILED")
+        self.assertIsNotNone(db.get_job(j1)["muse_retry_after"])
+        self.admin.post("/api/muse/manage/resume").raise_for_status()
+        self.assertEqual(db.get_job(j1)["status"], "QUEUED")
+        self.assertIsNone(db.get_job(j1)["error_message"])
+
+        # Exhaust retry cap (2/2) -> 3rd transient failure stays permanently FAILED
+        p3 = self.poll()
+        c3 = self.client.post("/api/muse/jobs/claim", headers=self.headers, json={"batch_id": p3["batch_id"], "limit": 6}).json()
+        with db.get_conn() as conn:
+            conn.execute("UPDATE jobs SET muse_retry_count=? WHERE id=?", (muse.MAX_AUTO_RETRIES, j1))
+        self.send(c3, "FAILED", error="network timeout again").raise_for_status()
+        f_end = db.get_job(j1)
+        self.assertEqual(f_end["status"], "FAILED")
+        self.assertIsNone(f_end["muse_retry_after"])
+        self.assertFalse(self.poll()["has_jobs"])
+
+
 
 

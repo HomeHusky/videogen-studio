@@ -30,9 +30,13 @@ def is_connector_path(path: str) -> bool:
 LEASE_SECONDS = 3600
 REISSUE_SECONDS = 3600
 QUOTA_COOLDOWN_SECONDS = 6 * 3600
+AUTO_RETRY_DELAY_SECONDS = 600
+MAX_AUTO_RETRIES = 2
 MAX_CLIPS = 6
 READY = """source_mode='muse_hook' AND
-    (status='QUEUED' OR (status='MUSE_RENDERING' AND lease_until <= ?))"""
+    (status='QUEUED'
+     OR (status='MUSE_RENDERING' AND lease_until <= ?)
+     OR (status='FAILED' AND muse_retry_after IS NOT NULL AND muse_retry_after <= ?))"""
 _poll_lock = Lock()
 _last_poll = 0.0
 
@@ -191,10 +195,34 @@ def change_source(req: SourceChange, request: Request):
     return {"updated": len(ids)}
 
 
+def _revive_retryable_failed(conn, now) -> int:
+    """Requeue transient/worker-failed Muse jobs immediately when worker pool changes."""
+    rows = conn.fetchall(
+        """SELECT id, error_message, muse_retry_count, muse_retry_after FROM jobs
+           WHERE source_mode='muse_hook' AND status='FAILED'
+             AND COALESCE(muse_retry_count, 0) < ?""",
+        (MAX_AUTO_RETRIES,),
+    )
+    revived = 0
+    for r in rows:
+        err = (r.get("error_message") or "").strip()
+        if _PERMANENT_FAIL_RE.search(err) and not r.get("muse_retry_after") and not _ACCOUNT_BLOCK_RE.search(err):
+            continue
+        conn.execute(
+            """UPDATE jobs SET status='QUEUED', error_message=NULL, claimed_by=NULL,
+               lease_until=NULL, muse_worker_id=NULL, muse_retry_after=NULL, updated_at=?
+               WHERE id=?""",
+            (now, r["id"]),
+        )
+        revived += 1
+    return revived
+
+
 @router.post("/manage/{action}")
 def manage(action: Literal["rotate", "resume", "pause"], request: Request, response: Response):
     _admin(request)
     response.headers["Cache-Control"] = "no-store"
+    now = db.utc_now()
     with db.get_conn(immediate=True) as conn:
         if action == "rotate":
             key = secrets.token_urlsafe(32)
@@ -205,6 +233,7 @@ def manage(action: Literal["rotate", "resume", "pause"], request: Request, respo
             conn.execute("UPDATE muse_connector SET paused=1 WHERE id=1")
         else:
             conn.execute("UPDATE muse_connector SET paused=0, primary_paused=0, primary_quota_paused_at=NULL WHERE id=1")
+            _revive_retryable_failed(conn, now)
     return {"ok": True}
 
 
@@ -282,6 +311,7 @@ def create_worker(req: CreateWorker, request: Request, response: Response):
 def manage_worker(worker_id: str, action: Literal["rotate", "resume", "pause"], request: Request, response: Response):
     _admin(request)
     response.headers["Cache-Control"] = "no-store"
+    now = db.utc_now()
     with db.get_conn(immediate=True) as conn:
         if worker_id == PRIMARY_WORKER:
             if action == "rotate":
@@ -293,6 +323,8 @@ def manage_worker(worker_id: str, action: Literal["rotate", "resume", "pause"], 
                 conn.execute("UPDATE muse_connector SET primary_paused=1, primary_quota_paused_at=NULL WHERE id=1")
             else:
                 conn.execute("UPDATE muse_connector SET primary_paused=0, primary_quota_paused_at=NULL WHERE id=1")
+            if _has_available_worker(conn, _config(conn), now):
+                _revive_retryable_failed(conn, now)
             return {"ok": True}
         row = conn.fetchone("SELECT id FROM muse_workers WHERE id=?", (worker_id,))
         if not row:
@@ -306,6 +338,8 @@ def manage_worker(worker_id: str, action: Literal["rotate", "resume", "pause"], 
             conn.execute("UPDATE muse_workers SET paused=1, quota_paused_at=NULL WHERE id=?", (worker_id,))
         else:
             conn.execute("UPDATE muse_workers SET paused=0, quota_paused_at=NULL WHERE id=?", (worker_id,))
+        if _has_available_worker(conn, _config(conn), now):
+            _revive_retryable_failed(conn, now)
     return {"ok": True}
 
 
@@ -325,6 +359,8 @@ def delete_worker(worker_id: str, request: Request):
             (now, worker_id),
         )
         conn.execute("DELETE FROM muse_workers WHERE id=?", (worker_id,))
+        if _has_available_worker(conn, _config(conn), now):
+            _revive_retryable_failed(conn, now)
     return {"ok": True}
 
 
@@ -376,8 +412,9 @@ def _dispatch_id(head, config, workers_fp: str = "", epoch: int | None = None):
     if epoch is None:
         epoch = _dispatch_epoch()
     lease_part = (head.get("lease_until") or "") if head.get("status") == "MUSE_RENDERING" else ""
+    retry_part = (head.get("muse_retry_after") or "") if head.get("status") == "FAILED" else ""
     stamp = (
-        f"{head['id']}:{head['updated_at']}:{head.get('status', '')}:{lease_part}:"
+        f"{head['id']}:{head['updated_at']}:{head.get('status', '')}:{lease_part}:{retry_part}:"
         f"{config['clip_limit']}:{config['video_limit']}:{workers_fp}:{epoch}"
     )
     return head["batch_id"] + "-" + hashlib.sha256(stamp.encode()).hexdigest()[:20]
@@ -386,8 +423,8 @@ def _dispatch_id(head, config, workers_fp: str = "", epoch: int | None = None):
 def _next_jobs(conn, now, batch, budget, lock=False):
     suffix = " FOR UPDATE" if lock and conn.is_pg else ""
     content = ",title,brief,image_paths_json,attempt,user_note,feedback_history_json,segment_sec" if lock else ""
-    rows = conn.fetchall(f"""SELECT id,batch_id,status,lease_until,updated_at,max_part_sec{content} FROM jobs WHERE {READY}
-        AND batch_id=? AND max_part_sec<=? ORDER BY created_at,id LIMIT ?{suffix}""", (now, batch, budget * 10, MAX_CLIPS))
+    rows = conn.fetchall(f"""SELECT id,batch_id,status,lease_until,muse_retry_after,updated_at,max_part_sec{content} FROM jobs WHERE {READY}
+        AND batch_id=? AND max_part_sec<=? ORDER BY created_at,id LIMIT ?{suffix}""", (now, now, batch, budget * 10, MAX_CLIPS))
     selected = []
     for row in rows:
         cost = (row["max_part_sec"] + 9) // 10
@@ -404,12 +441,13 @@ def reissue_ready(request: Request):
     _admin(request)
     now = db.utc_now()
     with db.get_conn(immediate=True) as conn:
+        revived = _revive_retryable_failed(conn, now)
         cur = conn.execute(
             f"UPDATE jobs SET updated_at=? WHERE {READY}",
-            (now, now),
+            (now, now, now),
         )
         updated = cur.rowcount if cur.rowcount is not None else 0
-    return {"ok": True, "reissued": max(0, int(updated)), "updated_at": now}
+    return {"ok": True, "reissued": max(0, int(updated)), "revived_failed": revived, "updated_at": now}
 
 
 @router.get("")
@@ -436,7 +474,7 @@ def has_jobs(response: Response):
         now = db.utc_now()
         if not _has_available_worker(conn, config, now):
             return {"has_jobs": False}
-        head = conn.fetchone(f"SELECT batch_id FROM jobs WHERE {READY} AND max_part_sec<=? ORDER BY created_at,id LIMIT 1", (now, config["clip_limit"] * 10))
+        head = conn.fetchone(f"SELECT batch_id FROM jobs WHERE {READY} AND max_part_sec<=? ORDER BY created_at,id LIMIT 1", (now, now, config["clip_limit"] * 10))
         rows = _next_jobs(conn, now, head["batch_id"], config["clip_limit"])[:config["video_limit"]] if head else []
         if not rows:
             return {"has_jobs": False}
@@ -595,7 +633,10 @@ def claim(req: Claim, x_api_key: str = Header(""), authorization: str = Header("
         snapshot = json.dumps({"memory_rules": rules}, ensure_ascii=False)
         for row in rows:
             conn.execute("""UPDATE jobs SET status='MUSE_RENDERING', claimed_by=?, lease_until=?, muse_worker_id=?,
-                attempt=CASE WHEN attempt<1 THEN 1 ELSE attempt END,qa_report_json=?,
+                attempt=CASE WHEN attempt<1 THEN 1 ELSE attempt END,
+                muse_retry_count=CASE WHEN status='FAILED' THEN COALESCE(muse_retry_count,0)+1 ELSE COALESCE(muse_retry_count,0) END,
+                muse_retry_after=NULL,
+                qa_report_json=?,
                 updated_at=?, error_message=NULL, muse_receipt=NULL, muse_dispatch=? WHERE id=?""",
                 (token, expires, worker["id"], snapshot, now, req.batch_id, row["id"]))
             jobs.append(_claim_item(row, token, rules))
@@ -627,6 +668,10 @@ _ACCOUNT_BLOCK_RE = re.compile(
     r"(?:country\s+or\s+region|not\s+available\s+for\s+this\s+account|region\s+not\s+supported|geo[- ]?block|unsupported\s+(?:country|region))",
     re.IGNORECASE,
 )
+_PERMANENT_FAIL_RE = re.compile(
+    r"(?:^rejected$|policy|safety|nsfw|copyright|prohibited|violat|moderation|inappropriate|invalid\s+prompt)",
+    re.IGNORECASE,
+)
 
 
 @router.post("/jobs/result")
@@ -634,7 +679,7 @@ def result(req: Result, background: BackgroundTasks, x_api_key: str = Header("")
     with db.get_conn(immediate=True) as conn:
         config, worker = _authenticate(conn, _resolve_key(x_api_key, authorization))
         lock = " FOR UPDATE" if conn.is_pg else ""
-        row = conn.fetchone("""SELECT status,claimed_by,lease_until,muse_receipt,muse_dispatch,batch_id,max_part_sec,qa_report_json,muse_versions FROM jobs
+        row = conn.fetchone("""SELECT status,claimed_by,lease_until,muse_receipt,muse_dispatch,batch_id,max_part_sec,qa_report_json,muse_versions,muse_retry_count FROM jobs
             WHERE source_mode='muse_hook' AND id=?""" + lock, (req.job_id,))
         if not row:
             raise HTTPException(404, "Unknown Muse job")
@@ -653,6 +698,8 @@ def result(req: Result, background: BackgroundTasks, x_api_key: str = Header("")
             conn.execute("UPDATE muse_workers SET last_seen_at=? WHERE id=?", (now, worker["id"]))
         status = "FAILED"
         error = req.error or req.status
+        retry_count = int(row.get("muse_retry_count") or 0)
+        retry_after = None
         if req.status == "DONE":
             if not req.drive_file_id:
                 raise HTTPException(422, "Missing Drive file ID")
@@ -662,7 +709,7 @@ def result(req: Result, background: BackgroundTasks, x_api_key: str = Header("")
             audit = evaluate_memory_audit(rules, {"memory_checks": [c.model_dump() for c in (req.memory_checks or [])]})
             report = {"memory_audit": audit, "qa_notes": req.qa_notes, "technical_status": "RUNNING"}
             conn.execute("""UPDATE jobs SET num_parts=1,total_duration=max_part_sec,qa_report_json=?,
-                qa_passed=NULL,qa_score=NULL,winner=? WHERE id=?""",
+                qa_passed=NULL,qa_score=NULL,winner=?,muse_retry_count=0,muse_retry_after=NULL WHERE id=?""",
                 (json.dumps(report, ensure_ascii=False), req.winner, req.job_id))
             # Never store arbitrary links supplied by a connector.
             link = f"https://drive.google.com/file/d/{req.drive_file_id}/view"
@@ -679,7 +726,7 @@ def result(req: Result, background: BackgroundTasks, x_api_key: str = Header("")
             else:
                 conn.execute("UPDATE muse_workers SET paused=1, quota_paused_at=? WHERE id=?", (resume_at, worker["id"]))
             conn.execute("""UPDATE jobs SET status='QUEUED', claimed_by=NULL, lease_until=NULL, muse_worker_id=NULL,
-                updated_at=? WHERE source_mode='muse_hook' AND claimed_by=? AND status='MUSE_RENDERING'""",
+                muse_retry_after=NULL, updated_at=? WHERE source_mode='muse_hook' AND claimed_by=? AND status='MUSE_RENDERING'""",
                 (now, req.claim_id))
             status = "QUEUED"
             # If another Muse account can take over, clear scary error banner so handoff is silent
@@ -693,7 +740,7 @@ def result(req: Result, background: BackgroundTasks, x_api_key: str = Header("")
             else:
                 conn.execute("UPDATE muse_workers SET paused=1, quota_paused_at=NULL WHERE id=?", (worker["id"],))
             conn.execute("""UPDATE jobs SET status='QUEUED', claimed_by=NULL, lease_until=NULL, muse_worker_id=NULL,
-                updated_at=? WHERE source_mode='muse_hook' AND claimed_by=? AND status='MUSE_RENDERING'""",
+                muse_retry_after=NULL, updated_at=? WHERE source_mode='muse_hook' AND claimed_by=? AND status='MUSE_RENDERING'""",
                 (now, req.claim_id))
             status = "QUEUED"
             fresh_cfg = _config(conn)
@@ -701,8 +748,11 @@ def result(req: Result, background: BackgroundTasks, x_api_key: str = Header("")
                 error = None
             else:
                 error = f"Tài khoản {worker['name']} bị chặn vùng/403 (đã tự tạm dừng): {error}"
+        elif req.status == "FAILED" and not _PERMANENT_FAIL_RE.search(req.error or "") and retry_count < MAX_AUTO_RETRIES:
+            retry_after = db.utc_plus_seconds(AUTO_RETRY_DELAY_SECONDS)
+            error = f"{error} · Tự thử lại sau {AUTO_RETRY_DELAY_SECONDS // 60} phút ({retry_count + 1}/{MAX_AUTO_RETRIES})"
         conn.execute("""UPDATE jobs SET status=?,error_message=?,claimed_by=NULL,lease_until=NULL,muse_worker_id=NULL,
-            updated_at=?,muse_receipt=? WHERE id=?""", (status, error, now, receipt, req.job_id))
+            muse_retry_after=?,updated_at=?,muse_receipt=? WHERE id=?""", (status, error, retry_after, now, receipt, req.job_id))
     pipeline._refresh_batch_status(row["batch_id"])
     return {"ok": True}
 

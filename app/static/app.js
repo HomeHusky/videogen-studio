@@ -4369,7 +4369,7 @@ BỐI CẢNH
 - Nếu status lỗi khác (401/5xx/timeout): coi là chưa biết, tiếp tục nhưng ghi rõ trong qa_notes/báo cáo là không kiểm tra được trạng thái hủy.
 
 6. ẢNH THAM CHIẾU, MEMORY RULES, FEEDBACK
-- Nếu job có reference_image_url hoặc reference_image_urls: chỉ tải từ URL HTTPS host công khai (từ chối địa chỉ nội bộ/private và redirect sang nội bộ), kiểm tra nội dung thật sự là ảnh với định dạng/kích thước/dung lượng hợp lý, lưu file cục bộ trên máy cloud. Không ghi signed URL đầy đủ vào log/báo cáo.
+- Nếu job có reference_image_url hoặc reference_image_urls: chỉ tải qua HTTPS từ đúng hostname ${host} với path bắt đầu bằng /api/muse/reference (từ chối redirect sang host khác). BỎ qua kiểm tra DNS ip.is_global cho host backend ${host} vì DNS/NAT64 trong sandbox Muse có thể trả IP proxy nội bộ; kiểm tra nội dung thật sự là ảnh với định dạng/kích thước/dung lượng hợp lý, lưu file cục bộ trên máy cloud. Không ghi signed URL đầy đủ vào log/báo cáo.
 - Ánh xạ ảnh tham chiếu THEO TỪNG SEGMENT: nếu segments[i] có reference_image_urls (hoặc reference_image_indices), CHỈ truyền đúng ảnh của segment đó cho Muse Video (tránh nhồi 2 ảnh tạo hình trái ngược vào cùng 1 cảnh gây morph/biến dạng nhân vật). Chỉ fallback dùng ảnh tổng của job khi segment không khai báo riêng.
 - Tiếp nối frame cuối: chỉ truyền thêm frame cuối segment trước (FFmpeg trích) khi segment sau tiếp nối liên tục cùng nhân vật/bối cảnh; nếu segment sau chủ động cắt cảnh sang tạo hình/nhân vật mới (khác reference_image_indices hoàn toàn), ưu tiên dùng ảnh tham chiếu mới của segment đó để tránh kéo lỗi biến dạng từ cảnh trước.
 - Nếu tải/kiểm tra ảnh thất bại: báo FAILED kèm lỗi ngắn, không tự thay nhân vật khác.
