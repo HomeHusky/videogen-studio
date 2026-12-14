@@ -694,4 +694,43 @@ class MuseTest(unittest.TestCase):
         c2 = self.client.post("/api/muse/jobs/claim", headers={"X-API-Key": w2_res.json()["key"]}, json={"batch_id": b_after, "limit": 6}).json()
         self.assertEqual([j["job_id"] for j in c2["jobs"]], [j2])
 
+    def test_geo_block_403_auto_quarantines_worker_and_requeues(self):
+        w2_res = self.admin.post("/api/muse/workers", json={"name": "Muse Blocked"})
+        w2_res.raise_for_status()
+        w2_id = w2_res.json()["worker"]["id"]
+        h2 = {"X-API-Key": w2_res.json()["key"]}
+
+        j1 = self.create(max_part_sec=30)
+        j2 = self.create(max_part_sec=30)
+        d1 = self.poll()["batch_id"]
+        c2 = self.client.post("/api/muse/jobs/claim", headers=h2, json={"batch_id": d1, "limit": 6}).json()
+        self.assertEqual([j["job_id"] for j in c2["jobs"]], [j1, j2])
+
+        # Blocked worker reports 403 country/region failure on j1
+        res = self.client.post("/api/muse/jobs/result", headers=h2, json={
+            "batch_id": c2["batch_id"],
+            "claim_id": c2["claim_id"],
+            "job_id": j1,
+            "status": "FAILED",
+            "error": "Video generation is not available for this account in its country or region (403); segment 1 could not be generated.",
+        })
+        self.assertEqual(res.status_code, 200, res.text)
+
+        # Blocked worker is permanently paused (quota_paused_at is NULL) and BOTH jobs silently return to QUEUED
+        workers = self.admin.get("/api/muse/workers").json()["workers"]
+        w2 = next(w for w in workers if w["id"] == w2_id)
+        self.assertTrue(w2["paused"])
+        self.assertIsNone(w2["quota_paused_at"])
+        self.assertEqual(db.get_job(j1)["status"], "QUEUED")
+        self.assertIsNone(db.get_job(j1)["error_message"])
+        self.assertEqual(db.get_job(j2)["status"], "QUEUED")
+
+        # Healthy primary immediately gets a rotated batch_id and claims both jobs; blocked worker gets []
+        d2 = self.poll()["batch_id"]
+        self.assertNotEqual(d1, d2)
+        self.assertEqual(self.client.post("/api/muse/jobs/claim", headers=h2, json={"batch_id": d2, "limit": 6}).json()["jobs"], [])
+        c1 = self.client.post("/api/muse/jobs/claim", headers=self.headers, json={"batch_id": d2, "limit": 6}).json()
+        self.assertEqual([j["job_id"] for j in c1["jobs"]], [j1, j2])
+
+
 

@@ -623,6 +623,12 @@ def job_status(job_id: str, response: Response, x_api_key: str = Header(""), aut
         }
 
 
+_ACCOUNT_BLOCK_RE = re.compile(
+    r"(?:country\s+or\s+region|not\s+available\s+for\s+this\s+account|region\s+not\s+supported|geo[- ]?block|unsupported\s+(?:country|region))",
+    re.IGNORECASE,
+)
+
+
 @router.post("/jobs/result")
 def result(req: Result, background: BackgroundTasks, x_api_key: str = Header(""), authorization: str = Header("")):
     with db.get_conn(immediate=True) as conn:
@@ -680,6 +686,21 @@ def result(req: Result, background: BackgroundTasks, x_api_key: str = Header("")
             fresh_cfg = _config(conn)
             if _has_available_worker(conn, fresh_cfg, now):
                 error = None
+        elif req.status == "FAILED" and _ACCOUNT_BLOCK_RE.search(req.error or ""):
+            # Quarantine geo-blocked / 403-restricted Muse account and hand off jobs cleanly
+            if worker["is_primary"]:
+                conn.execute("UPDATE muse_connector SET primary_paused=1, primary_quota_paused_at=NULL WHERE id=1")
+            else:
+                conn.execute("UPDATE muse_workers SET paused=1, quota_paused_at=NULL WHERE id=?", (worker["id"],))
+            conn.execute("""UPDATE jobs SET status='QUEUED', claimed_by=NULL, lease_until=NULL, muse_worker_id=NULL,
+                updated_at=? WHERE source_mode='muse_hook' AND claimed_by=? AND status='MUSE_RENDERING'""",
+                (now, req.claim_id))
+            status = "QUEUED"
+            fresh_cfg = _config(conn)
+            if _has_available_worker(conn, fresh_cfg, now):
+                error = None
+            else:
+                error = f"Tài khoản {worker['name']} bị chặn vùng/403 (đã tự tạm dừng): {error}"
         conn.execute("""UPDATE jobs SET status=?,error_message=?,claimed_by=NULL,lease_until=NULL,muse_worker_id=NULL,
             updated_at=?,muse_receipt=? WHERE id=?""", (status, error, now, receipt, req.job_id))
     pipeline._refresh_batch_status(row["batch_id"])
