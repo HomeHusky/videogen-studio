@@ -678,8 +678,18 @@ def _claim_item(row, token, rules, analytics_feedback=None):
     if analytics_feedback and analytics_feedback.get("action_notes"):
         prompt += "\nData-driven retention feedback:\n" + "\n".join(analytics_feedback["action_notes"])
 
+    is_v2_job = bool(
+        duration_mode == "range"
+        or creative_freedom != "strict"
+        or req_regen > 0
+        or row.get("source_clip_budget") is not None
+        or row.get("allow_trim") is not None
+        or spec
+    )
     item = {
         "version": version,
+        "result_schema_version": 2 if is_v2_job else 1,
+        "supports_creative_report": is_v2_job,
         "memory_rules": rules,
         "feedback_history": json.loads(row["feedback_history_json"]),
         "job_id": jid,
@@ -718,6 +728,11 @@ def _claim_item(row, token, rules, analytics_feedback=None):
     ):
         if optional_key in spec and spec[optional_key] is not None:
             item[optional_key] = spec[optional_key]
+    exp_dict = spec.get("experiment") if isinstance(spec.get("experiment"), dict) else {}
+    for flat_exp_key in ("experiment_id", "hypothesis", "variant_id", "changed_variable", "parent_job_id"):
+        val = exp_dict.get(flat_exp_key) if flat_exp_key in exp_dict else row.get(flat_exp_key)
+        if val is not None:
+            item[flat_exp_key] = val
     if analytics_feedback:
         item["analytics_feedback"] = analytics_feedback
 

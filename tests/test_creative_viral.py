@@ -79,6 +79,8 @@ class CreativeViralBackendTest(unittest.TestCase):
         self.assertTrue(claim["capabilities"]["creative_report"])
         item = claim["jobs"][0]
         self.assertEqual(item["job_id"], jid)
+        self.assertEqual(item["result_schema_version"], 1)
+        self.assertFalse(item["supports_creative_report"])
         self.assertEqual(item["duration_seconds"], 20)
         self.assertEqual(item["duration_mode"], "exact")
         self.assertEqual(item["creative_freedom"], "strict")
@@ -536,6 +538,10 @@ class CreativeViralBackendTest(unittest.TestCase):
         poll = self.poll()
         claim = self.claim(poll["batch_id"]).json()
         self.assertEqual(claim["jobs"][0]["job_id"], main_id)
+        self.assertEqual(claim["jobs"][0]["result_schema_version"], 2)
+        self.assertTrue(claim["jobs"][0]["supports_creative_report"])
+        self.assertEqual(claim["jobs"][0]["experiment_id"], "exp_teacup")
+        self.assertEqual(claim["jobs"][0]["variant_id"], "A")
 
         # Send result WITH structured creative_report
         res = self.send_result(
