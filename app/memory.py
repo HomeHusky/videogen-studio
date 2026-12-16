@@ -48,9 +48,24 @@ _OPPOSITE_PAIRS = [
     ("giu", "bo"),
     ("them", "bo"),
     ("bat", "tat"),
+    ("co thoai", "khong thoai"),
+    ("dung yen", "chuyen dong"),
     ("faster", "slower"),
     ("bigger", "smaller"),
     ("more", "less"),
+    ("still", "handheld"),
+    ("static", "dynamic"),
+    ("silent", "dialogue"),
+    ("no dialogue", "add dialogue"),
+    ("always", "never"),
+]
+
+_SCOPE_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
+    ("character", ("nhan vat", "character", "khuon mat", "trang phuc", "outfit", "face", "hair", "costume", "hero", "duck", "cat")),
+    ("setting", ("boi canh", "background", "setting", "phong", "canh", "san dau", "environment", "room", "street", "arena")),
+    ("audio", ("am thanh", "nhac", "tieng", "sfx", "audio", "music", "voice", "giong", "thoai", "dialogue", "volume")),
+    ("story", ("ket thuc", "payoff", "hook", "open loop", "story", "kich ban", "plot", "twist", "ending", "winner")),
+    ("style", ("mau", "anh sang", "camera", "goc may", "3d", "2d", "style", "lighting", "texture", "font", "caption", "pacing")),
 ]
 
 
@@ -104,17 +119,108 @@ def _classify_topic(clause: str) -> str:
     return best_topic
 
 
-def _has_semantic_conflict(clause_a: str, topic_a: str, clause_b: str, topic_b: str) -> bool:
-    if topic_a != topic_b:
+def _classify_scope(clause: str, topic: str = "GENERAL") -> str:
+    f = f" {_fold(clause)} "
+    best_scope = ""
+    best_score = 0
+    for scope, kws in _SCOPE_KEYWORDS:
+        score = sum(1 for kw in kws if kw in f)
+        if score > best_score:
+            best_score = score
+            best_scope = scope
+    if best_scope:
+        return best_scope
+    return db._normalize_memory_scope(None, topic)
+
+
+def _has_semantic_conflict(
+    clause_a: str,
+    topic_a: str,
+    clause_b: str,
+    topic_b: str,
+    *,
+    scope_a: str | None = None,
+    scope_b: str | None = None,
+    polarity_a: str | None = None,
+    polarity_b: str | None = None,
+) -> bool:
+    same_domain = (topic_a == topic_b) or (bool(scope_a and scope_b) and scope_a == scope_b and scope_a != "other")
+    if not same_domain:
         return False
     fa, fb = f" {_fold(clause_a)} ", f" {_fold(clause_b)} "
-    # Opposite directional words on the same topic
+    # Opposite DO vs DONT polarity on overlapping subjects
+    pa = (polarity_a or "").upper()
+    pb = (polarity_b or "").upper()
+    if {pa, pb} == {"DO", "DONT"} and _similarity(clause_a, clause_b) >= 0.35:
+        return True
+    # Opposite directional words on the same topic/scope
     for w1, w2 in _OPPOSITE_PAIRS:
         p1, p2 = f" {w1} ", f" {w2} "
         if (p1 in fa and p2 in fb) or (p2 in fa and p1 in fb):
-            if _similarity(clause_a, clause_b) >= 0.25 or topic_a in ("PHYSICS", "VISUAL", "ENDING"):
+            if _similarity(clause_a, clause_b) >= 0.18 or topic_a in ("PHYSICS", "VISUAL", "ENDING", "AUDIO") or (scope_a in ("character", "setting", "style", "story", "audio")):
                 return True
     return False
+
+
+def detect_active_rule_conflicts(rules: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """Detect contradicting active memory rules before queueing jobs."""
+    active = [r for r in (rules if rules is not None else db.list_memory_rules(active_only=True)) if r.get("active", True)]
+    conflicts: list[dict[str, Any]] = []
+    seen_pairs: set[tuple[str, str]] = set()
+    for i, r1 in enumerate(active):
+        for r2 in active[i + 1 :]:
+            if _has_semantic_conflict(
+                str(r1.get("rule_text") or ""),
+                str(r1.get("topic") or "GENERAL"),
+                str(r2.get("rule_text") or ""),
+                str(r2.get("topic") or "GENERAL"),
+                scope_a=r1.get("scope"),
+                scope_b=r2.get("scope"),
+                polarity_a=r1.get("polarity"),
+                polarity_b=r2.get("polarity"),
+            ):
+                pair = tuple(sorted((str(r1["id"]), str(r2["id"]))))
+                if pair not in seen_pairs:
+                    seen_pairs.add(pair)
+                    conflicts.append({
+                        "rule_a_id": r1["id"],
+                        "rule_b_id": r2["id"],
+                        "rule_a_text": r1.get("rule_text", ""),
+                        "rule_b_text": r2.get("rule_text", ""),
+                        "rule_a_priority": r1.get("priority", "should"),
+                        "rule_b_priority": r2.get("priority", "should"),
+                        "scope": r1.get("scope") or r2.get("scope") or "other",
+                        "reason": "Semantic contradiction between active memory rules",
+                    })
+    # Also surface any rule explicitly flagged with conflict_flag=True not already paired
+    paired_ids = {rid for c in conflicts for rid in (c["rule_a_id"], c["rule_b_id"])}
+    flagged = [r for r in active if r.get("conflict_flag") and r["id"] not in paired_ids]
+    if len(flagged) >= 2:
+        for i in range(0, len(flagged) - 1, 2):
+            r1, r2 = flagged[i], flagged[i + 1]
+            conflicts.append({
+                "rule_a_id": r1["id"],
+                "rule_b_id": r2["id"],
+                "rule_a_text": r1.get("rule_text", ""),
+                "rule_b_text": r2.get("rule_text", ""),
+                "rule_a_priority": r1.get("priority", "should"),
+                "rule_b_priority": r2.get("priority", "should"),
+                "scope": r1.get("scope") or "other",
+                "reason": "Active rules flagged as conflicting",
+            })
+    elif len(flagged) == 1:
+        r1 = flagged[0]
+        conflicts.append({
+            "rule_a_id": r1["id"],
+            "rule_b_id": None,
+            "rule_a_text": r1.get("rule_text", ""),
+            "rule_b_text": "",
+            "rule_a_priority": r1.get("priority", "should"),
+            "rule_b_priority": None,
+            "scope": r1.get("scope") or "other",
+            "reason": "Active rule flagged with unresolved conflict_flag",
+        })
+    return conflicts
 
 
 def consolidate_feedbacks(reprocess_all: bool = False) -> dict[str, Any]:
@@ -122,7 +228,7 @@ def consolidate_feedbacks(reprocess_all: bool = False) -> dict[str, Any]:
     Distills ONLY new (`status='NEW'`) raw user feedbacks into clean, deduplicated topic-tagged memory rules:
     - Never reprocesses already-consolidated historical feedbacks
     - Keeps existing Memory rule wording untouched when merging duplicate observations
-    - Tags by domain (VISUAL, PHYSICS, AUDIO, ENDING, TEXT, GENERAL)
+    - Tags by domain (VISUAL, PHYSICS, AUDIO, ENDING, TEXT, GENERAL) and scope
     - Flags contradicting directional rules so the user can review and keep the right preference
     """
     entries = db.list_feedback_entries(status="NEW", limit=300)
@@ -149,12 +255,15 @@ def consolidate_feedbacks(reprocess_all: bool = False) -> dict[str, Any]:
 
         for clause in clauses:
             topic = _classify_topic(clause)
+            scope = _classify_scope(clause, topic)
 
             # 1. Check duplicate/similar rule (NEVER merge semantic opposites!)
             best_match: dict[str, Any] | None = None
             best_sim = 0.0
             for r in existing_rules:
-                if _has_semantic_conflict(clause, topic, r["rule_text"], r["topic"]):
+                if _has_semantic_conflict(
+                    clause, topic, r["rule_text"], r["topic"], scope_a=scope, scope_b=r.get("scope")
+                ):
                     continue
                 sim = _similarity(clause, r["rule_text"])
                 if sim > best_sim:
@@ -176,12 +285,14 @@ def consolidate_feedbacks(reprocess_all: bool = False) -> dict[str, Any]:
                 merged += 1
                 continue
 
-            # 2. Check contradiction against active existing rules in same topic
+            # 2. Check contradiction against active existing rules in same topic/scope
             conflict_with: dict[str, Any] | None = None
             for r in existing_rules:
                 if not r.get("active"):
                     continue
-                if _has_semantic_conflict(clause, topic, r["rule_text"], r["topic"]):
+                if _has_semantic_conflict(
+                    clause, topic, r["rule_text"], r["topic"], scope_a=scope, scope_b=r.get("scope")
+                ):
                     conflict_with = r
                     break
 
@@ -206,6 +317,8 @@ def consolidate_feedbacks(reprocess_all: bool = False) -> dict[str, Any]:
                 source_feedback_ids=[fb_id],
                 conflict_flag=conflict_flag,
                 active=True,
+                priority="should",
+                scope=scope,
             )
             existing_rules.append(new_rule)
             created += 1
@@ -240,7 +353,8 @@ def evaluate_memory_audit(
 ) -> dict[str, Any]:
     """
     Deterministically audit qa_report['memory_checks'] against EVERY active Memory rule
-    downloaded with the job. Prevents a Cloud Agent from skipping or violating active rules.
+    downloaded with the job. Prevents skipping/violating `must`/`should` rules, while
+    allowing `nice_to_have` rules to be treated as advisory so they never ruin hook/payoff.
     """
     raw_checks = qa_report.get("memory_checks")
     if not isinstance(raw_checks, list):
@@ -261,6 +375,8 @@ def evaluate_memory_audit(
     missing_ids: list[str] = []
     violated_ids: list[str] = []
     missing_reason_ids: list[str] = []
+    advisory_missing_ids: list[str] = []
+    advisory_violated_ids: list[str] = []
     applied_count = 0
     na_count = 0
 
@@ -268,38 +384,51 @@ def evaluate_memory_audit(
         rid = str(rule.get("id") or "").strip()
         if not rid:
             continue
+        priority = str(rule.get("priority") or "should").strip().lower()
+        is_advisory = priority == "nice_to_have"
         chk = by_id.get(rid)
         if not chk:
             status = "MISSING"
             note = ""
-            missing_ids.append(rid)
+            if is_advisory:
+                advisory_missing_ids.append(rid)
+            else:
+                missing_ids.append(rid)
         else:
             status = _normalize_memory_status(chk)
             note = str(chk.get("note") or chk.get("reason") or "").strip()
             if status == "APPLIED":
                 applied_count += 1
             elif status == "NOT_APPLICABLE":
-                if len(note) < 4:
+                if len(note) < 4 and not is_advisory:
                     status = "MISSING_REASON"
                     missing_reason_ids.append(rid)
                 else:
                     na_count += 1
             elif status == "VIOLATED":
-                violated_ids.append(rid)
+                if is_advisory:
+                    advisory_violated_ids.append(rid)
+                else:
+                    violated_ids.append(rid)
             else:
                 status = "MISSING"
-                missing_ids.append(rid)
+                if is_advisory:
+                    advisory_missing_ids.append(rid)
+                else:
+                    missing_ids.append(rid)
 
         items.append({
             "id": rid,
             "topic": str(rule.get("topic") or "GENERAL").upper(),
+            "priority": priority,
+            "scope": str(rule.get("scope") or "other").lower(),
             "rule_text": str(rule.get("rule_text") or ""),
             "status": status,
             "note": note,
         })
 
     total_active = len(items)
-    checked_count = total_active - len(missing_ids)
+    checked_count = total_active - len(missing_ids) - len(advisory_missing_ids)
     all_passed = (
         len(missing_ids) == 0
         and len(violated_ids) == 0
@@ -316,6 +445,8 @@ def evaluate_memory_audit(
         "missing_ids": missing_ids,
         "violated_ids": violated_ids,
         "missing_reason_ids": missing_reason_ids,
+        "advisory_missing_ids": advisory_missing_ids,
+        "advisory_violated_ids": advisory_violated_ids,
         "all_passed": all_passed,
         "items": items,
     }

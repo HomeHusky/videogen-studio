@@ -15,7 +15,14 @@ from app.integrations import muse_drive
 _decoder = Lock()
 
 
-def inspect_video(path, seconds):
+def inspect_video(
+    path,
+    seconds,
+    *,
+    duration_mode: str = "exact",
+    duration_min: float | None = None,
+    duration_max: float | None = None,
+):
     result = subprocess.run([
         "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", "mov",
         "-show_entries", "format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate",
@@ -27,8 +34,14 @@ def inspect_video(path, seconds):
     duration = float(info["format"]["duration"])
     fps = float(Fraction(video["avg_frame_rate"]))
     size = f"{video['width']}×{video['height']}"
+    if (duration_mode or "exact").lower() == "range":
+        dmin = float(duration_min) if duration_min is not None else 3.0
+        dmax = float(duration_max) if duration_max is not None else float(seconds)
+        duration_ok = (dmin - 0.15) <= duration <= (dmax + 0.15)
+    else:
+        duration_ok = abs(duration - seconds) <= 0.15
     checks = {
-        "Thời lượng": abs(duration - seconds) <= 0.15,
+        "Thời lượng": duration_ok,
         "720×1280": size == "720×1280",
         "24 fps": abs(fps - 24) <= 0.05,
         "H.264": video["codec_name"] == "h264",
@@ -58,7 +71,13 @@ def check_job(job_id, fid):
         image = None
         try:
             with muse_drive.local_video(fid, job_id, job["attempt"]) as path:
-                report, image = inspect_video(path, job["max_part_sec"])
+                report, image = inspect_video(
+                    path,
+                    job["max_part_sec"],
+                    duration_mode=job.get("duration_mode") or "exact",
+                    duration_min=job.get("duration_min_seconds"),
+                    duration_max=job.get("duration_max_seconds"),
+                )
         except (HTTPException, OSError, ValueError, KeyError, ZeroDivisionError, StopIteration, subprocess.SubprocessError) as exc:
             logging.warning("Muse QA %s: %s", job_id, type(exc).__name__)
             report = {"technical_status": "ERROR", "summary_vi": "Chưa kiểm tra được MP4. Kiểm tra quyền Drive rồi chạy lại QA."}
@@ -81,7 +100,15 @@ def check_job(job_id, fid):
                     ON CONFLICT(id) DO UPDATE SET data_b64=excluded.data_b64""",
                     (blob, job_id, base64.b64encode(image).decode(), db.utc_now()))
                 ref = f"db://{blob}.jpg"
+            measured_dur = report.get("duration")
+            if measured_dur is None:
+                measured_dur = job.get("total_duration") if job.get("total_duration") is not None else job["max_part_sec"]
             conn.execute("""UPDATE jobs SET qa_report_json=?,qa_passed=?,qa_sheet_path=COALESCE(?,qa_sheet_path),
                 total_duration=?,num_parts=1,updated_at=? WHERE id=?""",
                 (json.dumps(qa, ensure_ascii=False), int(passed), ref,
-                 report.get("duration", job["max_part_sec"]), db.utc_now(), job_id))
+                 measured_dur, db.utc_now(), job_id))
+            if report.get("duration") is not None:
+                conn.execute(
+                    "UPDATE video_parts SET duration=? WHERE job_id=? AND gdrive_file_id=?",
+                    (float(report["duration"]), job_id, fid),
+                )

@@ -350,6 +350,64 @@ def init_db() -> None:
             updated_at TEXT NOT NULL
         )
         """,
+        """
+        CREATE TABLE IF NOT EXISTS publications (
+            id TEXT PRIMARY KEY,
+            job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+            publish_task_id TEXT,
+            platform TEXT NOT NULL,
+            account_id TEXT,
+            post_id TEXT,
+            post_url TEXT,
+            published_at TEXT NOT NULL,
+            caption TEXT NOT NULL DEFAULT '',
+            disclosure_enabled INTEGER NOT NULL DEFAULT 0,
+            disclosure_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS analytics_snapshots (
+            id TEXT PRIMARY KEY,
+            job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+            publication_id TEXT REFERENCES publications(id) ON DELETE CASCADE,
+            platform TEXT NOT NULL DEFAULT '',
+            account_id TEXT,
+            window_label TEXT NOT NULL DEFAULT 'custom',
+            captured_at TEXT NOT NULL,
+            views INTEGER NOT NULL DEFAULT 0,
+            unique_viewers INTEGER,
+            avg_view_duration_sec REAL,
+            completion_rate REAL,
+            likes INTEGER NOT NULL DEFAULT 0,
+            comments INTEGER NOT NULL DEFAULT 0,
+            shares INTEGER NOT NULL DEFAULT 0,
+            saves INTEGER NOT NULL DEFAULT 0,
+            follows INTEGER NOT NULL DEFAULT 0,
+            traffic_source_json TEXT NOT NULL DEFAULT '{}',
+            retention_curve_json TEXT NOT NULL DEFAULT '[]',
+            biggest_drop_second REAL,
+            biggest_drop_beat TEXT,
+            biggest_drop_delta REAL,
+            raw_metrics_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS experiment_plans (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            batch_id TEXT,
+            account_id TEXT,
+            platform TEXT NOT NULL DEFAULT 'multi',
+            status TEXT NOT NULL DEFAULT 'PLANNED',
+            evaluation_window_hours INTEGER NOT NULL DEFAULT 72,
+            config_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """,
     ]
 
     with get_conn() as conn:
@@ -358,6 +416,12 @@ def init_db() -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS ai_coding_accounts_ext_idx "
             "ON ai_coding_accounts(source, external_id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS publications_job_idx ON publications(job_id, platform)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS analytics_job_idx ON analytics_snapshots(job_id, captured_at)"
         )
 
         # Idempotent migrations for older SQLite/Postgres databases
@@ -382,11 +446,26 @@ def init_db() -> None:
             ("language", "TEXT NOT NULL DEFAULT 'en'"),
             ("voice_script", "TEXT"),
             ("voice_config_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ("duration_mode", "TEXT NOT NULL DEFAULT 'exact'"),
+            ("duration_target_seconds", "INTEGER"),
+            ("duration_min_seconds", "INTEGER"),
+            ("duration_max_seconds", "INTEGER"),
+            ("source_clip_budget", "INTEGER"),
+            ("regeneration_budget", "INTEGER NOT NULL DEFAULT 0"),
+            ("allow_trim", "INTEGER"),
+            ("creative_freedom", "TEXT NOT NULL DEFAULT 'strict'"),
+            ("creative_spec_json", "TEXT"),
+            ("creative_format", "TEXT"),
+            ("series_id", "TEXT"),
+            ("experiment_id", "TEXT"),
+            ("parent_job_id", "TEXT"),
         ]:
             if col_name not in job_cols:
                 conn.execute(f"ALTER TABLE jobs ADD COLUMN {col_name} {col_def}")
 
         conn.execute("CREATE INDEX IF NOT EXISTS jobs_muse_queue ON jobs(source_mode, status, created_at)")
+        conn.execute("CREATE INDEX IF NOT EXISTS jobs_experiment_idx ON jobs(experiment_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS jobs_format_idx ON jobs(creative_format)")
         muse_cols = _existing_columns(conn, "muse_connector")
         for column in ("clip_limit", "video_limit", "worker_limit"):
             if column not in muse_cols:
@@ -401,9 +480,20 @@ def init_db() -> None:
         for col_name, col_def in [
             ("account_id", "TEXT"),
             ("account_name", "TEXT"),
+            ("post_id", "TEXT"),
+            ("disclosure_enabled", "INTEGER"),
+            ("disclosure_json", "TEXT"),
         ]:
             if col_name not in pub_cols:
                 conn.execute(f"ALTER TABLE publish_tasks ADD COLUMN {col_name} {col_def}")
+
+        mem_cols = _existing_columns(conn, "memory_rules")
+        for col_name, col_def in [
+            ("priority", "TEXT NOT NULL DEFAULT 'should'"),
+            ("scope", "TEXT NOT NULL DEFAULT 'other'"),
+        ]:
+            if col_name not in mem_cols:
+                conn.execute(f"ALTER TABLE memory_rules ADD COLUMN {col_name} {col_def}")
 
         agent_cols = _existing_columns(conn, "agents")
         for col_name, col_def in [
@@ -649,6 +739,8 @@ def delete_batch(batch_id: str) -> bool:
         jrows = conn.fetchall("SELECT id FROM jobs WHERE batch_id = ?", (batch_id,))
         for jr in jrows:
             jid = jr["id"]
+            conn.execute("DELETE FROM analytics_snapshots WHERE job_id = ?", (jid,))
+            conn.execute("DELETE FROM publications WHERE job_id = ?", (jid,))
             conn.execute("DELETE FROM publish_tasks WHERE job_id = ?", (jid,))
             conn.execute("DELETE FROM video_parts WHERE job_id = ?", (jid,))
             conn.execute("DELETE FROM media_blobs WHERE job_id = ?", (jid,))
@@ -695,6 +787,35 @@ def _hydrate_job(conn: _DBSession, row: dict[str, Any]) -> dict[str, Any]:
     d["video_type"] = d.get("video_type") or "silent_game"
     d["language"] = d.get("language") or "en"
     d["muse_versions"] = json.loads(d.get("muse_versions") or "[]")
+    d["duration_mode"] = d.get("duration_mode") or "exact"
+    d["regeneration_budget"] = int(d.get("regeneration_budget") or 0)
+    if d.get("allow_trim") is not None:
+        d["allow_trim"] = bool(d["allow_trim"])
+    d["creative_freedom"] = d.get("creative_freedom") or "strict"
+    spec_raw = d.pop("creative_spec_json", None)
+    try:
+        spec = json.loads(spec_raw) if spec_raw else None
+    except Exception:
+        spec = None
+    d["creative_spec"] = spec
+    if isinstance(spec, dict):
+        for key in (
+            "must_keep",
+            "can_change",
+            "avoid",
+            "creative",
+            "segments",
+            "character_bible",
+            "set_bible",
+            "captions",
+            "audio",
+            "rights",
+            "disclosure",
+            "experiment",
+            "validation_warnings",
+        ):
+            if key in spec:
+                d[key] = spec[key]
     qa_raw = d.pop("qa_report_json", None)
     d["qa_report"] = json.loads(qa_raw) if qa_raw else None
     d["parts"] = conn.fetchall(
@@ -719,12 +840,27 @@ def create_job(
     language: str = "en",
     voice_script: str | None = None,
     voice_config: dict[str, Any] | None = None,
+    duration_mode: str = "exact",
+    duration_target_seconds: int | None = None,
+    duration_min_seconds: int | None = None,
+    duration_max_seconds: int | None = None,
+    source_clip_budget: int | None = None,
+    regeneration_budget: int = 0,
+    allow_trim: bool | None = None,
+    creative_freedom: str = "strict",
+    creative_spec: dict[str, Any] | None = None,
+    creative_format: str | None = None,
+    series_id: str | None = None,
+    experiment_id: str | None = None,
+    parent_job_id: str | None = None,
 ) -> dict[str, Any]:
     jid = new_id("job")
     now = utc_now()
     status = initial_status or ("AWAITING_VIDEO" if source_mode == "external_dropin" else "QUEUED")
     vtype = "voiceover" if str(video_type or "").lower() == "voiceover" else "silent_game"
     lang = "vi" if str(language or "").lower().startswith("vi") else "en"
+    allow_trim_db = None if allow_trim is None else (1 if allow_trim else 0)
+    spec_json = json.dumps(creative_spec, ensure_ascii=False) if creative_spec else None
     with get_conn() as conn:
         conn.execute(
             """
@@ -732,8 +868,12 @@ def create_job(
                 id, batch_id, title, brief, image_paths_json, platforms_json,
                 target_account_ids_json, max_part_sec, status, source_mode,
                 source_provider, video_type, language, voice_script, voice_config_json,
-                external_prompt, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                external_prompt, duration_mode, duration_target_seconds,
+                duration_min_seconds, duration_max_seconds, source_clip_budget,
+                regeneration_budget, allow_trim, creative_freedom, creative_spec_json,
+                creative_format, series_id, experiment_id, parent_job_id,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 jid,
@@ -752,6 +892,19 @@ def create_job(
                 voice_script,
                 json.dumps(voice_config or {}, ensure_ascii=False),
                 external_prompt,
+                duration_mode or "exact",
+                duration_target_seconds,
+                duration_min_seconds,
+                duration_max_seconds,
+                source_clip_budget,
+                max(0, int(regeneration_budget or 0)),
+                allow_trim_db,
+                creative_freedom or "strict",
+                spec_json,
+                creative_format,
+                series_id,
+                experiment_id,
+                parent_job_id,
                 now,
                 now,
             ),
@@ -948,6 +1101,11 @@ def update_job(job_id: str, **kwargs: Any) -> None:
         kwargs["image_paths_json"] = json.dumps(kwargs.pop("image_paths"))
     if "voice_config" in kwargs:
         kwargs["voice_config_json"] = json.dumps(kwargs.pop("voice_config"), ensure_ascii=False)
+    if "creative_spec" in kwargs:
+        spec = kwargs.pop("creative_spec")
+        kwargs["creative_spec_json"] = json.dumps(spec, ensure_ascii=False) if spec is not None else None
+    if "allow_trim" in kwargs and kwargs["allow_trim"] is not None:
+        kwargs["allow_trim"] = 1 if kwargs["allow_trim"] else 0
     kwargs["updated_at"] = utc_now()
     cols = [f"{k} = ?" for k in kwargs]
     vals = list(kwargs.values()) + [job_id]
@@ -956,12 +1114,14 @@ def update_job(job_id: str, **kwargs: Any) -> None:
 
 
 def delete_job(job_id: str) -> str | None:
-    """Delete a job and all its associated parts, publish tasks, and media blobs. Returns batch_id if found."""
+    """Delete a job and all its associated parts, publish tasks, publications, analytics, and media blobs. Returns batch_id if found."""
     with get_conn() as conn:
         row = conn.fetchone("SELECT batch_id FROM jobs WHERE id = ?", (job_id,))
         if not row:
             return None
         bid = row["batch_id"]
+        conn.execute("DELETE FROM analytics_snapshots WHERE job_id = ?", (job_id,))
+        conn.execute("DELETE FROM publications WHERE job_id = ?", (job_id,))
         conn.execute("DELETE FROM publish_tasks WHERE job_id = ?", (job_id,))
         conn.execute("DELETE FROM video_parts WHERE job_id = ?", (job_id,))
         conn.execute("DELETE FROM media_blobs WHERE job_id = ?", (job_id,))
@@ -1025,18 +1185,35 @@ def create_publish_task(
     account_id: str | None = None,
     account_name: str | None = None,
     transaction: _DBSession | None = None,
+    disclosure_enabled: bool | None = None,
+    disclosure: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     tid = new_id("pub")
     now = utc_now()
+    disc_int = None if disclosure_enabled is None else (1 if disclosure_enabled else 0)
+    disc_json = json.dumps(disclosure, ensure_ascii=False) if disclosure is not None else None
     with (nullcontext(transaction) if transaction else get_conn()) as conn:
         conn.execute(
             """
             INSERT INTO publish_tasks(
                 id, job_id, part_id, platform, account_id, account_name,
-                title, caption, status, scheduled_at, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'SCHEDULED', ?, ?)
+                title, caption, status, scheduled_at, disclosure_enabled, disclosure_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'SCHEDULED', ?, ?, ?, ?)
             """,
-            (tid, job_id, part_id, platform, account_id, account_name, title, caption, scheduled_at, now),
+            (
+                tid,
+                job_id,
+                part_id,
+                platform,
+                account_id,
+                account_name,
+                title,
+                caption,
+                scheduled_at,
+                disc_int,
+                disc_json,
+                now,
+            ),
         )
         row = conn.fetchone("SELECT * FROM publish_tasks WHERE id = ?", (tid,))
     return row or {}
@@ -1727,6 +1904,28 @@ def delete_feedback_entry(fb_id: str) -> None:
         conn.execute("DELETE FROM feedback_entries WHERE id = ?", (fb_id,))
 
 
+_TOPIC_TO_DEFAULT_SCOPE = {
+    "VISUAL": "style",
+    "AUDIO": "audio",
+    "ENDING": "story",
+    "PHYSICS": "style",
+    "TEXT": "style",
+    "GENERAL": "other",
+}
+
+
+def _normalize_memory_priority(priority: str | None) -> str:
+    val = (priority or "should").strip().lower()
+    return val if val in ("must", "should", "nice_to_have") else "should"
+
+
+def _normalize_memory_scope(scope: str | None, topic: str = "GENERAL") -> str:
+    val = (scope or "").strip().lower()
+    if val in ("character", "setting", "style", "story", "audio", "other"):
+        return val
+    return _TOPIC_TO_DEFAULT_SCOPE.get((topic or "GENERAL").upper(), "other")
+
+
 def _hydrate_memory_rule(row: dict[str, Any]) -> dict[str, Any]:
     d = dict(row)
     try:
@@ -1735,6 +1934,8 @@ def _hydrate_memory_rule(row: dict[str, Any]) -> dict[str, Any]:
         d["source_feedback_ids"] = []
     d["active"] = bool(d.get("active", 1))
     d["conflict_flag"] = bool(d.get("conflict_flag", 0))
+    d["priority"] = _normalize_memory_priority(d.get("priority"))
+    d["scope"] = _normalize_memory_scope(d.get("scope"), d.get("topic") or "GENERAL")
     return d
 
 
@@ -1757,6 +1958,8 @@ def create_memory_rule(
     conflict_flag: bool = False,
     active: bool = True,
     polarity: str = "RULE",
+    priority: str = "should",
+    scope: str | None = None,
 ) -> dict[str, Any]:
     rid = new_id("mem")
     now = utc_now()
@@ -1764,18 +1967,22 @@ def create_memory_rule(
     if pol not in ("RULE", "DO", "DONT", "TUNE"):
         pol = "RULE"
     top = (topic or "GENERAL").upper()
+    prio = _normalize_memory_priority(priority)
+    scp = _normalize_memory_scope(scope, top)
     with get_conn() as conn:
         conn.execute(
             """
             INSERT INTO memory_rules(
-                id, polarity, topic, rule_text, rationale, evidence_count,
+                id, polarity, topic, priority, scope, rule_text, rationale, evidence_count,
                 source_feedback_ids_json, conflict_flag, active, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 rid,
                 pol,
                 top,
+                prio,
+                scp,
                 rule_text.strip(),
                 rationale.strip(),
                 max(1, int(evidence_count)),
@@ -1805,6 +2012,12 @@ def update_memory_rule(rule_id: str, **fields: Any) -> dict[str, Any] | None:
         elif k in ("polarity", "topic"):
             sets.append(f"{k} = ?")
             vals.append(str(v).upper())
+        elif k == "priority":
+            sets.append("priority = ?")
+            vals.append(_normalize_memory_priority(str(v)))
+        elif k == "scope":
+            sets.append("scope = ?")
+            vals.append(_normalize_memory_scope(str(v)))
         elif k in ("rule_text", "rationale", "evidence_count"):
             sets.append(f"{k} = ?")
             vals.append(v)
@@ -1831,6 +2044,8 @@ def get_active_memory_digest() -> dict[str, Any]:
             {
                 "id": r["id"],
                 "topic": r["topic"],
+                "priority": r["priority"],
+                "scope": r["scope"],
                 "rule_text": r["rule_text"],
                 "evidence_count": r["evidence_count"],
             }
@@ -2098,4 +2313,333 @@ def delete_ai_coding_account(account_id: str) -> bool:
             return False
         conn.execute("DELETE FROM ai_coding_accounts WHERE id = ?", (account_id,))
     return True
+
+
+# --- Publications, Time-Series Analytics Snapshots & Experiment Plans (P2) ---
+
+def _hydrate_publication(row: dict[str, Any]) -> dict[str, Any]:
+    d = dict(row)
+    d["disclosure_enabled"] = bool(d.get("disclosure_enabled", 0))
+    try:
+        d["disclosure"] = json.loads(d.pop("disclosure_json", "{}") or "{}")
+    except Exception:
+        d["disclosure"] = {}
+    return d
+
+
+def create_publication(
+    *,
+    job_id: str,
+    platform: str,
+    account_id: str | None = None,
+    publish_task_id: str | None = None,
+    post_id: str | None = None,
+    post_url: str | None = None,
+    published_at: str | None = None,
+    caption: str = "",
+    disclosure_enabled: bool = False,
+    disclosure: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    pid = new_id("post")
+    now = utc_now()
+    pub_at = (published_at or "").strip() or now
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO publications(
+                id, job_id, publish_task_id, platform, account_id, post_id, post_url,
+                published_at, caption, disclosure_enabled, disclosure_json, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                pid,
+                job_id,
+                publish_task_id,
+                platform.strip(),
+                account_id,
+                (post_id or "").strip() or None,
+                (post_url or "").strip() or None,
+                pub_at,
+                caption or "",
+                1 if disclosure_enabled else 0,
+                json.dumps(disclosure or {}, ensure_ascii=False),
+                now,
+                now,
+            ),
+        )
+        row = conn.fetchone("SELECT * FROM publications WHERE id = ?", (pid,))
+    return _hydrate_publication(row) if row else {}
+
+
+def list_publications(
+    job_id: str | None = None,
+    platform: str | None = None,
+    account_id: str | None = None,
+) -> list[dict[str, Any]]:
+    clauses: list[str] = []
+    vals: list[Any] = []
+    if job_id:
+        clauses.append("job_id = ?")
+        vals.append(job_id)
+    if platform:
+        clauses.append("platform = ?")
+        vals.append(platform)
+    if account_id:
+        clauses.append("account_id = ?")
+        vals.append(account_id)
+    q = "SELECT * FROM publications"
+    if clauses:
+        q += " WHERE " + " AND ".join(clauses)
+    q += " ORDER BY published_at DESC, created_at DESC"
+    with get_conn() as conn:
+        rows = conn.fetchall(q, vals)
+    return [_hydrate_publication(r) for r in rows]
+
+
+def get_publication(publication_id: str) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.fetchone("SELECT * FROM publications WHERE id = ?", (publication_id,))
+    return _hydrate_publication(row) if row else None
+
+
+def _hydrate_analytics_snapshot(row: dict[str, Any]) -> dict[str, Any]:
+    d = dict(row)
+    try:
+        d["traffic_source"] = json.loads(d.pop("traffic_source_json", "{}") or "{}")
+    except Exception:
+        d["traffic_source"] = {}
+    try:
+        d["retention_curve"] = json.loads(d.pop("retention_curve_json", "[]") or "[]")
+    except Exception:
+        d["retention_curve"] = []
+    try:
+        d["raw_metrics"] = json.loads(d.pop("raw_metrics_json", "{}") or "{}")
+    except Exception:
+        d["raw_metrics"] = {}
+    return d
+
+
+def create_analytics_snapshot(
+    *,
+    job_id: str,
+    publication_id: str | None = None,
+    platform: str = "",
+    account_id: str | None = None,
+    window_label: str = "custom",
+    captured_at: str | None = None,
+    views: int = 0,
+    unique_viewers: int | None = None,
+    avg_view_duration_sec: float | None = None,
+    completion_rate: float | None = None,
+    likes: int = 0,
+    comments: int = 0,
+    shares: int = 0,
+    saves: int = 0,
+    follows: int = 0,
+    traffic_source: dict[str, Any] | None = None,
+    retention_curve: list[dict[str, Any]] | None = None,
+    biggest_drop_second: float | None = None,
+    biggest_drop_beat: str | None = None,
+    biggest_drop_delta: float | None = None,
+    raw_metrics: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    sid = new_id("anl")
+    now = utc_now()
+    cap = (captured_at or "").strip() or now
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO analytics_snapshots(
+                id, job_id, publication_id, platform, account_id, window_label, captured_at,
+                views, unique_viewers, avg_view_duration_sec, completion_rate,
+                likes, comments, shares, saves, follows,
+                traffic_source_json, retention_curve_json,
+                biggest_drop_second, biggest_drop_beat, biggest_drop_delta,
+                raw_metrics_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                sid,
+                job_id,
+                publication_id,
+                (platform or "").strip(),
+                account_id,
+                (window_label or "custom").strip().lower(),
+                cap,
+                max(0, int(views or 0)),
+                int(unique_viewers) if unique_viewers is not None else None,
+                float(avg_view_duration_sec) if avg_view_duration_sec is not None else None,
+                float(completion_rate) if completion_rate is not None else None,
+                max(0, int(likes or 0)),
+                max(0, int(comments or 0)),
+                max(0, int(shares or 0)),
+                max(0, int(saves or 0)),
+                max(0, int(follows or 0)),
+                json.dumps(traffic_source or {}, ensure_ascii=False),
+                json.dumps(retention_curve or [], ensure_ascii=False),
+                float(biggest_drop_second) if biggest_drop_second is not None else None,
+                biggest_drop_beat,
+                float(biggest_drop_delta) if biggest_drop_delta is not None else None,
+                json.dumps(raw_metrics or {}, ensure_ascii=False),
+                now,
+            ),
+        )
+        row = conn.fetchone("SELECT * FROM analytics_snapshots WHERE id = ?", (sid,))
+    return _hydrate_analytics_snapshot(row) if row else {}
+
+
+def list_analytics_snapshots(
+    *,
+    job_id: str | None = None,
+    publication_id: str | None = None,
+    window_label: str | None = None,
+) -> list[dict[str, Any]]:
+    clauses: list[str] = []
+    vals: list[Any] = []
+    if job_id:
+        clauses.append("job_id = ?")
+        vals.append(job_id)
+    if publication_id:
+        clauses.append("publication_id = ?")
+        vals.append(publication_id)
+    if window_label:
+        clauses.append("window_label = ?")
+        vals.append(window_label.strip().lower())
+    q = "SELECT * FROM analytics_snapshots"
+    if clauses:
+        q += " WHERE " + " AND ".join(clauses)
+    q += " ORDER BY captured_at ASC, created_at ASC"
+    with get_conn() as conn:
+        rows = conn.fetchall(q, vals)
+    return [_hydrate_analytics_snapshot(r) for r in rows]
+
+
+def list_benchmark_snapshots(
+    *,
+    account_id: str | None = None,
+    platform: str | None = None,
+    creative_format: str | None = None,
+    window_label: str | None = None,
+    exclude_job_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Return latest snapshot per job matching channel/platform/format for median benchmarking."""
+    clauses: list[str] = []
+    vals: list[Any] = []
+    if account_id:
+        clauses.append("a.account_id = ?")
+        vals.append(account_id)
+    if platform:
+        clauses.append("a.platform = ?")
+        vals.append(platform)
+    if creative_format:
+        clauses.append("j.creative_format = ?")
+        vals.append(creative_format)
+    if window_label:
+        clauses.append("a.window_label = ?")
+        vals.append(window_label.strip().lower())
+    if exclude_job_id:
+        clauses.append("a.job_id != ?")
+        vals.append(exclude_job_id)
+    q = "SELECT a.* FROM analytics_snapshots a JOIN jobs j ON j.id = a.job_id"
+    if clauses:
+        q += " WHERE " + " AND ".join(clauses)
+    q += " ORDER BY a.captured_at ASC, a.created_at ASC"
+    with get_conn() as conn:
+        rows = conn.fetchall(q, vals)
+    # Keep latest snapshot per job so a single job with 3 snapshots doesn't skew median 3x
+    by_job: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        by_job[r["job_id"]] = _hydrate_analytics_snapshot(r)
+    return list(by_job.values())
+
+
+def _hydrate_experiment_plan(row: dict[str, Any]) -> dict[str, Any]:
+    d = dict(row)
+    try:
+        d["config"] = json.loads(d.pop("config_json", "{}") or "{}")
+    except Exception:
+        d["config"] = {}
+    return d
+
+
+def create_experiment_plan(
+    *,
+    name: str,
+    batch_id: str | None = None,
+    account_id: str | None = None,
+    platform: str = "multi",
+    evaluation_window_hours: int = 72,
+    config: dict[str, Any] | None = None,
+    status: str = "PLANNED",
+) -> dict[str, Any]:
+    pid = new_id("exp")
+    now = utc_now()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO experiment_plans(
+                id, name, batch_id, account_id, platform, status,
+                evaluation_window_hours, config_json, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                pid,
+                name.strip(),
+                batch_id,
+                account_id,
+                (platform or "multi").strip(),
+                status,
+                max(1, int(evaluation_window_hours or 72)),
+                json.dumps(config or {}, ensure_ascii=False),
+                now,
+                now,
+            ),
+        )
+        row = conn.fetchone("SELECT * FROM experiment_plans WHERE id = ?", (pid,))
+    return _hydrate_experiment_plan(row) if row else {}
+
+
+def list_experiment_plans() -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.fetchall("SELECT * FROM experiment_plans ORDER BY created_at DESC")
+    return [_hydrate_experiment_plan(r) for r in rows]
+
+
+def get_experiment_plan(plan_id: str) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.fetchone("SELECT * FROM experiment_plans WHERE id = ?", (plan_id,))
+    return _hydrate_experiment_plan(row) if row else None
+
+
+def update_experiment_plan(plan_id: str, **fields: Any) -> dict[str, Any] | None:
+    if not fields:
+        return get_experiment_plan(plan_id)
+    sets: list[str] = []
+    vals: list[Any] = []
+    if "config" in fields:
+        sets.append("config_json = ?")
+        vals.append(json.dumps(fields.pop("config") or {}, ensure_ascii=False))
+    for k in ("name", "batch_id", "account_id", "platform", "status", "evaluation_window_hours"):
+        if k in fields and fields[k] is not None:
+            sets.append(f"{k} = ?")
+            vals.append(fields[k])
+    if not sets:
+        return get_experiment_plan(plan_id)
+    sets.append("updated_at = ?")
+    vals.append(utc_now())
+    vals.append(plan_id)
+    with get_conn() as conn:
+        conn.execute(f"UPDATE experiment_plans SET {', '.join(sets)} WHERE id = ?", vals)
+        row = conn.fetchone("SELECT * FROM experiment_plans WHERE id = ?", (plan_id,))
+    return _hydrate_experiment_plan(row) if row else None
+
+
+def list_jobs_by_experiment(experiment_id: str) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.fetchall(
+            "SELECT * FROM jobs WHERE experiment_id = ? ORDER BY created_at ASC",
+            (experiment_id,),
+        )
+        return [_hydrate_job(conn, r) for r in rows]
+
 

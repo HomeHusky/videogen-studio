@@ -13,8 +13,8 @@ from typing import Literal
 from fastapi import BackgroundTasks, APIRouter, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from app import auth, db, pipeline, muse_qa
-from app.memory import evaluate_memory_audit
+from app import auth, creative, db, pipeline, muse_qa
+from app.memory import detect_active_rule_conflicts, evaluate_memory_audit
 from app.integrations import muse_drive
 from app.integrations.publisher import build_channel_metadata, next_golden_slot, slot_bucket_vn
 from app.config import PUBLIC_APP_URL
@@ -23,6 +23,14 @@ PREFIX = "/api/muse"
 CONNECTOR_PATHS = (PREFIX, PREFIX + "/") + tuple(PREFIX + path for path in ("/has-jobs", "/jobs/claim", "/jobs/result", "/reference"))
 _STATUS_PATH = re.compile(rf"^{re.escape(PREFIX)}/jobs/[^/]+/status$")
 router = APIRouter(prefix=PREFIX)
+
+CAPABILITIES = {
+    "creative_report": True,
+    "duration_range": True,
+    "regeneration_budget": True,
+    "creative_freedom": True,
+    "flexible_beats": True,
+}
 
 
 def is_connector_path(path: str) -> bool:
@@ -56,6 +64,7 @@ class Result(BaseModel):
     memory_checks: list[MemoryCheck] | None = Field(default_factory=list, max_length=500)
     winner: str | None = Field(None, max_length=120)
     qa_notes: str | None = Field(None, max_length=2000)
+    creative_report: creative.CreativeReport | None = None
     batch_id: str
     job_id: str
     claim_id: str
@@ -154,13 +163,25 @@ def change_source(req: SourceChange, request: Request):
     with db.get_conn(immediate=True) as conn:
         _config(conn, lock=True)
         mode = "muse_hook" if req.provider == "muse_hook" else "auto_code"
+        if mode == "muse_hook":
+            active_rules = conn.fetchall("SELECT * FROM memory_rules WHERE active=1")
+            hydrated = [db._hydrate_memory_rule(r) for r in active_rules]
+            conflicts = detect_active_rule_conflicts(hydrated)
+            if conflicts:
+                raise HTTPException(
+                    409,
+                    detail={
+                        "message": "Phát hiện quy tắc Memory đang bật bị mâu thuẫn; hãy xử lý trước khi đưa job vào hàng chờ.",
+                        "conflicts": conflicts,
+                    },
+                )
         if mode == "auto_code" and not conn.fetchone(
             "SELECT id FROM video_sources WHERE id=? AND active=1 AND kind!='flow_dropin'", (req.provider,)
         ):
             raise HTTPException(422, "Nguồn không hỗ trợ hàng chờ tự động.")
         marks = ",".join("?" for _ in ids)
         lock = " FOR UPDATE" if conn.is_pg else ""
-        rows = conn.fetchall(f"""SELECT id,status,source_mode,claimed_by,video_type,max_part_sec,
+        rows = conn.fetchall(f"""SELECT id,status,source_mode,claimed_by,video_type,max_part_sec,duration_mode,
             image_paths_json,attempt FROM jobs WHERE id IN ({marks}) ORDER BY id{lock}""", ids)
         if len(rows) != len(ids):
             raise HTTPException(409, "Danh sách đã thay đổi, hãy chọn lại.")
@@ -175,7 +196,8 @@ def change_source(req: SourceChange, request: Request):
             if allow_legacy_parts:
                 stale_parts_ids.append(row["id"])
             if mode == "muse_hook":
-                duration(row["max_part_sec"])
+                if (row.get("duration_mode") or "exact") == "exact":
+                    duration(row["max_part_sec"])
                 for path in json.loads(row["image_paths_json"]):
                     if not path.startswith("db://") or not conn.fetchone(
                         "SELECT id FROM media_blobs WHERE id=? AND kind='ref_image' AND mime_type='image/jpeg'",
@@ -420,18 +442,28 @@ def _dispatch_id(head, config, workers_fp: str = "", epoch: int | None = None):
     return head["batch_id"] + "-" + hashlib.sha256(stamp.encode()).hexdigest()[:20]
 
 
-def _next_jobs(conn, now, batch, budget, lock=False):
+def _next_jobs(conn, now, batch, budget, video_limit=MAX_CLIPS, lock=False):
     suffix = " FOR UPDATE" if lock and conn.is_pg else ""
-    content = ",title,brief,image_paths_json,attempt,user_note,feedback_history_json,segment_sec" if lock else ""
-    rows = conn.fetchall(f"""SELECT id,batch_id,status,lease_until,muse_retry_after,updated_at,max_part_sec{content} FROM jobs WHERE {READY}
-        AND batch_id=? AND max_part_sec<=? ORDER BY created_at,id LIMIT ?{suffix}""", (now, now, batch, budget * 10, MAX_CLIPS))
+    content = (
+        ",title,brief,image_paths_json,attempt,user_note,feedback_history_json,segment_sec"
+        ",duration_mode,duration_target_seconds,duration_min_seconds,duration_max_seconds"
+        ",allow_trim,creative_freedom,creative_spec_json,creative_format,series_id,experiment_id,parent_job_id"
+        if lock
+        else ""
+    )
+    rows = conn.fetchall(
+        f"""SELECT id,batch_id,status,lease_until,muse_retry_after,updated_at,max_part_sec,
+            source_clip_budget,regeneration_budget{content} FROM jobs WHERE {READY}
+            AND batch_id=? AND COALESCE(source_clip_budget, (CAST(max_part_sec AS INTEGER) + 9) / 10) <= ?
+            ORDER BY created_at,id LIMIT ?{suffix}""",
+        (now, now, batch, budget, MAX_CLIPS),
+    )
+    allocated = creative.allocate_jobs_within_quota(rows, budget, video_limit)
     selected = []
-    for row in rows:
-        cost = (row["max_part_sec"] + 9) // 10
-        if cost > budget:
-            break
+    for row, src_clips, granted_regen in allocated:
+        row["_granted_source_clips"] = src_clips
+        row["_granted_regeneration_budget"] = granted_regen
         selected.append(row)
-        budget -= cost
     return selected
 
 
@@ -456,7 +488,12 @@ def verify_connector(response: Response, x_api_key: str = Header(""), authorizat
     response.headers["Cache-Control"] = "no-store"
     with db.get_conn() as conn:
         _, worker = _authenticate(conn, _resolve_key(x_api_key, authorization), lock=False)
-    return {"ok": True, "worker_id": worker["id"], "worker_name": worker["name"]}
+    return {
+        "ok": True,
+        "worker_id": worker["id"],
+        "worker_name": worker["name"],
+        "capabilities": CAPABILITIES,
+    }
 
 
 @router.get("/has-jobs")
@@ -474,8 +511,13 @@ def has_jobs(response: Response):
         now = db.utc_now()
         if not _has_available_worker(conn, config, now):
             return {"has_jobs": False}
-        head = conn.fetchone(f"SELECT batch_id FROM jobs WHERE {READY} AND max_part_sec<=? ORDER BY created_at,id LIMIT 1", (now, now, config["clip_limit"] * 10))
-        rows = _next_jobs(conn, now, head["batch_id"], config["clip_limit"])[:config["video_limit"]] if head else []
+        head = conn.fetchone(
+            f"""SELECT batch_id FROM jobs WHERE {READY}
+                AND COALESCE(source_clip_budget, (CAST(max_part_sec AS INTEGER) + 9) / 10) <= ?
+                ORDER BY created_at,id LIMIT 1""",
+            (now, now, config["clip_limit"]),
+        )
+        rows = _next_jobs(conn, now, head["batch_id"], config["clip_limit"], video_limit=config["video_limit"]) if head else []
         if not rows:
             return {"has_jobs": False}
         workers_fp = _unpaused_workers_fingerprint(conn, config, now)
@@ -553,48 +595,193 @@ def _clean_segment_prompt(scene_text: str) -> str:
     return re.sub(r"\s*\[REF[:\s]*[0-9,\s]+\]\s*", " ", scene_text, flags=re.IGNORECASE).strip()
 
 
-def _claim_item(row, token, rules):
+def _load_analytics_feedback(conn, row):
+    source_job_id = row.get("parent_job_id") or row["id"]
+    snaps = conn.fetchall(
+        "SELECT * FROM analytics_snapshots WHERE job_id=? ORDER BY captured_at ASC, created_at ASC",
+        (source_job_id,),
+    )
+    if not snaps:
+        return None
+    hydrated = [db._hydrate_analytics_snapshot(s) for s in snaps]
+    latest = hydrated[-1]
+    bench_clauses = ["a.job_id != ?"]
+    bench_vals = [source_job_id]
+    if latest.get("account_id"):
+        bench_clauses.append("a.account_id = ?")
+        bench_vals.append(latest["account_id"])
+    if row.get("creative_format"):
+        bench_clauses.append("j.creative_format = ?")
+        bench_vals.append(row["creative_format"])
+    bench_rows = conn.fetchall(
+        f"SELECT a.* FROM analytics_snapshots a JOIN jobs j ON j.id = a.job_id WHERE {' AND '.join(bench_clauses)} ORDER BY a.captured_at ASC",
+        bench_vals,
+    )
+    by_job = {r["job_id"]: db._hydrate_analytics_snapshot(r) for r in bench_rows}
+    benchmarks = creative.compute_median_benchmarks(list(by_job.values()))
+    fb = creative.build_data_driven_feedback(latest, benchmarks)
+    if fb:
+        fb["source_job_id"] = source_job_id
+    return fb
+
+
+def _claim_item(row, token, rules, analytics_feedback=None):
     jid = row["id"]
     seconds = row["max_part_sec"]
+    duration_mode = (row.get("duration_mode") or "exact").strip().lower()
+    creative_freedom = (row.get("creative_freedom") or "strict").strip().lower()
+    spec_raw = row.get("creative_spec_json")
+    try:
+        spec = json.loads(spec_raw) if spec_raw else {}
+    except Exception:
+        spec = {}
+    if not isinstance(spec, dict):
+        spec = {}
+
+    src_clips, req_regen = creative.compute_job_clip_budgets(row)
+    granted_src = int(row.get("_granted_source_clips") or src_clips)
+    granted_regen = int(row.get("_granted_regeneration_budget", req_regen))
+    allow_trim_raw = row.get("allow_trim")
+    allow_trim = bool(allow_trim_raw) if allow_trim_raw is not None else (duration_mode == "range")
+
     prompt = f"{row['title']}\n{row['brief']}\nexactly 9:16 aspect ratio, vertical 720x1280"
     version = max(1, row["attempt"])
+    if creative_freedom != "strict":
+        prompt += f"\nCreative freedom: {creative_freedom}"
+        if spec.get("must_keep"):
+            prompt += "\nMust keep: " + "; ".join(str(x) for x in spec["must_keep"])
+        if spec.get("can_change"):
+            prompt += "\nCan change: " + "; ".join(str(x) for x in spec["can_change"])
+        if spec.get("avoid"):
+            prompt += "\nAvoid: " + "; ".join(str(x) for x in spec["avoid"])
+    if spec.get("creative") and isinstance(spec["creative"], dict):
+        c = spec["creative"]
+        parts_c = [f"format={c.get('format')}"]
+        if c.get("hook_type"):
+            parts_c.append(f"hook_type={c['hook_type']}")
+        if c.get("open_loop"):
+            parts_c.append(f"open_loop={c['open_loop']}")
+        if c.get("payoff"):
+            parts_c.append(f"payoff={c['payoff']}")
+        prompt += "\nCreative brief: " + " | ".join(parts_c)
+    if spec.get("character_bible"):
+        prompt += "\nCharacter bible: " + json.dumps(spec["character_bible"], ensure_ascii=False)
+    if spec.get("set_bible"):
+        prompt += "\nSet bible: " + json.dumps(spec["set_bible"], ensure_ascii=False)
     if rules:
-        prompt += "\nActive Memory rules:\n" + "\n".join(
-            f"{r['id']} [{r['polarity']}] {r['rule_text']}" for r in rules)
+        prompt += "\nActive Memory rules (nice_to_have must not hurt hook/payoff):\n" + "\n".join(
+            f"{r['id']} [{r['polarity']}|{r.get('priority', 'should')}|{r.get('scope', 'other')}] {r['rule_text']}"
+            for r in rules
+        )
     if row["user_note"]:
         prompt += "\nRevision feedback (latest takes priority):\n" + row["user_note"]
-    item = {"version": version, "memory_rules": rules,
-            "feedback_history": json.loads(row["feedback_history_json"]), "job_id": jid, "prompt": prompt, "aspect_ratio": "9:16",
-            "duration_seconds": seconds, "drive_filename": muse_drive.filename(jid, version),
-            "transition_style": "hard_cut", "audio_crossfade_sec": 0.08}
+    if analytics_feedback and analytics_feedback.get("action_notes"):
+        prompt += "\nData-driven retention feedback:\n" + "\n".join(analytics_feedback["action_notes"])
+
+    item = {
+        "version": version,
+        "memory_rules": rules,
+        "feedback_history": json.loads(row["feedback_history_json"]),
+        "job_id": jid,
+        "prompt": prompt,
+        "aspect_ratio": "9:16",
+        "duration_seconds": seconds,
+        "duration_mode": duration_mode,
+        "source_clip_budget": granted_src,
+        "regeneration_budget": granted_regen,
+        "allow_trim": allow_trim,
+        "creative_freedom": creative_freedom,
+        "requires_winner": creative.requires_winner({**row, "creative": spec.get("creative")}),
+        "drive_filename": muse_drive.filename(jid, version),
+        "transition_style": "hard_cut",
+        "audio_crossfade_sec": 0.08,
+    }
+    if row.get("duration_target_seconds") is not None:
+        item["duration_target_seconds"] = int(row["duration_target_seconds"])
+    if row.get("duration_min_seconds") is not None:
+        item["duration_min_seconds"] = int(row["duration_min_seconds"])
+    if row.get("duration_max_seconds") is not None:
+        item["duration_max_seconds"] = int(row["duration_max_seconds"])
+
+    for optional_key in (
+        "must_keep",
+        "can_change",
+        "avoid",
+        "creative",
+        "character_bible",
+        "set_bible",
+        "captions",
+        "audio",
+        "rights",
+        "disclosure",
+        "experiment",
+    ):
+        if optional_key in spec and spec[optional_key] is not None:
+            item[optional_key] = spec[optional_key]
+    if analytics_feedback:
+        item["analytics_feedback"] = analytics_feedback
+
     urls = [
         f"{PUBLIC_APP_URL.rstrip('/')}{PREFIX}/reference?job_id={jid}&index={i}&sig={_signature(token, jid, i, path)}"
         for i, path in enumerate(json.loads(row["image_paths_json"]))
     ]
     if urls:
         item["reference_image_url" if len(urls) == 1 else "reference_image_urls"] = urls[0] if len(urls) == 1 else urls
-    scenes = [s.strip() for s in re.split(r"\n\s*\n", row["brief"].strip()) if s.strip()]
-    frame_sec = max(3, min(60, int(row.get("segment_sec") or 10)))
-    durations = []
-    rem = seconds
-    while rem > 0:
-        d = min(frame_sec, rem)
-        durations.append(d)
-        rem -= d
-    if len(scenes) > 1 and len(scenes) == len(durations):
+
+    spec_segments = spec.get("segments")
+    if isinstance(spec_segments, list) and spec_segments:
         segs = []
-        for i in range(len(durations)):
+        total_segs = len(spec_segments)
+        for i, raw_seg in enumerate(spec_segments):
+            raw_prompt = str(raw_seg.get("prompt") or "")
+            t_sec = raw_seg.get("target_seconds") or raw_seg.get("duration_seconds") or raw_seg.get("max_seconds") or 10
             seg = {
-                "index": i + 1,
-                "prompt": _clean_segment_prompt(scenes[i]),
-                "duration_seconds": durations[i],
+                "index": int(raw_seg.get("index") or (i + 1)),
+                "prompt": _clean_segment_prompt(raw_prompt),
+                "duration_seconds": t_sec,
             }
-            if urls:
-                ref_idxs = _segment_ref_indices(scenes[i], i, len(durations), len(urls))
+            for sk in ("purpose", "target_seconds", "min_seconds", "max_seconds", "dialogue", "caption_text", "camera", "audio_cue", "continuity"):
+                if sk in raw_seg:
+                    seg[sk] = raw_seg[sk]
+            explicit_idxs = raw_seg.get("reference_image_indices")
+            explicit_urls = raw_seg.get("reference_image_urls")
+            if isinstance(explicit_idxs, list) and explicit_idxs and urls:
+                valid_idxs = [int(k) for k in explicit_idxs if 0 <= int(k) < len(urls)]
+                seg["reference_image_indices"] = valid_idxs
+                seg["reference_image_urls"] = [urls[k] for k in valid_idxs]
+            elif isinstance(explicit_urls, list) and explicit_urls:
+                seg["reference_image_urls"] = explicit_urls
+                if isinstance(explicit_idxs, list):
+                    seg["reference_image_indices"] = explicit_idxs
+            elif urls:
+                ref_idxs = _segment_ref_indices(raw_prompt, i, total_segs, len(urls))
                 seg["reference_image_indices"] = ref_idxs
                 seg["reference_image_urls"] = [urls[k] for k in ref_idxs]
             segs.append(seg)
         item["segments"] = segs
+    else:
+        scenes = [s.strip() for s in re.split(r"\n\s*\n", row["brief"].strip()) if s.strip()]
+        frame_sec = max(3, min(60, int(row.get("segment_sec") or 10)))
+        durations = []
+        rem = seconds
+        while rem > 0:
+            d = min(frame_sec, rem)
+            durations.append(d)
+            rem -= d
+        if len(scenes) > 1 and len(scenes) == len(durations):
+            segs = []
+            for i in range(len(durations)):
+                seg = {
+                    "index": i + 1,
+                    "prompt": _clean_segment_prompt(scenes[i]),
+                    "duration_seconds": durations[i],
+                }
+                if urls:
+                    ref_idxs = _segment_ref_indices(scenes[i], i, len(durations), len(urls))
+                    seg["reference_image_indices"] = ref_idxs
+                    seg["reference_image_urls"] = [urls[k] for k in ref_idxs]
+                segs.append(seg)
+            item["segments"] = segs
     return item
 
 
@@ -606,7 +793,7 @@ def claim(req: Claim, x_api_key: str = Header(""), authorization: str = Header("
         batch = req.batch_id.rsplit("-", 1)[0]
         if not conn.fetchone("SELECT id FROM batches WHERE id=?", (batch,)):
             raise HTTPException(404, "Unknown batch")
-        empty = {"batch_id": req.batch_id, "claim_id": None, "jobs": []}
+        empty = {"batch_id": req.batch_id, "claim_id": None, "capabilities": CAPABILITIES, "jobs": []}
         if config["paused"] or worker["paused"] or _worker_busy(conn, worker["id"], now):
             return empty
         worker_limit = max(1, min(req.limit, MAX_CLIPS))
@@ -615,7 +802,7 @@ def claim(req: Claim, x_api_key: str = Header(""), authorization: str = Header("
         else:
             conn.execute("UPDATE muse_workers SET worker_limit=?, last_seen_at=?, paused=0, quota_paused_at=NULL WHERE id=?", (worker_limit, now, worker["id"]))
         budget = min(worker_limit, config["clip_limit"])
-        rows = _next_jobs(conn, now, batch, budget, lock=True)[:config["video_limit"]]
+        rows = _next_jobs(conn, now, batch, budget, video_limit=config["video_limit"], lock=True)
         workers_fp = _unpaused_workers_fingerprint(conn, config, now)
         epoch = _dispatch_epoch()
         valid_dispatches = (
@@ -628,8 +815,15 @@ def claim(req: Claim, x_api_key: str = Header(""), authorization: str = Header("
         token = secrets.token_urlsafe(24)
         expires = db.utc_plus_seconds(LEASE_SECONDS)
         jobs = []
-        rules = conn.fetchall("""SELECT id,topic,polarity,rule_text FROM memory_rules
-            WHERE active=1 ORDER BY evidence_count DESC,id""")
+        rules = conn.fetchall(
+            """SELECT id,topic,polarity,priority,scope,rule_text FROM memory_rules
+               WHERE active=1
+               ORDER BY CASE priority WHEN 'must' THEN 0 WHEN 'should' THEN 1 ELSE 2 END,
+                        evidence_count DESC, id"""
+        )
+        for r in rules:
+            r["priority"] = db._normalize_memory_priority(r.get("priority"))
+            r["scope"] = db._normalize_memory_scope(r.get("scope"), r.get("topic") or "GENERAL")
         snapshot = json.dumps({"memory_rules": rules}, ensure_ascii=False)
         for row in rows:
             conn.execute("""UPDATE jobs SET status='MUSE_RENDERING', claimed_by=?, lease_until=?, muse_worker_id=?,
@@ -639,9 +833,16 @@ def claim(req: Claim, x_api_key: str = Header(""), authorization: str = Header("
                 qa_report_json=?,
                 updated_at=?, error_message=NULL, muse_receipt=NULL, muse_dispatch=? WHERE id=?""",
                 (token, expires, worker["id"], snapshot, now, req.batch_id, row["id"]))
-            jobs.append(_claim_item(row, token, rules))
+            analytics_fb = _load_analytics_feedback(conn, row)
+            jobs.append(_claim_item(row, token, rules, analytics_feedback=analytics_fb))
         conn.execute("UPDATE batches SET status='RUNNING', finished_at=NULL WHERE id=?", (batch,))
-    return {"batch_id": req.batch_id, "claim_id": token, "expires_at": expires, "jobs": jobs}
+    return {
+        "batch_id": req.batch_id,
+        "claim_id": token,
+        "expires_at": expires,
+        "capabilities": CAPABILITIES,
+        "jobs": jobs,
+    }
 
 
 @router.get("/jobs/{job_id}/status")
@@ -679,13 +880,17 @@ def result(req: Result, background: BackgroundTasks, x_api_key: str = Header("")
     with db.get_conn(immediate=True) as conn:
         config, worker = _authenticate(conn, _resolve_key(x_api_key, authorization))
         lock = " FOR UPDATE" if conn.is_pg else ""
-        row = conn.fetchone("""SELECT status,claimed_by,lease_until,muse_receipt,muse_dispatch,batch_id,max_part_sec,qa_report_json,muse_versions,muse_retry_count FROM jobs
+        row = conn.fetchone("""SELECT status,claimed_by,lease_until,muse_receipt,muse_dispatch,batch_id,
+            max_part_sec,duration_mode,duration_target_seconds,duration_min_seconds,duration_max_seconds,
+            creative_format,qa_report_json,muse_versions,muse_retry_count FROM jobs
             WHERE source_mode='muse_hook' AND id=?""" + lock, (req.job_id,))
         if not row:
             raise HTTPException(404, "Unknown Muse job")
         if (row["muse_dispatch"] or row["batch_id"]) != req.batch_id:
             raise HTTPException(409, "Inactive dispatch")
-        receipt = hashlib.sha256(req.model_dump_json(exclude={"memory_checks","qa_notes","winner"}).encode()).hexdigest()
+        receipt = hashlib.sha256(
+            req.model_dump_json(exclude={"memory_checks", "qa_notes", "winner", "creative_report"}).encode()
+        ).hexdigest()
         if row["muse_receipt"] == receipt:
             return {"ok": True, "duplicate": True}
         now = db.utc_now()
@@ -703,20 +908,33 @@ def result(req: Result, background: BackgroundTasks, x_api_key: str = Header("")
         if req.status == "DONE":
             if not req.drive_file_id:
                 raise HTTPException(422, "Missing Drive file ID")
+            if creative.requires_winner(row) and not (req.winner or "").strip():
+                raise HTTPException(422, "Format thi đấu (fictional_versus) bắt buộc có trường winner.")
             if any(v["file_id"] == req.drive_file_id for v in json.loads(row["muse_versions"])):
                 raise HTTPException(409, "Revision must use a new Drive file")
             rules = json.loads(row["qa_report_json"] or "{}").get("memory_rules", [])
             audit = evaluate_memory_audit(rules, {"memory_checks": [c.model_dump() for c in (req.memory_checks or [])]})
             report = {"memory_audit": audit, "qa_notes": req.qa_notes, "technical_status": "RUNNING"}
-            conn.execute("""UPDATE jobs SET num_parts=1,total_duration=max_part_sec,qa_report_json=?,
+            reported_duration = None
+            if req.creative_report is not None:
+                cr_dict = req.creative_report.model_dump(exclude_none=True)
+                report["creative_report"] = cr_dict
+                if req.creative_report.actual_duration_seconds is not None:
+                    reported_duration = float(req.creative_report.actual_duration_seconds)
+            if reported_duration is None:
+                if (row.get("duration_mode") or "exact") == "range" and row.get("duration_target_seconds"):
+                    reported_duration = float(row["duration_target_seconds"])
+                else:
+                    reported_duration = float(row["max_part_sec"])
+            conn.execute("""UPDATE jobs SET num_parts=1,total_duration=?,qa_report_json=?,
                 qa_passed=NULL,qa_score=NULL,winner=?,muse_retry_count=0,muse_retry_after=NULL WHERE id=?""",
-                (json.dumps(report, ensure_ascii=False), req.winner, req.job_id))
+                (reported_duration, json.dumps(report, ensure_ascii=False), req.winner, req.job_id))
             # Never store arbitrary links supplied by a connector.
             link = f"https://drive.google.com/file/d/{req.drive_file_id}/view"
             conn.execute("""INSERT INTO video_parts(id,job_id,part_index,total_parts,file_path,
                 duration,is_final,gdrive_file_id,gdrive_web_link,created_at)
                 VALUES (?,?,1,1,'',?,1,?,?,?)""",
-                (db.new_id("part"), req.job_id, row["max_part_sec"], req.drive_file_id, link, now))
+                (db.new_id("part"), req.job_id, reported_duration, req.drive_file_id, link, now))
             status, error = "PENDING_APPROVAL", None
             background.add_task(muse_qa.check_job, req.job_id, req.drive_file_id)
         elif req.status == "QUOTA_EXCEEDED":
@@ -776,6 +994,12 @@ def approve(job, req):
     if any(not account or not account["active"] for account in targets):
         raise HTTPException(409, "Kênh đăng không còn hoạt động.")
     tasks = []
+    disclosure = job.get("disclosure") if isinstance(job.get("disclosure"), dict) else None
+    disc_enabled = (
+        bool(disclosure.get("platform_label_required") or disclosure.get("ai_generated"))
+        if disclosure
+        else None
+    )
     with db.get_conn(immediate=True) as conn:
         lock = " FOR UPDATE" if conn.is_pg else ""
         current = conn.fetchone("SELECT status,qa_report_json,attempt FROM jobs WHERE id=?" + lock, (job["id"],))
@@ -804,10 +1028,14 @@ def approve(job, req):
                     job_title=job["title"], winner=job.get("winner"),
                     part_index=1, total_parts=1, cta_text=None,
                     language=job["language"], video_type=job["video_type"], account=acc,
+                    creative=job.get("creative"),
                 )
-                tasks.append(db.create_publish_task(job_id=job["id"], part_id=job["parts"][0]["id"],
+                tasks.append(db.create_publish_task(
+                    job_id=job["id"], part_id=job["parts"][0]["id"],
                     platform=acc["platform"], account_id=acc["id"], account_name=acc["name"],
-                    title=title, caption=caption, scheduled_at=scheduled, transaction=conn))
+                    title=title, caption=caption, scheduled_at=scheduled, transaction=conn,
+                    disclosure_enabled=disc_enabled, disclosure=disclosure,
+                ))
         conn.execute("""UPDATE jobs SET status='APPROVED',qa_report_json=?,updated_at=? WHERE id=?""",
                      (json.dumps(qa, ensure_ascii=False), db.utc_now(), job["id"]))
     pipeline._refresh_batch_status(job["batch_id"])

@@ -574,12 +574,20 @@ def cmd_push(args: argparse.Namespace) -> None:
     meta_path = work_dir / "job_meta.json"
     min_req = 30
     video_type = "silent_game"
+    creative_format = ""
     active_memory_rules: list[dict[str, Any]] = []
     if meta_path.exists():
         try:
             meta_obj = json.loads(meta_path.read_text(encoding="utf-8-sig"))
             video_type = str(meta_obj.get("video_type") or "silent_game")
+            creative_format = str(
+                meta_obj.get("creative_format")
+                or ((meta_obj.get("creative") or {}).get("format") if isinstance(meta_obj.get("creative"), dict) else "")
+                or ""
+            ).strip().lower()
             min_req = 6 if video_type == "voiceover" else int((meta_obj.get("settings") or {}).get("min_part_seconds", 30))
+            if meta_obj.get("duration_mode") == "range" and meta_obj.get("duration_min_seconds"):
+                min_req = int(meta_obj["duration_min_seconds"])
             active_memory_rules = list((meta_obj.get("memory") or {}).get("rules") or [])
         except Exception:
             min_req = 30
@@ -636,7 +644,8 @@ def cmd_push(args: argparse.Namespace) -> None:
     ref_ok = True
     if not parts_payload:
         ref_ok = False
-    if video_type != "voiceover" and not (rr.get("winner") or "").strip():
+    winner_required = video_type != "voiceover" and (not creative_format or creative_format == "fictional_versus")
+    if winner_required and not (rr.get("winner") or "").strip():
         ref_ok = False
     if not scores:
         ref_ok = False

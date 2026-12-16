@@ -23,7 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from app import auth, db, muse, pipeline
+from app import auth, creative, db, muse, pipeline
 from app.agents.antigravity_bridge import get_antigravity_bridge_status
 from app.agents.coder import build_external_video_prompt
 from app.config import (
@@ -40,10 +40,85 @@ from app.integrations import muse_drive
 from app.integrations.gdrive import authorize_gdrive_oauth, test_gdrive_connection
 from app.integrations.notifier import notify_job_ready, send_messenger_message, send_test_notification
 from app.integrations.tts import VOICE_CATALOG, list_elevenlabs_voices, synthesize_speech
-from app.memory import consolidate_feedbacks
+from app.memory import _classify_scope, _has_semantic_conflict, consolidate_feedbacks, detect_active_rule_conflicts
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 STATIC_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _assert_no_memory_conflicts(allow_conflicts: bool = False) -> None:
+    if allow_conflicts:
+        return
+    conflicts = detect_active_rule_conflicts()
+    if conflicts:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": "Phát hiện quy tắc Memory đang bật bị mâu thuẫn; hãy xử lý trước khi đưa job vào hàng chờ.",
+                "conflicts": conflicts,
+            },
+        )
+
+
+def _merge_form_creative_payload(
+    *,
+    brief: str,
+    max_part_sec: int | None,
+    duration_mode: str | None,
+    duration_target_seconds: int | None,
+    duration_min_seconds: int | None,
+    duration_max_seconds: int | None,
+    source_clip_budget: int | None,
+    regeneration_budget: int | None,
+    allow_trim: bool | None,
+    creative_freedom: str | None,
+    creative_spec_json: str | None,
+    existing_job: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    raw: dict[str, Any] = {}
+    if existing_job:
+        if isinstance(existing_job.get("creative_spec"), dict):
+            raw.update(existing_job["creative_spec"])
+        for k in (
+            "duration_mode",
+            "duration_target_seconds",
+            "duration_min_seconds",
+            "duration_max_seconds",
+            "source_clip_budget",
+            "regeneration_budget",
+            "allow_trim",
+            "creative_freedom",
+        ):
+            if existing_job.get(k) is not None:
+                raw[k] = existing_job[k]
+    if creative_spec_json:
+        try:
+            parsed = json.loads(creative_spec_json)
+            if not isinstance(parsed, dict):
+                raise ValueError("creative_spec_json must be a JSON object")
+            raw.update(parsed)
+        except Exception as exc:
+            raise HTTPException(422, f"creative_spec_json không hợp lệ: {exc}") from exc
+    raw["brief"] = brief
+    if max_part_sec is not None:
+        raw["max_part_sec"] = max_part_sec
+    if duration_mode is not None:
+        raw["duration_mode"] = duration_mode
+    if duration_target_seconds is not None:
+        raw["duration_target_seconds"] = duration_target_seconds
+    if duration_min_seconds is not None:
+        raw["duration_min_seconds"] = duration_min_seconds
+    if duration_max_seconds is not None:
+        raw["duration_max_seconds"] = duration_max_seconds
+    if source_clip_budget is not None:
+        raw["source_clip_budget"] = source_clip_budget
+    if regeneration_budget is not None:
+        raw["regeneration_budget"] = regeneration_budget
+    if allow_trim is not None:
+        raw["allow_trim"] = allow_trim
+    if creative_freedom is not None:
+        raw["creative_freedom"] = creative_freedom
+    return raw
 
 
 @asynccontextmanager
@@ -487,10 +562,21 @@ async def api_create_job(
     source_provider: str = Form("muse_hook"),
     platforms_json: str = Form('["youtube_shorts","tiktok"]'),
     target_account_ids_json: str = Form("[]"),
+    duration_mode: str | None = Form(None),
+    duration_target_seconds: int | None = Form(None),
+    duration_min_seconds: int | None = Form(None),
+    duration_max_seconds: int | None = Form(None),
+    source_clip_budget: int | None = Form(None),
+    regeneration_budget: int | None = Form(None),
+    allow_trim: bool | None = Form(None),
+    creative_freedom: str | None = Form(None),
+    creative_spec_json: str | None = Form(None),
+    allow_rule_conflicts: bool = Form(False),
     images: list[UploadFile] = File(default=[]),
 ):
     if not db.get_batch(batch_id):
         raise HTTPException(404, "Batch not found")
+    _assert_no_memory_conflicts(allow_conflicts=allow_rule_conflicts)
     try:
         platforms = json.loads(platforms_json)
     except Exception:
@@ -500,12 +586,36 @@ async def api_create_job(
     except Exception:
         target_account_ids = []
 
-    if source_provider == "muse_hook":
-        if not title.strip() or not brief.strip():
-            raise HTTPException(400, "Muse cần tiêu đề và kịch bản.")
-        max_part_sec = muse.duration(10 if max_part_sec is None else max_part_sec)
-    elif max_part_sec is None:
-        max_part_sec = 45
+    is_muse = source_provider == "muse_hook"
+    if is_muse and (not title.strip() or not brief.strip()):
+        raise HTTPException(400, "Muse cần tiêu đề và kịch bản.")
+
+    raw_creative = _merge_form_creative_payload(
+        brief=brief.strip(),
+        max_part_sec=max_part_sec,
+        duration_mode=duration_mode,
+        duration_target_seconds=duration_target_seconds,
+        duration_min_seconds=duration_min_seconds,
+        duration_max_seconds=duration_max_seconds,
+        source_clip_budget=source_clip_budget,
+        regeneration_budget=regeneration_budget,
+        allow_trim=allow_trim,
+        creative_freedom=creative_freedom,
+        creative_spec_json=creative_spec_json,
+    )
+    existing_for_dup = db.list_jobs() if raw_creative.get("creative") else None
+    try:
+        norm, warnings = creative.parse_and_validate_creative_payload(
+            raw_creative,
+            is_muse=is_muse,
+            existing_jobs=existing_for_dup,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+    effective_sec = norm["max_part_sec"]
+    if is_muse and norm["duration_mode"] == "exact":
+        effective_sec = muse.duration(effective_sec)
 
     saved_paths: list[str] = []
     for idx, up in enumerate(images):
@@ -515,11 +625,11 @@ async def api_create_job(
         if not raw:
             continue
         saved_paths.append(_persist_image_bytes(
-            raw, filename=up.filename, kind="ref_image", require_jpeg=source_provider == "muse_hook"
+            raw, filename=up.filename, kind="ref_image", require_jpeg=is_muse
         ))
 
     src = db.get_video_source(source_provider)
-    if source_provider == "muse_hook":
+    if is_muse:
         mode = "muse_hook"
     elif src and src.get("kind") == "flow_dropin":
         mode = "external_dropin"
@@ -528,7 +638,8 @@ async def api_create_job(
     else:
         mode = "auto_code"
 
-    ext_prompt = build_external_video_prompt(title.strip(), brief.strip(), int(max_part_sec))
+    final_sec = effective_sec if mode == "muse_hook" else max(15, min(90, int(effective_sec)))
+    ext_prompt = build_external_video_prompt(title.strip(), brief.strip(), int(final_sec))
 
     job = db.create_job(
         batch_id=batch_id,
@@ -536,13 +647,29 @@ async def api_create_job(
         brief=brief.strip(),
         image_paths=saved_paths,
         platforms=platforms,
-        max_part_sec=max_part_sec if mode == "muse_hook" else max(15, min(90, int(max_part_sec))),
+        max_part_sec=final_sec,
         source_mode=mode,
         source_provider=source_provider,
         target_account_ids=target_account_ids,
         external_prompt=ext_prompt,
+        duration_mode=norm["duration_mode"],
+        duration_target_seconds=norm["duration_target_seconds"],
+        duration_min_seconds=norm["duration_min_seconds"],
+        duration_max_seconds=norm["duration_max_seconds"],
+        source_clip_budget=norm["source_clip_budget"],
+        regeneration_budget=norm["regeneration_budget"],
+        allow_trim=norm["allow_trim"],
+        creative_freedom=norm["creative_freedom"],
+        creative_spec=norm["creative_spec"],
+        creative_format=norm["creative_format"],
+        series_id=norm["series_id"],
+        experiment_id=norm["experiment_id"],
+        parent_job_id=norm["parent_job_id"],
     )
-    return _decorate_job(job)
+    out = _decorate_job(job)
+    if warnings:
+        out["validation_warnings"] = warnings
+    return out
 
 
 @app.post("/api/jobs/{job_id}/upload-raw-video")
@@ -905,6 +1032,15 @@ async def api_revise_job_with_edits(
     max_part_sec: int | None = Form(None),
     segment_sec: int | None = Form(None),
     keep_image_paths_json: str | None = Form(None),
+    duration_mode: str | None = Form(None),
+    duration_target_seconds: int | None = Form(None),
+    duration_min_seconds: int | None = Form(None),
+    duration_max_seconds: int | None = Form(None),
+    source_clip_budget: int | None = Form(None),
+    regeneration_budget: int | None = Form(None),
+    allow_trim: bool | None = Form(None),
+    creative_freedom: str | None = Form(None),
+    creative_spec_json: str | None = Form(None),
     images: list[UploadFile] = File(default=[]),
 ):
     """
@@ -923,10 +1059,29 @@ async def api_revise_job_with_edits(
     if is_muse and job["status"] != "PENDING_APPROVAL":
         raise HTTPException(409, "Video Muse không còn chờ duyệt.")
 
+    raw_creative = _merge_form_creative_payload(
+        brief=brief.strip(),
+        max_part_sec=job["max_part_sec"] if max_part_sec is None else max_part_sec,
+        duration_mode=duration_mode,
+        duration_target_seconds=duration_target_seconds,
+        duration_min_seconds=duration_min_seconds,
+        duration_max_seconds=duration_max_seconds,
+        source_clip_budget=source_clip_budget,
+        regeneration_budget=regeneration_budget,
+        allow_trim=allow_trim,
+        creative_freedom=creative_freedom,
+        creative_spec_json=creative_spec_json,
+        existing_job=job,
+    )
+    try:
+        norm, _warnings = creative.parse_and_validate_creative_payload(raw_creative, is_muse=is_muse)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
     final_sec = (
-        muse.duration(job["max_part_sec"] if max_part_sec is None else max_part_sec)
-        if is_muse
-        else max(15, min(90, int(job["max_part_sec"] if max_part_sec is None else max_part_sec)))
+        muse.duration(norm["max_part_sec"])
+        if is_muse and norm["duration_mode"] == "exact"
+        else (norm["max_part_sec"] if is_muse else max(15, min(90, int(norm["max_part_sec"]))))
     )
     old_batch_id = job["batch_id"]
     new_batch_id = (batch_id or "").strip() or old_batch_id
@@ -976,6 +1131,19 @@ async def api_revise_job_with_edits(
         "max_part_sec": final_sec,
         "image_paths": final_paths,
         "external_prompt": build_external_video_prompt(title.strip(), brief.strip(), int(final_sec)),
+        "duration_mode": norm["duration_mode"],
+        "duration_target_seconds": norm["duration_target_seconds"],
+        "duration_min_seconds": norm["duration_min_seconds"],
+        "duration_max_seconds": norm["duration_max_seconds"],
+        "source_clip_budget": norm["source_clip_budget"],
+        "regeneration_budget": norm["regeneration_budget"],
+        "allow_trim": norm["allow_trim"],
+        "creative_freedom": norm["creative_freedom"],
+        "creative_spec": norm["creative_spec"],
+        "creative_format": norm["creative_format"],
+        "series_id": norm["series_id"],
+        "experiment_id": norm["experiment_id"],
+        "parent_job_id": norm["parent_job_id"],
     }
     if segment_sec is not None:
         patch["segment_sec"] = max(3, min(60, int(segment_sec)))
@@ -1002,6 +1170,15 @@ async def api_edit_job(
     voice_script: str | None = Form(None),
     language: str | None = Form(None),
     voice_config_json: str | None = Form(None),
+    duration_mode: str | None = Form(None),
+    duration_target_seconds: int | None = Form(None),
+    duration_min_seconds: int | None = Form(None),
+    duration_max_seconds: int | None = Form(None),
+    source_clip_budget: int | None = Form(None),
+    regeneration_budget: int | None = Form(None),
+    allow_trim: bool | None = Form(None),
+    creative_freedom: str | None = Form(None),
+    creative_spec_json: str | None = Form(None),
     images: list[UploadFile] = File(default=[]),
 ):
     job = db.get_job(job_id)
@@ -1010,13 +1187,38 @@ async def api_edit_job(
     if not title.strip() or not brief.strip():
         raise HTTPException(400, "Tên và kịch bản không được để trống")
 
-    if job["source_mode"] == "muse_hook":
+    is_muse = job["source_mode"] == "muse_hook"
+    if is_muse:
         if job["status"] == "MUSE_RENDERING" or job.get("parts"):
             raise HTTPException(409, "Hãy tạo job mới để thay đổi video Muse đã nhận.")
         source_provider = None
-        max_part_sec = muse.duration(job["max_part_sec"] if max_part_sec is None else max_part_sec)
-    elif max_part_sec is None:
-        max_part_sec = 45
+
+    raw_creative = _merge_form_creative_payload(
+        brief=brief.strip(),
+        max_part_sec=job["max_part_sec"] if max_part_sec is None else max_part_sec,
+        duration_mode=duration_mode,
+        duration_target_seconds=duration_target_seconds,
+        duration_min_seconds=duration_min_seconds,
+        duration_max_seconds=duration_max_seconds,
+        source_clip_budget=source_clip_budget,
+        regeneration_budget=regeneration_budget,
+        allow_trim=allow_trim,
+        creative_freedom=creative_freedom,
+        creative_spec_json=creative_spec_json,
+        existing_job=job,
+    )
+    try:
+        norm, _warnings = creative.parse_and_validate_creative_payload(raw_creative, is_muse=is_muse)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+    if is_muse and norm["duration_mode"] == "exact":
+        final_sec = muse.duration(norm["max_part_sec"])
+    elif is_muse:
+        final_sec = norm["max_part_sec"]
+    else:
+        final_sec = max(15, min(90, int(norm["max_part_sec"] if max_part_sec is not None else 45)))
+
     old_batch_id = job["batch_id"]
     new_batch_id = (batch_id or "").strip() or old_batch_id
     if new_batch_id != old_batch_id and not db.get_batch(new_batch_id):
@@ -1046,7 +1248,7 @@ async def api_edit_job(
             _persist_image_bytes(
                 raw,
                 filename=up.filename or f"ref_edit_{idx + 1}.jpg",
-                require_jpeg=job["source_mode"] == "muse_hook",
+                require_jpeg=is_muse,
                 kind="ref_image",
                 job_id=job_id,
             )
@@ -1056,9 +1258,22 @@ async def api_edit_job(
         "title": title.strip(),
         "brief": brief.strip(),
         "batch_id": new_batch_id,
-        "max_part_sec": max_part_sec if job["source_mode"] == "muse_hook" else max(15, min(90, int(max_part_sec))),
+        "max_part_sec": final_sec,
         "image_paths": final_paths,
-        "external_prompt": build_external_video_prompt(title.strip(), brief.strip(), int(max_part_sec)),
+        "external_prompt": build_external_video_prompt(title.strip(), brief.strip(), int(final_sec)),
+        "duration_mode": norm["duration_mode"],
+        "duration_target_seconds": norm["duration_target_seconds"],
+        "duration_min_seconds": norm["duration_min_seconds"],
+        "duration_max_seconds": norm["duration_max_seconds"],
+        "source_clip_budget": norm["source_clip_budget"],
+        "regeneration_budget": norm["regeneration_budget"],
+        "allow_trim": norm["allow_trim"],
+        "creative_freedom": norm["creative_freedom"],
+        "creative_spec": norm["creative_spec"],
+        "creative_format": norm["creative_format"],
+        "series_id": norm["series_id"],
+        "experiment_id": norm["experiment_id"],
+        "parent_job_id": norm["parent_job_id"],
     }
     if segment_sec is not None:
         patch["segment_sec"] = max(3, min(60, int(segment_sec)))
@@ -1354,19 +1569,52 @@ def api_bulk_update_publish_tasks(req: BulkUpdatePublishReq):
     raise HTTPException(422, "Hành động không hợp lệ.")
 
 
+class MarkPublishedReq(BaseModel):
+    post_url: str | None = Field(default=None, max_length=1000)
+    post_id: str | None = Field(default=None, max_length=200)
+    published_at: str | None = Field(default=None, max_length=64)
+    caption: str | None = Field(default=None, max_length=4000)
+    disclosure_enabled: bool | None = None
+
+
 @app.post("/api/publish-tasks/{task_id}/mark-published")
-def api_mark_publish_task_done(task_id: str):
+def api_mark_publish_task_done(task_id: str, req: MarkPublishedReq | None = None):
     task = db.get_publish_task(task_id)
     if not task:
         raise HTTPException(404, "Publish task not found")
+    pub_at = (req.published_at if req and req.published_at else None) or db.utc_now()
+    remote_url = (req.post_url if req and req.post_url else None) or task.get("remote_url") or "manual://posted"
+    post_id = (req.post_id if req and req.post_id else None) or task.get("post_id")
+    caption = (req.caption if req and req.caption is not None else task.get("caption") or "")
+    disc_enabled = (
+        req.disclosure_enabled
+        if req and req.disclosure_enabled is not None
+        else bool(task.get("disclosure_enabled"))
+    )
     db.update_publish_task(
         task_id,
         status="PUBLISHED",
-        published_at=db.utc_now(),
-        remote_url=task.get("remote_url") or "manual://posted",
+        published_at=pub_at,
+        remote_url=remote_url,
+        post_id=post_id,
+        caption=caption,
+        disclosure_enabled=1 if disc_enabled else 0,
         error_message=None,
     )
-    return {"ok": True, "task": db.get_publish_task(task_id)}
+    job = db.get_job(task["job_id"])
+    pub = db.create_publication(
+        job_id=task["job_id"],
+        publish_task_id=task_id,
+        platform=task["platform"],
+        account_id=task.get("account_id"),
+        post_id=post_id,
+        post_url=remote_url,
+        published_at=pub_at,
+        caption=caption,
+        disclosure_enabled=disc_enabled,
+        disclosure=(job.get("disclosure") if job and isinstance(job.get("disclosure"), dict) else None),
+    )
+    return {"ok": True, "task": db.get_publish_task(task_id), "publication": pub}
 
 
 @app.delete("/api/publish-tasks/{task_id}")
@@ -1440,6 +1688,12 @@ def api_schedule_approved_job(req: ScheduleApprovedJobReq):
     for job in jobs:
         parts = job["parts"]
         total_parts = len(parts)
+        disclosure = job.get("disclosure") if isinstance(job.get("disclosure"), dict) else None
+        disc_enabled = (
+            bool(disclosure.get("platform_label_required") or disclosure.get("ai_generated"))
+            if disclosure
+            else None
+        )
         for idx, part in enumerate(parts):
             for plat, aid, aname, acc in targets:
                 key = aid or plat
@@ -1459,6 +1713,7 @@ def api_schedule_approved_job(req: ScheduleApprovedJobReq):
                     language=job.get("language") or "en",
                     video_type=job.get("video_type") or "silent_game",
                     account=acc,
+                    creative=job.get("creative"),
                 )
                 created.append(
                     db.create_publish_task(
@@ -1470,6 +1725,8 @@ def api_schedule_approved_job(req: ScheduleApprovedJobReq):
                         title=title,
                         caption=caption,
                         scheduled_at=sched_iso,
+                        disclosure_enabled=disc_enabled,
+                        disclosure=disclosure,
                     )
                 )
     return {"ok": True, "created": len(created), "tasks": created}
@@ -1880,6 +2137,14 @@ def api_worker_claim(req: WorkerClaimReq):
             "voice_config": job.get("voice_config") or {},
             "image_urls": dj["image_urls"],
             "max_part_sec": job["max_part_sec"],
+            "duration_mode": job.get("duration_mode") or "exact",
+            "duration_target_seconds": job.get("duration_target_seconds"),
+            "duration_min_seconds": job.get("duration_min_seconds"),
+            "duration_max_seconds": job.get("duration_max_seconds"),
+            "creative_freedom": job.get("creative_freedom") or "strict",
+            "creative_format": job.get("creative_format"),
+            "creative": job.get("creative"),
+            "requires_winner": creative.requires_winner(job),
             "source_provider": job.get("source_provider", "src_antigravity"),
             "source_config": src_cfg,
             "claimed_by": job.get("claimed_by"),
@@ -2459,15 +2724,17 @@ def api_ai_optimize_scenes(req: OptimizeScenesReq):
 def _build_memory_payload() -> dict[str, Any]:
     rules = db.list_memory_rules(active_only=False)
     feedbacks = db.list_feedback_entries(limit=200)
+    conflicts = detect_active_rule_conflicts(rules)
     return {
         "rules": rules,
         "feedbacks": feedbacks,
+        "conflicts": conflicts,
         "stats": {
             "new_feedbacks": sum(1 for f in feedbacks if f.get("status") == "NEW"),
             "total_feedbacks": len(feedbacks),
             "active_rules": sum(1 for r in rules if r.get("active")),
             "total_rules": len(rules),
-            "conflict_count": sum(1 for r in rules if r.get("conflict_flag")),
+            "conflict_count": max(sum(1 for r in rules if r.get("conflict_flag")), len(conflicts)),
         },
     }
 
@@ -2475,6 +2742,12 @@ def _build_memory_payload() -> dict[str, Any]:
 @app.get("/api/memory")
 def api_get_memory():
     return _build_memory_payload()
+
+
+@app.get("/api/memory/conflicts")
+def api_get_memory_conflicts():
+    conflicts = detect_active_rule_conflicts()
+    return {"ok": True, "has_conflicts": bool(conflicts), "conflicts": conflicts}
 
 
 class ConsolidateReq(BaseModel):
@@ -2491,16 +2764,48 @@ class MemoryRuleCreateReq(BaseModel):
     topic: str = "GENERAL"  # VISUAL | PHYSICS | AUDIO | ENDING | TEXT | GENERAL
     rule_text: str
     rationale: str = ""
+    polarity: str = "RULE"
+    priority: str = "should"  # must | should | nice_to_have
+    scope: str | None = None  # character | setting | style | story | audio | other
 
 
 @app.post("/api/memory/rules")
 def api_create_memory_rule(req: MemoryRuleCreateReq):
-    if not req.rule_text.strip():
+    txt = req.rule_text.strip()
+    if not txt:
         raise HTTPException(400, "Nội dung quy tắc không được để trống")
+    prio = (req.priority or "should").strip().lower()
+    if prio not in creative.MEMORY_PRIORITIES:
+        raise HTTPException(422, "priority phải là 'must', 'should' hoặc 'nice_to_have'")
+    if req.scope is not None and req.scope.strip().lower() not in creative.MEMORY_SCOPES:
+        raise HTTPException(422, "scope phải thuộc character|setting|style|story|audio|other")
+    resolved_scope = req.scope.strip().lower() if req.scope else _classify_scope(txt, req.topic)
+
+    existing_active = db.list_memory_rules(active_only=True)
+    conflict_targets = [
+        r for r in existing_active
+        if _has_semantic_conflict(
+            txt,
+            (req.topic or "GENERAL").upper(),
+            r["rule_text"],
+            r["topic"],
+            scope_a=resolved_scope,
+            scope_b=r.get("scope"),
+            polarity_a=req.polarity,
+            polarity_b=r.get("polarity"),
+        )
+    ]
+    for other in conflict_targets:
+        db.update_memory_rule(other["id"], conflict_flag=True)
+
     rule = db.create_memory_rule(
         topic=req.topic,
-        rule_text=req.rule_text.strip(),
+        rule_text=txt,
         rationale=(req.rationale or "").strip(),
+        polarity=req.polarity,
+        priority=prio,
+        scope=resolved_scope,
+        conflict_flag=bool(conflict_targets),
     )
     return {"ok": True, "rule": rule, **_build_memory_payload()}
 
@@ -2509,12 +2814,19 @@ class MemoryRulePatchReq(BaseModel):
     topic: str | None = None
     rule_text: str | None = None
     rationale: str | None = None
+    polarity: str | None = None
+    priority: str | None = None
+    scope: str | None = None
     active: bool | None = None
     conflict_flag: bool | None = None
 
 
 @app.patch("/api/memory/rules/{rule_id}")
 def api_patch_memory_rule(rule_id: str, req: MemoryRulePatchReq):
+    if req.priority is not None and req.priority.strip().lower() not in creative.MEMORY_PRIORITIES:
+        raise HTTPException(422, "priority phải là 'must', 'should' hoặc 'nice_to_have'")
+    if req.scope is not None and req.scope.strip().lower() not in creative.MEMORY_SCOPES:
+        raise HTTPException(422, "scope phải thuộc character|setting|style|story|audio|other")
     patch = {k: v for k, v in req.model_dump().items() if v is not None}
     updated = db.update_memory_rule(rule_id, **patch)
     if not updated:
@@ -2677,8 +2989,9 @@ def api_intake_status():
 async def api_intake_ideas(request: Request):
     """
     Open AI Intake Endpoint: accepts either a single idea JSON object
-    `{title, brief, images?, ...}` OR `{batch_id?, batch_name?, auto_run?, agent_id?, items: [...]}`.
-    Images can be public URLs or base64 data URIs.
+    `{title, brief|segments, images?, ...}` OR `{batch_id?, batch_name?, auto_run?, agent_id?, items: [...]}`.
+    Supports all optional P0/P1 creative fields (duration_mode, budgets, creative_freedom, creative brief,
+    flexible beat segments, bibles, captions, audio, rights, disclosure, experiment metadata).
     """
     try:
         payload = await request.json()
@@ -2687,9 +3000,11 @@ async def api_intake_ideas(request: Request):
     if not isinstance(payload, dict):
         raise HTTPException(400, "JSON body must be an object")
 
+    _assert_no_memory_conflicts(allow_conflicts=bool(payload.get("allow_rule_conflicts")))
+
     raw_items = payload.get("items")
     if raw_items is None:
-        if payload.get("title") and payload.get("brief"):
+        if payload.get("title") and (payload.get("brief") or payload.get("segments")):
             raw_items = [payload]
         else:
             raise HTTPException(422, "Provide `items: [{title, brief, ...}]` or `{title, brief}`")
@@ -2700,6 +3015,7 @@ async def api_intake_ideas(request: Request):
     settings = db.get_settings()
     default_plats = settings.get("default_platforms") or ["youtube_shorts", "tiktok"]
     default_max_sec = int(settings.get("max_part_seconds") or 45)
+    existing_jobs = db.list_jobs()
 
     created_jobs: list[dict[str, Any]] = []
     for item in raw_items[:20]:
@@ -2707,16 +3023,36 @@ async def api_intake_ideas(request: Request):
             continue
         title = str(item.get("title") or "").strip()
         brief = str(item.get("brief") or "").strip()
+        if not brief and isinstance(item.get("segments"), list):
+            seg_prompts = [str(s.get("prompt") or "").strip() for s in item["segments"] if isinstance(s, dict) and str(s.get("prompt") or "").strip()]
+            brief = "\n\n".join(seg_prompts)
         if not title or not brief:
             continue
+
         source_provider = str(item.get("source_provider") or "muse_hook").strip() or "muse_hook"
-        if source_provider == "muse_hook":
+        is_muse = source_provider == "muse_hook"
+        raw_item = dict(item)
+        raw_item["brief"] = brief
+        if raw_item.get("max_part_sec") is None and raw_item.get("duration_seconds") is None and raw_item.get("duration_mode") != "range":
+            raw_item["max_part_sec"] = 20 if is_muse else default_max_sec
+
+        try:
+            norm, warnings = creative.parse_and_validate_creative_payload(
+                raw_item,
+                is_muse=is_muse,
+                existing_jobs=existing_jobs,
+            )
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+        if is_muse:
             mode = "muse_hook"
-            max_part = muse.duration(max(10, min(60, int(item.get("max_part_sec") or 20))))
+            max_part = muse.duration(norm["max_part_sec"]) if norm["duration_mode"] == "exact" else norm["max_part_sec"]
         else:
             src = db.get_video_source(source_provider)
             mode = "external_dropin" if (src and src.get("kind") == "flow_dropin") else "auto_code"
-            max_part = max(15, min(90, int(item.get("max_part_sec") or default_max_sec)))
+            max_part = max(15, min(90, int(norm["max_part_sec"])))
+
         plats = item.get("platforms") if isinstance(item.get("platforms"), list) and item.get("platforms") else default_plats
         target_accs = item.get("target_account_ids") if isinstance(item.get("target_account_ids"), list) else []
 
@@ -2735,7 +3071,21 @@ async def api_intake_ideas(request: Request):
             source_provider=source_provider,
             target_account_ids=target_accs,
             external_prompt=ext_prompt,
+            duration_mode=norm["duration_mode"],
+            duration_target_seconds=norm["duration_target_seconds"],
+            duration_min_seconds=norm["duration_min_seconds"],
+            duration_max_seconds=norm["duration_max_seconds"],
+            source_clip_budget=norm["source_clip_budget"],
+            regeneration_budget=norm["regeneration_budget"],
+            allow_trim=norm["allow_trim"],
+            creative_freedom=norm["creative_freedom"],
+            creative_spec=norm["creative_spec"],
+            creative_format=norm["creative_format"],
+            series_id=norm["series_id"],
+            experiment_id=norm["experiment_id"],
+            parent_job_id=norm["parent_job_id"],
         )
+        existing_jobs.append(job)
         db.append_job_log(job["id"], "INTAKE", f"Pushed via AI Intake API ({len(saved_paths)} image(s))")
         dj = _decorate_job(job)
         created_jobs.append({
@@ -2743,6 +3093,11 @@ async def api_intake_ideas(request: Request):
             "title": dj["title"],
             "status": dj["status"],
             "max_part_sec": dj["max_part_sec"],
+            "duration_mode": dj["duration_mode"],
+            "creative_freedom": dj["creative_freedom"],
+            "source_clip_budget": dj.get("source_clip_budget"),
+            "regeneration_budget": dj.get("regeneration_budget", 0),
+            "validation_warnings": warnings,
             "image_count": len(saved_paths),
             "image_urls": dj["image_urls"],
         })
@@ -2782,11 +3137,46 @@ async def api_intake_upload(
     max_part_sec: int = Form(20),
     source_provider: str = Form("muse_hook"),
     auto_run: bool = Form(False),
+    duration_mode: str | None = Form(None),
+    duration_target_seconds: int | None = Form(None),
+    duration_min_seconds: int | None = Form(None),
+    duration_max_seconds: int | None = Form(None),
+    source_clip_budget: int | None = Form(None),
+    regeneration_budget: int | None = Form(None),
+    allow_trim: bool | None = Form(None),
+    creative_freedom: str | None = Form(None),
+    creative_spec_json: str | None = Form(None),
+    allow_rule_conflicts: bool = Form(False),
     images: list[UploadFile] = File(default=[]),
 ):
     """Multipart alternative for AI/CLI tools pushing binary local image files directly."""
+    _assert_no_memory_conflicts(allow_conflicts=allow_rule_conflicts)
     batch = _resolve_intake_batch(batch_id or None, batch_name or None)
     is_muse = source_provider == "muse_hook"
+
+    raw_creative = _merge_form_creative_payload(
+        brief=brief.strip(),
+        max_part_sec=max_part_sec,
+        duration_mode=duration_mode,
+        duration_target_seconds=duration_target_seconds,
+        duration_min_seconds=duration_min_seconds,
+        duration_max_seconds=duration_max_seconds,
+        source_clip_budget=source_clip_budget,
+        regeneration_budget=regeneration_budget,
+        allow_trim=allow_trim,
+        creative_freedom=creative_freedom,
+        creative_spec_json=creative_spec_json,
+    )
+    existing_for_dup = db.list_jobs() if raw_creative.get("creative") else None
+    try:
+        norm, warnings = creative.parse_and_validate_creative_payload(
+            raw_creative,
+            is_muse=is_muse,
+            existing_jobs=existing_for_dup,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
     saved_paths: list[str] = []
     if images:
         for idx, up in enumerate(images[:8]):
@@ -2801,11 +3191,11 @@ async def api_intake_upload(
     plats = settings.get("default_platforms") or ["youtube_shorts", "tiktok"]
     if is_muse:
         mode = "muse_hook"
-        final_sec = muse.duration(int(max_part_sec))
+        final_sec = muse.duration(norm["max_part_sec"]) if norm["duration_mode"] == "exact" else norm["max_part_sec"]
     else:
         src = db.get_video_source(source_provider)
         mode = "external_dropin" if (src and src.get("kind") == "flow_dropin") else "auto_code"
-        final_sec = max(15, min(90, int(max_part_sec)))
+        final_sec = max(15, min(90, int(norm["max_part_sec"])))
     ext_prompt = build_external_video_prompt(title.strip(), brief.strip(), final_sec)
     job = db.create_job(
         batch_id=batch["id"],
@@ -2817,6 +3207,19 @@ async def api_intake_upload(
         source_mode=mode,
         source_provider=source_provider,
         external_prompt=ext_prompt,
+        duration_mode=norm["duration_mode"],
+        duration_target_seconds=norm["duration_target_seconds"],
+        duration_min_seconds=norm["duration_min_seconds"],
+        duration_max_seconds=norm["duration_max_seconds"],
+        source_clip_budget=norm["source_clip_budget"],
+        regeneration_budget=norm["regeneration_budget"],
+        allow_trim=norm["allow_trim"],
+        creative_freedom=norm["creative_freedom"],
+        creative_spec=norm["creative_spec"],
+        creative_format=norm["creative_format"],
+        series_id=norm["series_id"],
+        experiment_id=norm["experiment_id"],
+        parent_job_id=norm["parent_job_id"],
     )
     db.append_job_log(job["id"], "INTAKE", f"Pushed via AI Intake Upload ({len(saved_paths)} image(s))")
 
@@ -2839,6 +3242,9 @@ async def api_intake_upload(
             "id": dj["id"],
             "title": dj["title"],
             "status": dj["status"],
+            "duration_mode": dj["duration_mode"],
+            "creative_freedom": dj["creative_freedom"],
+            "validation_warnings": warnings,
             "image_count": len(saved_paths),
             "image_urls": dj["image_urls"],
         },
@@ -2890,11 +3296,35 @@ def api_intake_openapi():
                                             "type": "array",
                                             "items": {
                                                 "type": "object",
-                                                "required": ["title", "brief"],
+                                                "required": ["title"],
                                                 "properties": {
                                                     "title": {"type": "string"},
                                                     "brief": {"type": "string"},
-                                                    "max_part_sec": {"type": "integer", "default": 45},
+                                                    "max_part_sec": {"type": "integer", "default": 26},
+                                                    "duration_mode": {"type": "string", "enum": ["exact", "range"], "default": "exact"},
+                                                    "duration_target_seconds": {"type": "integer"},
+                                                    "duration_min_seconds": {"type": "integer"},
+                                                    "duration_max_seconds": {"type": "integer"},
+                                                    "source_clip_budget": {"type": "integer"},
+                                                    "regeneration_budget": {"type": "integer", "default": 0},
+                                                    "allow_trim": {"type": "boolean"},
+                                                    "creative_freedom": {"type": "string", "enum": ["strict", "balanced", "high"], "default": "strict"},
+                                                    "must_keep": {"type": "array", "items": {"type": "string"}},
+                                                    "can_change": {"type": "array", "items": {"type": "string"}},
+                                                    "avoid": {"type": "array", "items": {"type": "string"}},
+                                                    "creative": {"type": "object"},
+                                                    "segments": {"type": "array", "items": {"type": "object"}},
+                                                    "character_bible": {"type": "object"},
+                                                    "set_bible": {"type": "object"},
+                                                    "captions": {"type": "object"},
+                                                    "audio": {"type": "object"},
+                                                    "rights": {"type": "object"},
+                                                    "disclosure": {"type": "object"},
+                                                    "experiment_id": {"type": "string"},
+                                                    "hypothesis": {"type": "string"},
+                                                    "variant_id": {"type": "string"},
+                                                    "changed_variable": {"type": "string"},
+                                                    "parent_job_id": {"type": "string"},
                                                     "images": {
                                                         "type": "array",
                                                         "items": {
@@ -3147,4 +3577,464 @@ def api_notify_ai_account_renewals():
         )
     ok = any(r.get("ok") for r in results.values())
     return {"ok": ok, "message": msg, "channels": results}
+
+
+# --- P2: Publications, Time-Series Analytics Snapshots & Controlled Experiments ---
+
+class PublicationCreateReq(BaseModel):
+    job_id: str = Field(min_length=1, max_length=128)
+    platform: str = Field(min_length=1, max_length=64)
+    account_id: str | None = Field(default=None, max_length=128)
+    publish_task_id: str | None = Field(default=None, max_length=128)
+    post_id: str | None = Field(default=None, max_length=200)
+    post_url: str | None = Field(default=None, max_length=1000)
+    published_at: str | None = Field(default=None, max_length=64)
+    caption: str = Field(default="", max_length=4000)
+    disclosure_enabled: bool | None = None
+    disclosure: dict[str, Any] | None = None
+
+
+@app.post("/api/publications")
+def api_create_publication(req: PublicationCreateReq):
+    job = db.get_job(req.job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    job_disc = job.get("disclosure") if isinstance(job.get("disclosure"), dict) else None
+    disc = req.disclosure if req.disclosure is not None else job_disc
+    if req.disclosure_enabled is not None:
+        disc_enabled = bool(req.disclosure_enabled)
+    elif disc:
+        disc_enabled = bool(disc.get("platform_label_required") or disc.get("ai_generated"))
+    else:
+        disc_enabled = False
+    pub = db.create_publication(
+        job_id=req.job_id,
+        publish_task_id=req.publish_task_id,
+        platform=req.platform,
+        account_id=req.account_id,
+        post_id=req.post_id,
+        post_url=req.post_url,
+        published_at=req.published_at,
+        caption=req.caption,
+        disclosure_enabled=disc_enabled,
+        disclosure=disc,
+    )
+    return {"ok": True, "publication": pub}
+
+
+@app.get("/api/publications")
+def api_list_publications(
+    job_id: str | None = None,
+    platform: str | None = None,
+    account_id: str | None = None,
+):
+    return {"publications": db.list_publications(job_id=job_id, platform=platform, account_id=account_id)}
+
+
+@app.get("/api/jobs/{job_id}/publications")
+def api_list_job_publications(job_id: str):
+    if not db.get_job(job_id):
+        raise HTTPException(404, "Job not found")
+    return {"publications": db.list_publications(job_id=job_id)}
+
+
+class AnalyticsSnapshotCreateReq(BaseModel):
+    job_id: str | None = Field(default=None, max_length=128)
+    publication_id: str | None = Field(default=None, max_length=128)
+    platform: str = Field(default="", max_length=64)
+    account_id: str | None = Field(default=None, max_length=128)
+    window_label: str = Field(default="custom", max_length=32)  # 24h | 72h | 7d | custom
+    captured_at: str | None = Field(default=None, max_length=64)
+    views: int = Field(default=0, ge=0)
+    unique_viewers: int | None = Field(default=None, ge=0)
+    avg_view_duration_sec: float | None = Field(default=None, ge=0)
+    completion_rate: float | None = Field(default=None, ge=0, le=100)
+    likes: int = Field(default=0, ge=0)
+    comments: int = Field(default=0, ge=0)
+    shares: int = Field(default=0, ge=0)
+    saves: int = Field(default=0, ge=0)
+    follows: int = Field(default=0, ge=0)
+    traffic_source: dict[str, Any] = Field(default_factory=dict)
+    retention_curve: list[creative.RetentionPoint] = Field(default_factory=list, max_length=300)
+    biggest_drop_second: float | None = Field(default=None, ge=0)
+    biggest_drop_beat: str | None = Field(default=None, max_length=64)
+    raw_metrics: dict[str, Any] = Field(default_factory=dict)
+
+
+def _save_analytics_snapshot_for_job(job_id: str, req: AnalyticsSnapshotCreateReq) -> dict[str, Any]:
+    job = db.get_job(job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    win = (req.window_label or "custom").strip().lower()
+    if win not in creative.ANALYTICS_WINDOWS:
+        raise HTTPException(422, "window_label phải là '24h', '72h', '7d' hoặc 'custom'")
+
+    pub = db.get_publication(req.publication_id) if req.publication_id else None
+    if req.publication_id and not pub:
+        raise HTTPException(404, "Publication not found")
+
+    platform = req.platform.strip() or (pub.get("platform") if pub else "") or ((job.get("creative") or {}).get("platform") if isinstance(job.get("creative"), dict) else "") or ""
+    account_id = req.account_id or (pub.get("account_id") if pub else None)
+
+    # Normalize completion_rate to 0..100 if given as 0..1 ratio
+    comp_rate = req.completion_rate
+    if comp_rate is not None and 0.0 < comp_rate <= 1.0:
+        comp_rate = round(comp_rate * 100.0, 2)
+
+    curve_dicts = [p.model_dump(exclude_none=True) for p in req.retention_curve]
+    beat_timings = None
+    qa_rep = job.get("qa_report")
+    if isinstance(qa_rep, dict) and isinstance(qa_rep.get("creative_report"), dict):
+        beat_timings = qa_rep["creative_report"].get("beat_timings")
+    drop_info = creative.analyze_retention_drop(
+        curve_dicts,
+        beat_timings=beat_timings,
+        segments=job.get("segments") if isinstance(job.get("segments"), list) else None,
+    )
+    drop_sec = req.biggest_drop_second if req.biggest_drop_second is not None else drop_info["biggest_drop_second"]
+    drop_beat = req.biggest_drop_beat or drop_info["biggest_drop_beat"]
+    drop_delta = drop_info["biggest_drop_delta"]
+
+    snap = db.create_analytics_snapshot(
+        job_id=job_id,
+        publication_id=req.publication_id,
+        platform=platform,
+        account_id=account_id,
+        window_label=win,
+        captured_at=req.captured_at,
+        views=req.views,
+        unique_viewers=req.unique_viewers,
+        avg_view_duration_sec=req.avg_view_duration_sec,
+        completion_rate=comp_rate,
+        likes=req.likes,
+        comments=req.comments,
+        shares=req.shares,
+        saves=req.saves,
+        follows=req.follows,
+        traffic_source=req.traffic_source,
+        retention_curve=curve_dicts,
+        biggest_drop_second=drop_sec,
+        biggest_drop_beat=drop_beat,
+        biggest_drop_delta=drop_delta,
+        raw_metrics=req.raw_metrics,
+    )
+    snap["rates_per_1k"] = creative.compute_snapshot_rates(snap)
+    return snap
+
+
+@app.post("/api/analytics/snapshots")
+def api_create_analytics_snapshot(req: AnalyticsSnapshotCreateReq):
+    if not (req.job_id or "").strip():
+        raise HTTPException(422, "job_id is required")
+    snap = _save_analytics_snapshot_for_job(req.job_id.strip(), req)
+    return {"ok": True, "snapshot": snap}
+
+
+@app.post("/api/jobs/{job_id}/analytics")
+def api_create_job_analytics_snapshot(job_id: str, req: AnalyticsSnapshotCreateReq):
+    snap = _save_analytics_snapshot_for_job(job_id, req)
+    return {"ok": True, "snapshot": snap}
+
+
+@app.get("/api/jobs/{job_id}/analytics")
+def api_get_job_analytics(job_id: str, window_label: str | None = None):
+    job = db.get_job(job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    snaps = db.list_analytics_snapshots(job_id=job_id, window_label=window_label)
+    for s in snaps:
+        s["rates_per_1k"] = creative.compute_snapshot_rates(s)
+    pubs = db.list_publications(job_id=job_id)
+    latest = snaps[-1] if snaps else None
+    bench_snaps = db.list_benchmark_snapshots(
+        account_id=latest.get("account_id") if latest else None,
+        platform=latest.get("platform") if latest and latest.get("platform") else None,
+        creative_format=job.get("creative_format"),
+        window_label=latest.get("window_label") if latest and latest.get("window_label") != "custom" else None,
+        exclude_job_id=job_id,
+    )
+    if not bench_snaps and latest and latest.get("window_label") != "custom":
+        bench_snaps = db.list_benchmark_snapshots(
+            account_id=latest.get("account_id"),
+            platform=latest.get("platform") or None,
+            creative_format=job.get("creative_format"),
+            window_label=None,
+            exclude_job_id=job_id,
+        )
+    benchmarks = creative.compute_median_benchmarks(bench_snaps)
+    feedback = creative.build_data_driven_feedback(latest, benchmarks)
+    return {
+        "job_id": job_id,
+        "creative_format": job.get("creative_format"),
+        "publications": pubs,
+        "snapshots": snaps,
+        "benchmarks": benchmarks,
+        "feedback": feedback,
+    }
+
+
+@app.get("/api/experiments")
+def api_list_experiments():
+    jobs = db.list_jobs()
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for j in jobs:
+        eid = (j.get("experiment_id") or "").strip()
+        if eid:
+            grouped.setdefault(eid, []).append(j)
+    experiments = []
+    for eid, ejobs in grouped.items():
+        experiments.append({
+            "experiment_id": eid,
+            "job_count": len(ejobs),
+            "formats": sorted({j.get("creative_format") or "other" for j in ejobs}),
+            "variants": [
+                {
+                    "job_id": j["id"],
+                    "title": j["title"],
+                    "status": j["status"],
+                    "variant_id": (j.get("experiment") or {}).get("variant_id"),
+                    "changed_variable": (j.get("experiment") or {}).get("changed_variable"),
+                    "hypothesis": (j.get("experiment") or {}).get("hypothesis"),
+                    "parent_job_id": j.get("parent_job_id"),
+                }
+                for j in ejobs
+            ],
+        })
+    return {"experiments": experiments, "plans": db.list_experiment_plans()}
+
+
+class ExperimentPlanHypothesis(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    hypothesis: str = Field(min_length=1, max_length=600)
+    changed_variable: str = Field(default="hook", max_length=128)
+    hook_type: str = Field(default="impossible", max_length=64)
+    open_loop: str = Field(default="", max_length=400)
+    payoff: str = Field(default="", max_length=500)
+    brief: str = Field(default="", max_length=4000)
+    segments: list[dict[str, Any]] | None = None
+
+
+class ExperimentPlanFormat(BaseModel):
+    format: str = Field(min_length=1, max_length=64)
+    hypotheses: list[ExperimentPlanHypothesis] = Field(min_length=1, max_length=10)
+
+
+class ExperimentPlanCreateReq(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    account_id: str | None = None
+    platform: str = Field(default="multi", max_length=64)
+    evaluation_window_hours: int = Field(default=72, ge=24, le=168)
+    duration_min_seconds: int = Field(default=20, ge=10, le=30)
+    duration_max_seconds: int = Field(default=30, ge=15, le=45)
+    regeneration_budget: int = Field(default=1, ge=0, le=3)
+    creative_freedom: str = Field(default="balanced", max_length=32)
+    auto_create_jobs: bool = True
+    formats: list[ExperimentPlanFormat] = Field(min_length=1, max_length=6)
+
+
+@app.post("/api/experiments/plans")
+def api_create_experiment_plan(req: ExperimentPlanCreateReq):
+    if req.duration_min_seconds > req.duration_max_seconds:
+        raise HTTPException(422, "duration_min_seconds must be <= duration_max_seconds")
+    if req.auto_create_jobs:
+        _assert_no_memory_conflicts()
+    batch = db.create_batch(f"Test Plan: {req.name.strip()}") if req.auto_create_jobs else None
+    plan_id_placeholder = db.new_id("exp")
+    created_job_ids: list[str] = []
+    format_jobs: dict[str, list[str]] = {}
+
+    if req.auto_create_jobs and batch:
+        for fmt_spec in req.formats:
+            fmt_name = fmt_spec.format.strip().lower()
+            if fmt_name not in creative.CREATIVE_FORMATS:
+                raise HTTPException(422, f"Unsupported format: {fmt_name}")
+            format_jobs[fmt_name] = []
+            for idx, hyp in enumerate(fmt_spec.hypotheses, 1):
+                brief_text = (hyp.brief or "").strip() or (
+                    f"Hook ({hyp.hook_type}): {hyp.open_loop or hyp.hypothesis}\n\n"
+                    f"Escalation: Build tension cleanly with 1-2 clear physical actions.\n\n"
+                    f"Payoff: {hyp.payoff or 'Clear unexpected payoff.'}"
+                )
+                raw_item: dict[str, Any] = {
+                    "brief": brief_text,
+                    "duration_mode": "range",
+                    "duration_min_seconds": req.duration_min_seconds,
+                    "duration_max_seconds": req.duration_max_seconds,
+                    "duration_target_seconds": (req.duration_min_seconds + req.duration_max_seconds) // 2,
+                    "source_clip_budget": max(2, min(3, (req.duration_max_seconds + 9) // 10)),
+                    "regeneration_budget": req.regeneration_budget,
+                    "allow_trim": True,
+                    "creative_freedom": req.creative_freedom,
+                    "creative": {
+                        "format": fmt_name,
+                        "platform": req.platform,
+                        "hook_type": hyp.hook_type if hyp.hook_type in creative.HOOK_TYPES else "other",
+                        "open_loop": hyp.open_loop or hyp.hypothesis,
+                        "payoff": hyp.payoff or "Clear payoff matching the open loop",
+                    },
+                    "experiment": {
+                        "experiment_id": plan_id_placeholder,
+                        "hypothesis": hyp.hypothesis,
+                        "variant_id": f"{fmt_name}_v{idx}",
+                        "changed_variable": hyp.changed_variable,
+                    },
+                }
+                if hyp.segments:
+                    raw_item["segments"] = hyp.segments
+                try:
+                    norm, _ = creative.parse_and_validate_creative_payload(raw_item, is_muse=True)
+                except ValueError as exc:
+                    raise HTTPException(422, str(exc)) from exc
+                job = db.create_job(
+                    batch_id=batch["id"],
+                    title=hyp.title.strip(),
+                    brief=brief_text,
+                    image_paths=[],
+                    platforms=[req.platform] if req.platform != "multi" else ["youtube_shorts", "tiktok"],
+                    max_part_sec=norm["max_part_sec"],
+                    source_mode="muse_hook",
+                    source_provider="muse_hook",
+                    duration_mode=norm["duration_mode"],
+                    duration_target_seconds=norm["duration_target_seconds"],
+                    duration_min_seconds=norm["duration_min_seconds"],
+                    duration_max_seconds=norm["duration_max_seconds"],
+                    source_clip_budget=norm["source_clip_budget"],
+                    regeneration_budget=norm["regeneration_budget"],
+                    allow_trim=norm["allow_trim"],
+                    creative_freedom=norm["creative_freedom"],
+                    creative_spec=norm["creative_spec"],
+                    creative_format=fmt_name,
+                    experiment_id=plan_id_placeholder,
+                )
+                created_job_ids.append(job["id"])
+                format_jobs[fmt_name].append(job["id"])
+
+    plan = db.create_experiment_plan(
+        name=req.name.strip(),
+        batch_id=batch["id"] if batch else None,
+        account_id=req.account_id,
+        platform=req.platform,
+        evaluation_window_hours=req.evaluation_window_hours,
+        status="RUNNING" if created_job_ids else "PLANNED",
+        config={
+            "experiment_id": plan_id_placeholder,
+            "duration_min_seconds": req.duration_min_seconds,
+            "duration_max_seconds": req.duration_max_seconds,
+            "creative_freedom": req.creative_freedom,
+            "formats": [f.model_dump() for f in req.formats],
+            "format_jobs": format_jobs,
+            "job_ids": created_job_ids,
+        },
+    )
+    return {"ok": True, "plan": plan, "batch_id": batch["id"] if batch else None, "created_job_ids": created_job_ids}
+
+
+@app.get("/api/experiments/plans")
+def api_list_experiment_plans():
+    return {"plans": db.list_experiment_plans()}
+
+
+@app.get("/api/experiments/plans/{plan_id}/evaluate")
+def api_evaluate_experiment_plan(plan_id: str, window_label: str = "72h"):
+    plan = db.get_experiment_plan(plan_id)
+    if not plan:
+        raise HTTPException(404, "Experiment plan not found")
+    cfg = plan.get("config") or {}
+    exp_id = cfg.get("experiment_id")
+    plan_jobs = db.list_jobs_by_experiment(exp_id) if exp_id else []
+    if not plan_jobs and cfg.get("job_ids"):
+        plan_jobs = [j for jid in cfg["job_ids"] if (j := db.get_job(jid))]
+
+    # Collect target-window (e.g. 72h) or latest snapshot for each job
+    job_snaps: dict[str, dict[str, Any]] = {}
+    for j in plan_jobs:
+        snaps = db.list_analytics_snapshots(job_id=j["id"])
+        preferred = [s for s in snaps if s.get("window_label") == window_label.lower()]
+        chosen = preferred[-1] if preferred else (snaps[-1] if snaps else None)
+        if chosen:
+            chosen["rates_per_1k"] = creative.compute_snapshot_rates(chosen)
+            job_snaps[j["id"]] = chosen
+
+    # Channel baseline median: prefer channel history if account_id given, else plan-wide observed snapshots
+    channel_snaps = db.list_benchmark_snapshots(
+        account_id=plan.get("account_id"),
+        platform=plan.get("platform") if plan.get("platform") and plan.get("platform") != "multi" else None,
+        window_label=window_label.lower() if window_label.lower() != "custom" else None,
+    )
+    baseline_pool = channel_snaps if len(channel_snaps) >= 2 else list(job_snaps.values())
+    channel_median = creative.compute_median_benchmarks(baseline_pool)
+
+    by_format: dict[str, list[dict[str, Any]]] = {}
+    for j in plan_jobs:
+        fmt = j.get("creative_format") or "other"
+        by_format.setdefault(fmt, []).append(j)
+
+    format_results: list[dict[str, Any]] = []
+    for fmt, fjobs in by_format.items():
+        fsnaps = [job_snaps[j["id"]] for j in fjobs if j["id"] in job_snaps]
+        fmed = creative.compute_median_benchmarks(fsnaps)
+        # Multi-metric scoring vs channel median (NOT views-only!)
+        checks = []
+        for metric_key in (
+            "median_avg_view_duration_sec",
+            "median_completion_rate",
+            "median_shares_per_1k",
+            "median_saves_per_1k",
+            "median_follows_per_1k",
+        ):
+            fv = fmed.get(metric_key)
+            cv = channel_median.get(metric_key)
+            if fv is not None and cv is not None and cv > 0:
+                checks.append(fv >= cv)
+        if not fsnaps:
+            recommendation = "awaiting_72h_data"
+        elif checks and sum(checks) >= max(1, (len(checks) + 1) // 2):
+            recommendation = "keep_and_scale"
+        elif checks and sum(checks) >= 1:
+            recommendation = "iterate"
+        else:
+            recommendation = "pause" if checks else "insufficient_benchmark_data"
+
+        format_results.append({
+            "format": fmt,
+            "job_count": len(fjobs),
+            "measured_count": len(fsnaps),
+            "format_medians": fmed,
+            "signals_above_channel_median": sum(checks),
+            "signals_compared": len(checks),
+            "recommendation": recommendation,
+        })
+
+    return {
+        "plan_id": plan_id,
+        "name": plan["name"],
+        "evaluation_window_hours": plan["evaluation_window_hours"],
+        "window_label": window_label,
+        "channel_median": channel_median,
+        "formats": format_results,
+    }
+
+
+@app.get("/api/experiments/{experiment_id}")
+def api_get_experiment(experiment_id: str):
+    ejobs = db.list_jobs_by_experiment(experiment_id)
+    if not ejobs:
+        raise HTTPException(404, "Experiment not found")
+    variants = []
+    for j in ejobs:
+        snaps = db.list_analytics_snapshots(job_id=j["id"])
+        latest = snaps[-1] if snaps else None
+        if latest:
+            latest["rates_per_1k"] = creative.compute_snapshot_rates(latest)
+        variants.append({
+            "job_id": j["id"],
+            "title": j["title"],
+            "status": j["status"],
+            "creative_format": j.get("creative_format"),
+            "experiment": j.get("experiment") or {},
+            "latest_analytics": latest,
+            "snapshot_count": len(snaps),
+        })
+    return {"experiment_id": experiment_id, "variants": variants}
+
 

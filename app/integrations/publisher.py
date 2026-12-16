@@ -121,6 +121,7 @@ def build_channel_metadata(
     language: str = "en",
     video_type: str = "silent_game",
     account: dict[str, Any] | None = None,
+    creative: dict[str, Any] | None = None,
 ) -> tuple[str, str]:
     title, caption = build_english_metadata(
         job_title=job_title,
@@ -130,6 +131,7 @@ def build_channel_metadata(
         cta_text=cta_text,
         language=language,
         video_type=video_type,
+        creative=creative,
     )
     creds = (account.get("credentials") or {}) if account else {}
     tmpl = str(creds.get("default_caption_template") or "").strip()
@@ -183,9 +185,12 @@ def build_english_metadata(
     cta_text: str | None,
     language: str = "en",
     video_type: str = "silent_game",
+    creative: dict[str, Any] | None = None,
 ) -> tuple[str, str]:
     is_vi = str(language or "en").lower().startswith("vi")
     is_vo = str(video_type or "silent_game").lower() == "voiceover"
+    creative_fmt = str((creative or {}).get("format") or "").strip().lower()
+    is_non_versus_creative = bool(creative_fmt) and creative_fmt != "fictional_versus"
 
     if is_vi:
         base_vi = re.sub(r"\s+", " ", (job_title or "Video ngắn")).strip() or "Video ngắn"
@@ -206,14 +211,26 @@ def build_english_metadata(
                 )
         else:
             title = f"{base_vi} #Shorts"
+            comment_prompt = str((creative or {}).get("comment_prompt") or "").strip()
+            body_line = comment_prompt if comment_prompt else "Xem đến cuối nhé!"
             caption = (
                 f"{base_vi}\n"
-                f"Xem đến cuối và bình luận cảm nhận của bạn nhé!\n"
+                f"{body_line}\n"
                 f"#shorts #reels #tiktok #vietnam #xuhuong"
             )
         return title[:95], caption
 
     base = _ascii_clean(job_title)
+    if is_non_versus_creative:
+        title = f"{base} #Shorts" if total_parts <= 1 else f"{base} (Part {part_index}/{total_parts}) #Shorts"
+        comment_prompt = str((creative or {}).get("comment_prompt") or "").strip()
+        hook_line = str((creative or {}).get("open_loop") or (creative or {}).get("audience_promise") or base).strip()
+        parts_lines = [hook_line]
+        if comment_prompt:
+            parts_lines.append(comment_prompt)
+        parts_lines.append("#shorts #reels #creative #viral")
+        return title[:95], "\n".join(parts_lines)
+
     if is_vo:
         if total_parts > 1:
             title = f"{base} (Part {part_index}/{total_parts}) #Shorts"
