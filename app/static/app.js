@@ -4519,10 +4519,10 @@ Caption deterministic bằng FFmpeg chỉ khi có text rõ ràng và không xung
 8. VIDEO VÀ FFMPEG
 
 - Muse Video mỗi source clip khoảng 10 giây; không giả định duration/aspect/resolution parameter, Extend Video hay video đầu vào.
-- Prompt tiếng Anh điện ảnh: 1-2 hành động vật lý rõ ràng/source clip, hook 0-2 giây ở beat đầu, exactly 9:16 aspect ratio, vertical 720x1280, mô tả cố định nhân vật/trang phục/bối cảnh/góc máy/phong cách. Dùng mô tả khẳng định, bỏ danh sách cấm dài.
+- Prompt tiếng Anh điện ảnh: 1-2 hành động vật lý rõ ràng/source clip, hook 0-2 giây ở beat đầu, exactly 9:16 aspect ratio, vertical 720x1280, mô tả cố định nhân vật/trang phục/bối cảnh/góc máy/phong cách. Dùng mô tả khẳng định, bỏ danh sách cấm dài. Source khoảng 10 giây không ép beat 10 giây: khi target_seconds ngắn hơn, hành động đã diễn ra ngay frame đầu, không intro/establishing shot/chờ, hành động chính và payoff hoàn tất trong target_seconds; phần dư chỉ để chọn cửa sổ khi dựng.
 - Generate tuần tự theo segments nếu có; nếu không, chia prompt tổng thành đoạn nối tiếp.
 - FFmpeg hard cut hình, chỉ crossfade âm thanh 0,08 giây, chuẩn hoá loudness/sample rate, không kéo méo nguồn gần đúng như 704x1248. Một MP4 720x1280, 24fps, H.264+AAC.
-- Exact ±0,15 giây. Range+allow_trim: trim từng source clip theo beat, tổng phải trong min-max; audio ngắn pad theo beat để không lệch tiếng.
+- Exact ±0,15 giây. Range+allow_trim: helper phải hỗ trợ trim start offset + độ dài cho từng source clip (ví dụ --trim-starts và --trim-seconds), mặc định start 0 để tương thích ngược, từ chối start âm hoặc start+duration vượt source. Sau generate, worker xem frame mẫu từng source và chọn cửa sổ chứa trọn hành động/payoff trong min/max beat và range tổng, không cắt mù từ giây 0; audio ngắn pad theo beat để không lệch tiếng. Không cửa sổ hợp lệ nào chứa hành động thì dùng regeneration còn ngân sách nếu phù hợp hoặc ghi QA trung thực.
 - File ghép hỏng/thiếu moov thì ghép lại từ segment gốc, không generate lại.
 - Muse Video 403 quốc gia/khu vực là FAILED, không retry và không gọi là quota. Hết quota thật mới QUOTA_EXCEEDED.
 
@@ -4569,7 +4569,7 @@ Test synthetic/mock không tốn quota:
 - Hook 60 giây: batch mới, cùng batch im lặng, batch khác, re-wake sau 3 giờ, live false xóa state, dry-run không ghi, JSON sai/thiếu batch/lỗi request im lặng.
 - Ảnh: host private bị chặn, ngoại lệ backend đúng prefix, redirect sai bị chặn, file không phải ảnh bị chặn.
 - Contract: job cũ, range+balanced, source+regeneration không vượt 6, field sai fallback, result_schema_version/supports_creative_report/capabilities, alias cũ, creative_report không cờ bị từ chối.
-- FFmpeg exact, range+trim, ngoài range bị từ chối, caption tiếng Việt, QA 5 frame.
+- FFmpeg exact, range+trim từ đầu, range+trim offset chọn đúng đoạn sau, start âm/start+duration vượt source/ngoài range bị từ chối, caption tiếng Việt, QA 5 frame.
 - Monitor: khỏe, pending, log cũ, HTTP 500, JSON sai, 429 mới/đã biết/hồi phục, sự cố thu hẹp, lỗi mới.
 - Email: chỉ kiểm tra cấu hình/tài khoản, không gửi test.
 
