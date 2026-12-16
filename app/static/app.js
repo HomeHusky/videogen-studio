@@ -360,7 +360,9 @@ dropzone.addEventListener("drop", e => addFiles(e.dataTransfer.files));
 // Data Sync (single-flight with coalescing so polls never overlap or race)
 let _refreshInFlight = null;
 let _refreshPending = false;
+let reviewVideoSyncRevision = 0;
 async function _doRefreshAll() {
+  const previewRevision = reviewVideoSyncRevision;
   try {
     const [bRes, jRes, pRes, sRes, vsRes, saRes, agRes, memRes, aiAccRes] = await Promise.all([
       api("/api/batches"),
@@ -376,7 +378,13 @@ async function _doRefreshAll() {
     state.batches = bRes.batches || [];
     state.jobs = jRes.jobs || [];
     state.publishTasks = pRes.tasks || [];
+    const hadReviewVideoSync = reviewVideoSyncEnabled();
     state.settings = sRes || {};
+    if (previewRevision !== reviewVideoSyncRevision) {
+      state.settings.review_video_sync_enabled = hadReviewVideoSync;
+    }
+    updateReviewVideoSyncControl();
+    if (hadReviewVideoSync && !reviewVideoSyncEnabled()) stopReviewVideoPlayback();
     updateMuseControls(state.settings);
     state.videoSources = vsRes.sources || [];
     state.socialAccounts = saRes.accounts || [];
@@ -1247,6 +1255,38 @@ function setReviewTypeFilter(filter, btnEl) {
   renderReviewList();
 }
 
+function reviewVideoSyncEnabled() {
+  return state.settings.review_video_sync_enabled !== false;
+}
+
+function googleDriveUrl(url) {
+  if (!url) return "";
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" && parsed.host === "drive.google.com" &&
+      !parsed.username && !parsed.password ? parsed.href : "";
+  } catch {
+    return "";
+  }
+}
+
+function drivePartUrl(part) {
+  const fid = part?.gdrive_file_id;
+  return googleDriveUrl(part?.gdrive_web_link) ||
+    (typeof fid === "string" && /^[A-Za-z0-9_-]+$/.test(fid)
+      ? `https://drive.google.com/file/d/${fid}/view` : "");
+}
+
+function drivePreviewCard(job, part, posterUrl) {
+  const fileUrl = drivePartUrl(part);
+  const url = fileUrl || googleDriveUrl(job.gdrive_folder_url);
+  const image = posterUrl ? `<img src="${esc(posterUrl)}" alt="" loading="lazy" />` : "";
+  const title = fileUrl ? "Xem video trên Google Drive ↗" : "Mở thư mục Google Drive ↗";
+  return url
+    ? `<a class="drive-preview" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${image}<span>${title}</span></a>`
+    : `<div class="drive-preview">${image}<span>Chưa có link Google Drive</span></div>`;
+}
+
 function renderReviewList() {
   const wrap = document.getElementById("review-list");
   let pending = state.jobs.filter(j => j.status === "PENDING_APPROVAL");
@@ -1276,12 +1316,15 @@ function renderReviewList() {
 
   const batchNameById = Object.fromEntries(state.batches.map(b => [b.id, b.name]));
   const accSig = state.socialAccounts.filter(a => a.active !== 0).map(a => `${a.id}:${a.name}`).join(",");
-  const sig = state.reviewBatchId + "::" + state.reviewTypeFilter + "::" + accSig + "::" + pending.map(j => {
+  const syncVideo = reviewVideoSyncEnabled();
+  const sig = syncVideo + "::" + state.reviewBatchId + "::" + state.reviewTypeFilter + "::" + accSig + "::" + pending.map(j => {
     const idx = state.activePartByJob[j.id] || 0;
     const fbc = (j.feedback_history || []).length;
     const ma = (j.qa_report || {}).memory_audit;
     const mas = ma ? `${ma.applied || 0}/${ma.total_active || 0}/${ma.all_passed ? 1 : 0}` : "";
-    return `${j.id}:${j.qa_report?.technical_status}:${j.qa_report?.summary_vi || ""}:${j.qa_sheet_url}:${j.title}:${j.video_type || ""}:${j.language || ""}:${j.winner || ""}:${batchNameById[j.batch_id] || ""}:${idx}:${j.qa_score}:${j.attempt || 1}:${fbc}:${mas}`;
+    const part = (j.parts || [])[idx] || (j.parts || [])[0];
+    const previewSig = syncVideo ? "" : JSON.stringify([drivePartUrl(part), j.gdrive_folder_url, j.image_urls?.[0], j.poster_url]);
+    return `${previewSig}:${j.id}:${j.qa_report?.technical_status}:${j.qa_report?.summary_vi || ""}:${j.qa_sheet_url}:${j.title}:${j.video_type || ""}:${j.language || ""}:${j.winner || ""}:${batchNameById[j.batch_id] || ""}:${idx}:${j.qa_score}:${j.attempt || 1}:${fbc}:${mas}`;
   }).join("|");
   if (wrap.dataset.sig === sig) return;
   wrap.dataset.sig = sig;
@@ -1358,7 +1401,7 @@ function renderReviewList() {
       <article class="review-item" data-review-job="${esc(j.id)}">
         <div class="player-col">
           <div class="phone-wrap" id="stage-${esc(j.id)}" data-part-id="${esc(part?.id || "")}">
-            ${part && part.video_url
+            ${!syncVideo ? drivePreviewCard(j, part, posterUrl) : part && part.video_url
               ? `<video controls playsinline webkit-playsinline preload="metadata" ${posterUrl ? `poster="${esc(posterUrl)}"` : ""} src="${part.video_url}" onerror="handleVideoFallback(this, '${esc(part.gdrive_web_link || "")}', '${esc(j.qa_sheet_url || "")}')"></video>`
               : `<div class="video-fallback" data-sync-box="${esc(part?.id || "")}" ${fbBg}>
                    <span class="btn-spinner" style="width:22px;height:22px;color:var(--brand);"></span>
@@ -1372,12 +1415,12 @@ function renderReviewList() {
                      ${!part?.gdrive_web_link ? `<button type="button" class="btn btn-primary btn-sm" onclick="requeueJob('${esc(j.id)}', this)">${ICO.requeue}<span>Render lại</span></button>` : ""}
                    </div>
                  </div>`}
-            <button type="button" class="sz-fab ${sz ? "on" : ""}" onclick="toggleSafeZone('${j.id}')">${sz ? "Ẩn 9:16" : "Safe-Zone"}</button>
+            ${syncVideo ? `<button type="button" class="sz-fab ${sz ? "on" : ""}" onclick="toggleSafeZone('${j.id}')">${sz ? "Ẩn 9:16" : "Safe-Zone"}</button>
             <div class="safezone ${sz ? "visible" : ""}">
               <div class="sz-top">TOP BAR</div>
               <div class="sz-right"></div>
               <div class="sz-bottom">CAPTION AREA</div>
-            </div>
+            </div>` : ""}
           </div>
 
           ${parts.length > 1 ? `
@@ -1431,9 +1474,9 @@ function renderReviewList() {
             <div class="quiet-links" style="margin-bottom:4px;">
               ${j.gdrive_folder_url ? `<a class="text-link" href="${esc(j.gdrive_folder_url)}" target="_blank">Mở Google Drive ↗</a>` : ""}
               ${j.qa_sheet_url ? `<button type="button" class="text-link" onclick="openSheet('${j.qa_sheet_url}')">Xem bảng frame QA</button>` : ""}
-              ${part && part.video_url
-                ? `<a class="text-link" href="${part.video_url}" download>Tải Part ${part.part_index}</a>`
-                : (part && part.gdrive_web_link ? `<a class="text-link" href="${esc(part.gdrive_web_link)}" target="_blank">Mở Part ${part.part_index} trên Drive ↗</a>` : "")}
+              ${syncVideo && part?.video_url
+                ? `<a class="text-link" href="${esc(part.video_url)}" download>Tải Part ${part.part_index}</a>`
+                : (drivePartUrl(part) ? `<a class="text-link" href="${esc(drivePartUrl(part))}" target="_blank" rel="noopener noreferrer">Mở Part ${part.part_index} trên Drive ↗</a>` : "")}
             </div>
           </details>
 
@@ -1458,6 +1501,7 @@ function renderReviewList() {
 }
 
 function updateReviewSyncLive() {
+  if (!reviewVideoSyncEnabled()) return;
   // Smoothly update % bar in-place without re-creating <video> elements of other cards,
   // and seamlessly hot-swap to playable <video> the instant sync hits 100%!
   const pending = state.jobs.filter(j => j.status === "PENDING_APPROVAL");
@@ -1504,7 +1548,7 @@ function updateReviewSyncLive() {
 let _pollTimer = null;
 let _pollMs = 3500;
 function adjustPollCadence() {
-  const needsFast = state.view === "review" && state.jobs.some(
+  const needsFast = reviewVideoSyncEnabled() && state.view === "review" && state.jobs.some(
     j => j.status === "PENDING_APPROVAL" && (j.parts || []).some(p => !p.video_url)
   );
   const targetMs = needsFast ? 1500 : 3500;
@@ -1728,7 +1772,7 @@ function _renderSchedPostCard(t, compactVideoHeader) {
 
       <div class="sched-post-actions">
         <div class="sched-manual-bar">
-          ${t.video_url ? `<a class="btn-chip primary" href="${esc(t.video_url)}" download="${esc(dlName)}">${ICO.download}<span>Tải MP4</span></a>` : (t.gdrive_web_link ? `<a class="btn-chip primary" href="${esc(t.gdrive_web_link)}" target="_blank">${ICO.ext}<span>Mở Drive</span></a>` : "")}
+          ${reviewVideoSyncEnabled() && t.video_url ? `<a class="btn-chip primary" href="${esc(t.video_url)}" download="${esc(dlName)}">${ICO.download}<span>Tải MP4</span></a>` : (drivePartUrl(t) ? `<a class="btn-chip primary" href="${esc(drivePartUrl(t))}" target="_blank" rel="noopener noreferrer">${ICO.ext}<span>Mở Drive</span></a>` : "")}
           <button type="button" class="btn-chip" onclick="copyPublishPost('${t.id}')"><span>Copy Caption + #Tag</span></button>
           ${t.status !== "PUBLISHED" ? `<button type="button" class="btn-chip primary btn-manual-done" onclick="markPublishDone('${t.id}', this)">${ICO.check}<span>Đã đăng tay</span></button>` : ""}
         </div>
@@ -1842,8 +1886,8 @@ function renderScheduleList() {
   }
 
   const selKey = Array.from(state.selectedPubIds).sort().join(",");
-  const sig = `${state.schedViewMode}::${state.pubFilter}::${state.scheduleBatchId}::${state.schedChannelFilter}::${selKey}::` + rows.map(t =>
-    `${t.id}:${t.status}:${t.scheduled_at}:${t.title || ""}:${t.caption || ""}:${t.account_id || ""}:${t.account_name || ""}:${t.platform}:${t.auto_publish_ready ? 1 : 0}:${t.video_url || ""}:${t.remote_url || ""}:${t.error_message || ""}`
+  const sig = `${reviewVideoSyncEnabled()}::${state.schedViewMode}::${state.pubFilter}::${state.scheduleBatchId}::${state.schedChannelFilter}::${selKey}::` + rows.map(t =>
+    `${t.id}:${t.status}:${t.scheduled_at}:${t.title || ""}:${t.caption || ""}:${t.account_id || ""}:${t.account_name || ""}:${t.platform}:${t.auto_publish_ready ? 1 : 0}:${t.video_url || ""}:${drivePartUrl(t)}:${t.remote_url || ""}:${t.error_message || ""}`
   ).join("|");
   if (wrap.dataset.sig === sig) return;
   wrap.dataset.sig = sig;
@@ -3032,7 +3076,10 @@ function openVideoModal(jobId, partIdx = 0) {
   ].filter(Boolean).join(" · ");
 
   const stage = document.getElementById("vm-stage");
-  if (part && part.video_url) {
+  const syncVideo = reviewVideoSyncEnabled();
+  if (!syncVideo) {
+    stage.innerHTML = drivePreviewCard(job, part, posterUrl);
+  } else if (part && part.video_url) {
     stage.innerHTML = `<video id="vm-video" controls playsinline webkit-playsinline autoplay preload="metadata" ${posterUrl ? `poster="${esc(posterUrl)}"` : ""} src="${esc(part.video_url)}"></video>`;
   } else if (part && part.drive_embed_url) {
     stage.innerHTML = `<iframe src="${esc(part.drive_embed_url)}" allow="autoplay" allowfullscreen></iframe>`;
@@ -3066,8 +3113,8 @@ function openVideoModal(jobId, partIdx = 0) {
   const acts = document.getElementById("vm-actions");
   const dlName = `${(job.title || "husveo").replace(/[^a-zA-Z0-9_-]+/g, "_")}_P${part?.part_index || 1}.mp4`;
   acts.innerHTML = [
-    part?.video_url ? `<a class="btn btn-primary btn-sm" href="${esc(part.video_url)}" download="${esc(dlName)}">${ICO.download}<span>Tải video (.mp4)</span></a>` : "",
-    part?.gdrive_web_link ? `<a class="btn btn-sm" href="${esc(part.gdrive_web_link)}" target="_blank">${ICO.ext}<span>Mở Drive</span></a>` : (job.gdrive_folder_url ? `<a class="btn btn-sm" href="${esc(job.gdrive_folder_url)}" target="_blank">${ICO.ext}<span>Thư mục Drive</span></a>` : ""),
+    syncVideo && part?.video_url ? `<a class="btn btn-primary btn-sm" href="${esc(part.video_url)}" download="${esc(dlName)}">${ICO.download}<span>Tải video (.mp4)</span></a>` : "",
+    drivePartUrl(part) ? `<a class="btn btn-sm" href="${esc(drivePartUrl(part))}" target="_blank" rel="noopener noreferrer">${ICO.ext}<span>Mở Drive</span></a>` : (googleDriveUrl(job.gdrive_folder_url) ? `<a class="btn btn-sm" href="${esc(googleDriveUrl(job.gdrive_folder_url))}" target="_blank" rel="noopener noreferrer">${ICO.ext}<span>Thư mục Drive</span></a>` : ""),
     job.qa_sheet_url ? `<button type="button" class="btn btn-sm" onclick="closeVideoModal(); openSheet('${esc(job.qa_sheet_url)}')">Frame QA</button>` : "",
   ].filter(Boolean).join("");
 
@@ -3076,7 +3123,7 @@ function openVideoModal(jobId, partIdx = 0) {
 
 function closeVideoModal() {
   const v = document.getElementById("vm-video");
-  if (v) { try { v.pause(); v.src = ""; } catch {} }
+  if (v) { try { v.pause(); v.removeAttribute("src"); v.load(); } catch {} }
   const st = document.getElementById("vm-stage");
   if (st) st.innerHTML = "";
   closeModal("video-modal");
@@ -4112,6 +4159,51 @@ function renderVoiceStudioQueue() {
 }
 
 // Settings
+let reviewVideoSyncSaving = false;
+
+function updateReviewVideoSyncControl() {
+  const toggle = document.getElementById("set-review-video-sync");
+  if (!toggle || reviewVideoSyncSaving) return;
+  toggle.checked = reviewVideoSyncEnabled();
+  toggle.disabled = false;
+}
+
+function stopReviewVideoPlayback() {
+  document.querySelectorAll("#review-list video, #vm-video").forEach(video => {
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
+  });
+  if (document.querySelector("#vm-stage video, #vm-stage iframe")) closeVideoModal();
+}
+
+async function saveReviewVideoSync(toggle) {
+  if (reviewVideoSyncSaving) return;
+  const enabled = toggle.checked;
+  reviewVideoSyncSaving = true;
+  toggle.disabled = true;
+  try {
+    const updated = await api("/api/settings/review-video-sync", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled }),
+    });
+    reviewVideoSyncRevision++;
+    state.settings.review_video_sync_enabled = updated.review_video_sync_enabled;
+    if (!reviewVideoSyncEnabled()) stopReviewVideoPlayback();
+    renderReviewList();
+    renderScheduleList();
+    adjustPollCadence();
+    toast("Đã lưu cài đặt xem trước video.");
+    await refreshAll();
+  } catch (err) {
+    toast(err.message);
+  } finally {
+    reviewVideoSyncSaving = false;
+    updateReviewVideoSyncControl();
+  }
+}
+
 function populateSettings() {
   const s = state.settings;
   document.getElementById("set-agy-model").value = s.antigravity_model || "pro";

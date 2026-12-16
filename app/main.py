@@ -2309,12 +2309,23 @@ async def api_messenger_webhook(request: Request):
     return {"ok": True}
 
 
+class ReviewVideoSyncReq(BaseModel):
+    enabled: bool = Field(strict=True)
+
+
+@app.put("/api/settings/review-video-sync")
+def api_update_review_video_sync(req: ReviewVideoSyncReq):
+    updated = db.update_settings({"review_video_sync_enabled": req.enabled})
+    return {"review_video_sync_enabled": updated["review_video_sync_enabled"]}
+
+
 @app.post("/api/settings")
 def api_update_settings(patch: dict[str, Any]):
     from app.ai_pool import parse_key_pool
     from app.integrations.nine_router import normalize_nine_router_url
 
     clean = dict(patch)
+    clean.pop("review_video_sync_enabled", None)  # Saved by the dedicated preview switch.
     # Never overwrite stored AI secret pools or 9Router password when UI sends blank inputs
     for secret_field in ("groq_api_key", "gemini_api_keys", "openrouter_api_keys", "gemini_api_key", "nine_router_password"):
         if secret_field in clean and not str(clean.get(secret_field) or "").strip():

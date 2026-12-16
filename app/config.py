@@ -86,6 +86,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "local_tts_api_key": os.getenv("LOCAL_TTS_API_KEY", ""),
     "local_tts_voice_vi": os.getenv("LOCAL_TTS_VOICE_VI", "vi-VN-HoaiMyNeural"),
     "local_tts_voice_en": os.getenv("LOCAL_TTS_VOICE_EN", "en-US-AndrewNeural"),
+    "review_video_sync_enabled": True,
     "gdrive_enabled": os.getenv("GDRIVE_ENABLED", "false").lower() == "true",
     "gdrive_folder_id": os.getenv("GDRIVE_FOLDER_ID", ""),
     "gdrive_auth_mode": os.getenv("GDRIVE_AUTH_MODE", "oauth"),  # oauth | service_account

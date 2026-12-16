@@ -563,6 +563,20 @@
         </button>
       </div>
 
+      <div class="settings-primary">
+        <div class="toggle-line">
+          <div>
+            <div id="review-video-sync-label" style="font-weight:600;font-size:13.5px;">Đồng bộ video xem trước</div>
+            <div id="review-video-sync-help" class="muted-sm">Tắt để chỉ hiện ảnh. Bấm ảnh để mở video trên Google Drive, không phát MP4 qua Render.</div>
+          </div>
+          <label class="switch">
+            <input id="set-review-video-sync" type="checkbox" role="switch" aria-labelledby="review-video-sync-label"
+              aria-describedby="review-video-sync-help" onchange="saveReviewVideoSync(this)" disabled />
+            <span class="slider"></span>
+          </label>
+        </div>
+      </div>
+
       <!-- Primary Settings Block: Muse Cloud (Multi-Account Parallel) -->
       <div class="settings-primary">
         <div class="settings-primary-head">
