@@ -114,9 +114,34 @@
       <div id="composer-band" class="composer-band">
         <div class="composer-inner">
           <form id="job-form" onsubmit="submitJob(event)">
+            <details style="margin-bottom:12px" id="director">
+              <summary style="cursor:pointer"><strong>Video-gen · Từ ý tưởng đến bản dựng</strong></summary>
+              <div class="field-row-2" style="margin:10px 0">
+                <select id="genre" onchange="document.getElementById('narrated').checked = !['comedy','game','drama'].includes(this.value)" aria-label="Thể loại">
+                  <option value="comedy">Hài động vật / không lời</option>
+                  <option value="drama">Phim ngắn</option><option value="game">Game đối kháng</option>
+                  <option value="recap">Recap Trung → Việt</option><option value="science">Khoa học</option>
+                  <option value="survival">Sinh tồn</option><option value="mystery">Bí ẩn</option>
+                  <option value="oddity">Chuyện lạ</option><option value="invention">Phát minh</option>
+                </select>
+                <select id="director-seconds" aria-label="Thời lượng">
+                  <option value="10">10 giây</option><option value="20" selected>20 giây</option><option value="30">30 giây</option><option value="40">40 giây</option><option value="50">50 giây</option><option value="60">60 giây</option>
+                </select>
+              </div>
+              <label><input type="checkbox" id="narrated"> Viết lời kể tiếng Việt để lồng tiếng sau</label>
+              <textarea id="material" rows="4" maxlength="16000" placeholder="Ý tưởng hư cấu hoặc tư liệu thực tế. Với recap, dán phụ đề hoặc diễn biến gốc, có thể dùng tiếng Trung."></textarea>
+              <button class="btn" type="button" onclick="loadPopular(this,'director-list')">Tìm trên Bilibili</button>
+              <button class="btn btn-primary" type="button" onclick="planVideo(this)">AI lên cảnh</button>
+              <div id="director-list" style="max-height:190px;overflow:auto"></div>
+            </details>
+            <div id="cut-review" hidden>
+              <p class="muted-sm" id="cut-status" role="status"></p>
+              <textarea id="narration" rows="4" aria-label="Lời kể theo cảnh"></textarea>
+              <button type="button" class="btn btn-sm" onclick="clearPlan()">Chuyển sang nhập tay</button>
+            </div>
             <div class="composer-top-grid">
               <div class="composer-title-cell">
-                <label class="field-label" for="job-title">Tên ý tưởng game</label>
+                <label class="field-label" for="job-title">Tiêu đề video</label>
                 <input id="job-title" type="text" required placeholder="VD: Blade Arena / Boss 1 vs 128" />
               </div>
               <div class="composer-opts-row">
@@ -137,8 +162,8 @@
             </div>
 
             <div style="margin-top:10px;">
-              <label class="field-label" for="job-brief">Kịch bản (viết tiếng Việt · xuất 100% tiếng Anh &amp; có bên thắng)</label>
-              <textarea id="job-brief" required placeholder="Mô tả luật chơi, đối kháng giữa các phe, cách thắng và điểm cao trào..."></textarea>
+              <label class="field-label" for="job-brief">Kịch bản hình ảnh · Mỗi clip cách nhau một dòng trống</label>
+              <textarea id="job-brief" required placeholder="Nhập kịch bản hoặc dùng công cụ lên cảnh ở trên..."></textarea>
             </div>
 
             <div id="composer-channels-wrap" style="margin-top:10px;display:none;">
@@ -240,6 +265,8 @@
             <span class="muted-sm">Chọn cách tạo hình nền cho giọng đọc</span>
           </div>
 
+          <label for="master" class="field-label">Tiếp tục từ bản hình Muse · Chọn để điền lời kể đã lưu</label>
+          <select id="master" onchange="pickMaster(this)"></select>
           <div class="voice-mode-grid" id="voice-mode-grid">
             <button type="button" class="voice-mode-btn active" data-vmode="kenburns" onclick="setVoiceVisualMode('kenburns')">
               <div class="voice-mode-name">🖼 Ảnh → Ken Burns (Chạy ngay)</div>
@@ -289,6 +316,20 @@
             </div>
           </div>
 
+          <details style="margin:12px 0">
+            <summary style="cursor:pointer">Recap Trung → Việt · Tạo lời đọc và cảnh minh họa</summary>
+            <p class="muted-sm">Xem nguồn rồi dán phụ đề hoặc ghi chú. Studio chỉ gửi phần bạn nhập cho AI, không tải video.</p>
+            <button type="button" class="btn" onclick="loadPopular(this)">Xem bảng phổ biến Bilibili</button>
+            <div id="recap-list" style="max-height:220px;overflow:auto" aria-live="polite"></div>
+            <label class="field-label" for="recap-source">Nội dung gốc tiếng Trung hoặc tiếng Việt</label>
+            <textarea id="recap-source" rows="4" maxlength="16000" placeholder="Dán nội dung có diễn biến và kết quả, tối thiểu 20 ký tự"></textarea>
+            <select id="recap-seconds" aria-label="Thời lượng mục tiêu">
+              <option value="20">20 giây</option><option value="30" selected>30 giây</option>
+              <option value="45">45 giây</option><option value="60">60 giây</option>
+            </select>
+            <button type="button" class="btn" onclick="draftRecap(this)">Viết bản nháp tiếng Việt</button>
+            <p id="recap-status" class="muted-sm" role="status"></p>
+          </details>
           <div class="field-row-2">
             <div>
               <label class="field-label" for="voice-title">Tiêu đề video</label>

@@ -1133,7 +1133,13 @@ def replace_video_parts(job_id: str, parts: list[dict[str, Any]]) -> list[dict[s
     now = utc_now()
     out: list[dict[str, Any]] = []
     with get_conn() as conn:
-        conn.execute("DELETE FROM media_blobs WHERE job_id = ? AND kind = 'video_preview'", (job_id,))
+        # Keep previews already written for this revision, prune obsolete parts.
+        keep = [f"vblob_{job_id}_p{int(p['part_index'])}" for p in parts
+                if str(p.get("file_path", "")).startswith(f"db://vblob_{job_id}_p")]
+        sql = "DELETE FROM media_blobs WHERE job_id = ? AND kind = 'video_preview'"
+        if keep:
+            sql += " AND id NOT IN (" + ",".join("?" for _ in keep) + ")"
+        conn.execute(sql, (job_id, *keep))
         conn.execute("DELETE FROM video_parts WHERE job_id = ?", (job_id,))
         for p in parts:
             pid = new_id("part")

@@ -39,6 +39,8 @@ from app.config import (
 from app.integrations import muse_drive
 from app.integrations.gdrive import authorize_gdrive_oauth, test_gdrive_connection
 from app.integrations.notifier import notify_job_ready, send_messenger_message, send_test_notification
+from app import director
+from app.recap import router as recap_router
 from app.integrations.tts import VOICE_CATALOG, list_elevenlabs_voices, synthesize_speech
 from app.memory import _classify_scope, _has_semantic_conflict, consolidate_feedbacks, detect_active_rule_conflicts
 
@@ -129,6 +131,8 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="HusVeo — Autonomous Short-Video Studio", lifespan=lifespan)
+app.include_router(recap_router)
+app.include_router(director.router)
 app.include_router(muse.router)
 app.include_router(muse_drive.router)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -554,6 +558,8 @@ def api_get_job(job_id: str):
 
 @app.post("/api/jobs")
 async def api_create_job(
+    genre: str = Form(""),
+    narration: str = Form(""),
     batch_id: str = Form(...),
     title: str = Form(...),
     brief: str = Form(...),
@@ -616,6 +622,13 @@ async def api_create_job(
     effective_sec = norm["max_part_sec"]
     if is_muse and norm["duration_mode"] == "exact":
         effective_sec = muse.duration(effective_sec)
+        if genre:
+            if genre not in director.GENRES or effective_sec % 10:
+                raise HTTPException(400, "Thể loại hoặc thời lượng không hợp lệ.")
+            try:
+                director.validate_cut(brief, narration.strip(), effective_sec)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
 
     saved_paths: list[str] = []
     for idx, up in enumerate(images):
@@ -665,6 +678,9 @@ async def api_create_job(
         series_id=norm["series_id"],
         experiment_id=norm["experiment_id"],
         parent_job_id=norm["parent_job_id"],
+        voice_config={"genre": genre} if genre else None,
+        voice_script=narration.strip() if genre else None,
+        language="vi" if genre and narration.strip() else "en",
     )
     out = _decorate_job(job)
     if warnings:
@@ -786,6 +802,8 @@ def api_tts_preview(req: TTSPreviewReq):
 
 @app.post("/api/voice/jobs")
 async def api_create_voice_job(
+    muse_job_id: str = Form(""),
+    muse_part_id: str = Form(""),
     batch_id: str = Form(...),
     title: str = Form(...),
     language: str = Form("vi"),
@@ -849,6 +867,14 @@ async def api_create_voice_job(
             shutil.copyfileobj(video.file, f)
         saved_video_path = str(dest)
 
+    if vmode == "muse_master":
+        master = db.get_job(muse_job_id)
+        if not master or master["source_mode"] != "muse_hook" or len(master["parts"]) != 1:
+            raise HTTPException(400, "Cần bản hình Muse đã dựng xong.")
+        part = master["parts"][0]
+        if str(part["id"]) != muse_part_id or not part.get("gdrive_file_id") or saved_video_path:
+            raise HTTPException(409, "Bản hình đã thay đổi hoặc chưa có trên Drive. Chọn lại video.")
+        max_part_sec = max(max_part_sec, int(master["max_part_sec"]) + 3)
     if vmode == "upload_video" and not saved_video_path:
         raise HTTPException(400, "Chế độ upload video cần tải lên file .mp4 gốc.")
     if vmode == "kenburns" and not saved_paths and not saved_video_path:
@@ -868,6 +894,9 @@ async def api_create_voice_job(
     }
 
     visual_brief = (brief or "").strip() or clean_script
+    if vmode == "muse_master":
+        voice_config.update(master_job=master["id"], master_file=part["gdrive_file_id"],
+                            master_attempt=master["attempt"])
     src_mode = "auto_code" if vmode == "cloud_agent" else "voiceover_direct"
 
     job = db.create_job(
@@ -921,7 +950,7 @@ async def api_voice_dub_job(
             new_vc = json.loads(voice_config_json)
             if isinstance(new_vc, dict):
                 merged_vc = dict(job.get("voice_config") or {})
-                merged_vc.update(new_vc)
+                merged_vc.update({k: v for k, v in new_vc.items() if not k.startswith("master_") and k != "visual_mode"})
                 patch["voice_config"] = merged_vc
         except Exception:
             pass
@@ -1286,7 +1315,7 @@ async def api_edit_job(
             vc_patch = json.loads(voice_config_json)
             if isinstance(vc_patch, dict):
                 merged_vc = dict(job.get("voice_config") or {})
-                merged_vc.update(vc_patch)
+                merged_vc.update({k: v for k, v in vc_patch.items() if not k.startswith("master_") and k != "visual_mode"})
                 patch["voice_config"] = merged_vc
         except Exception:
             pass

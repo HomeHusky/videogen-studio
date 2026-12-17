@@ -11,6 +11,29 @@ from app.main import app
 
 
 class MuseTest(unittest.TestCase):
+    def test_director_to_deferred_voice(self):
+        brief = "A duck jumps over the waffle press.\n\nThe duck lands on the edge of a cup."
+        script = "Vịt con thoát khỏi chiếc máy làm bánh khi chiếc nắp vừa chuẩn bị sập xuống.\nNó bật lên cao rồi đáp gọn xuống vành chiếc cốc trên bàn ăn trong bếp."
+        res = self.admin.post("/api/jobs", data=dict(batch_id=self.batch, title="Vịt", genre="comedy",
+                                                      narration=script, brief=brief, max_part_sec=20))
+        self.assertEqual(res.status_code, 200, res.text)
+        jid = res.json()["id"]
+        self.assertEqual(db.get_job(jid)["voice_script"], script)
+        self.dispatch = self.poll()["batch_id"]
+        item = self.claim(2).json()["jobs"][0]
+        self.assertEqual([s["prompt"] for s in item["segments"]], brief.split("\n\n"))
+        part = db.replace_video_parts(jid, [dict(part_index=1, total_parts=1, file_path="",
+                                               duration=20, gdrive_file_id="file12345678")])[0]
+        payload = dict(batch_id=self.batch, title="Vịt", voice_script=script, visual_mode="muse_master",
+                       muse_job_id=jid, muse_part_id="stale", tts_provider="elevenlabs", run_now=False)
+        self.assertEqual(self.admin.post("/api/voice/jobs", data=payload).status_code, 409)
+        payload["muse_part_id"] = part["id"]
+        res = self.admin.post("/api/voice/jobs", data=payload)
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertNotEqual(res.json()["id"], jid)
+        self.assertEqual(res.json()["voice_config"]["master_file"], "file12345678")
+        self.assertEqual(db.get_job(jid)["source_mode"], "muse_hook")
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

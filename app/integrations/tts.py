@@ -618,6 +618,7 @@ def dub_video_with_voiceover(
     height: int = 1920,
     fps: int = 30,
     log_cb: Callable[[str], None] | None = None,
+    preserve_cut: bool = False,
 ) -> Path:
     """
     Combine base visual video + synthesized voiceover audio (+ optional burned Safe-Zone subtitles):
@@ -655,10 +656,22 @@ def dub_video_with_voiceover(
             f"[bg][fg]overlay=(W-w)/2:(H-h)/2,fps={fps},format=yuv420p"
         )
 
+    tempo = 1.0
+    if preserve_cut:
+        if not v_stream or v_dur <= 0 or vo_dur <= 0:
+            raise ValueError("Bản hình hoặc giọng đọc không hợp lệ.")
+        target_dur = vo_dur + 0.45
+        tempo = v_dur / target_dur
+        if not 0.85 <= tempo <= 1.18:
+            raise ValueError(f"Hình {v_dur:.1f}s, giọng {vo_dur:.1f}s. "
+                             "Điều chỉnh tốc độ đọc hoặc độ dài lời kể để giữ trọn đoạn kết.")
+        v_chain += f",setpts=(PTS-STARTPTS)/{tempo:.8f},fps={fps},tpad=stop_mode=clone:stop_duration=0.15"
+
     use_subs = bool(burn_subtitles and srt_path and srt_path.exists() and srt_path.stat().st_size > 4)
     if use_subs and srt_path is not None:
         # Copy SRT into a simple temp path without spaces/colons for rock-solid FFmpeg filter parsing
-        tmp_srt = Path(tempfile.gettempdir()) / f"husveo_sub_{out_mp4.stem}.srt"
+        with tempfile.NamedTemporaryFile(suffix=".srt", delete=False) as tmp:
+            tmp_srt = Path(tmp.name)
         shutil.copy2(srt_path, tmp_srt)
         esc_srt = _escape_ff_sub_path(tmp_srt)
         style = (
@@ -675,7 +688,7 @@ def dub_video_with_voiceover(
     duck = max(0.0, min(0.8, float(bgm_volume)))
     if a_stream is not None and duck > 0.01:
         a_filter = (
-            f"[0:a]volume={duck:.2f},aresample=44100[bgm];"
+            f"[0:a]atempo={tempo:.8f},volume={duck:.2f},aresample=44100[bgm];"
             f"[1:a]volume=1.18,aresample=44100[vo];"
             f"[bgm][vo]amix=inputs=2:duration=longest:dropout_transition=2,alimiter=limit=0.95[aout]"
         )
@@ -683,7 +696,7 @@ def dub_video_with_voiceover(
         a_filter = "[1:a]volume=1.15,aresample=44100,alimiter=limit=0.95[aout]"
 
     cmd = ["ffmpeg", "-y", "-loglevel", "error"]
-    if v_dur > 0.2 and v_dur + 0.1 < target_dur:
+    if not preserve_cut and v_dur > 0.2 and v_dur + 0.1 < target_dur:
         cmd += ["-stream_loop", "-1"]
     cmd += [
         "-i", str(base_video_path),
@@ -701,10 +714,10 @@ def dub_video_with_voiceover(
         _run_ff(cmd)
     except Exception:
         # Fallback if FFmpeg build lacks libass `subtitles` filter: retry cleanly without burned subtitles
-        if use_subs:
+        if use_subs and not preserve_cut:
             log("Subtitles filter unavailable in FFmpeg build — retrying voiceover mix without burned SRT.")
             cmd_no_sub = ["ffmpeg", "-y", "-loglevel", "error"]
-            if v_dur > 0.2 and v_dur + 0.1 < target_dur:
+            if not preserve_cut and v_dur > 0.2 and v_dur + 0.1 < target_dur:
                 cmd_no_sub += ["-stream_loop", "-1"]
             cmd_no_sub += [
                 "-i", str(base_video_path),

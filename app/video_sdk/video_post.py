@@ -112,6 +112,7 @@ def process_raw_video_dropin(
     cta_pool: list[str] | None = None,
     language: str = "en",
     log_cb: Callable[[str], None] | None = None,
+    normalized_input: bool = False,
 ) -> HarnessResult:
     """
     Post-processor for external/voiceover videos:
@@ -174,7 +175,10 @@ def process_raw_video_dropin(
             str(norm_mp4),
         ]
         log("Normalizing raw clip to 9:16 1080x1920...")
-        _run_ff(norm_cmd)
+        if normalized_input and info["has_audio"] and (info["width"], info["height"]) == (width, height):
+            norm_mp4 = raw_video_path
+        else:
+            _run_ff(norm_cmd)
 
         total_dur = probe_media(norm_mp4)["duration"]
         if total_dur <= max_part_sec:
@@ -196,14 +200,17 @@ def process_raw_video_dropin(
             seg_dur = max(0.5, t1 - t0)
             body_mp4 = tmp_dir / f"body_{part_num}.mp4"
 
-            _run_ff([
-                "ffmpeg", "-y", "-loglevel", "error",
-                "-ss", f"{t0:.3f}", "-t", f"{seg_dur:.3f}",
-                "-i", str(norm_mp4),
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
-                str(body_mp4),
-            ])
+            if total_parts == 1 and normalized_input:
+                body_mp4 = norm_mp4
+            else:
+                _run_ff([
+                    "ffmpeg", "-y", "-loglevel", "error",
+                    "-ss", f"{t0:.3f}", "-t", f"{seg_dur:.3f}",
+                    "-i", str(norm_mp4),
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
+                    str(body_mp4),
+                ])
 
             # Sample frames for QA contact sheet
             f_start = _extract_frame(body_mp4, min(1.2, seg_dur * 0.25), tmp_dir / f"p{part_num}_s.png")

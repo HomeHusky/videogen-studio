@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 import base64
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -27,7 +28,7 @@ from app.integrations.tts import (
 from app.integrations.video_sources import fetch_video_from_external_source
 from app.video_sdk.harness import run_simulation_harness
 from app.video_sdk.rules import contains_vietnamese
-from app.video_sdk.video_post import process_raw_video_dropin
+from app.video_sdk.video_post import probe_media, process_raw_video_dropin
 
 _executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="video_worker")
 _scheduler = BackgroundScheduler()
@@ -611,6 +612,16 @@ def process_voiceover_job(job_id: str, raw_video_path: str | None = None) -> dic
         attempt = int(job.get("attempt") or 0) + 1
         db.update_job(job_id, status="RENDERING", attempt=attempt, error_message=None)
 
+        # Pin the selected Drive revision so a retry never uses a later edit.
+        if vc.get("visual_mode") == "muse_master" and not raw_video_path:
+            master_path = job_dir / "muse_master.mp4"
+            if not master_path.exists():
+                with muse_drive.local_video(vc["master_file"], vc["master_job"], vc["master_attempt"]) as source:
+                    temp = master_path.with_suffix(".partial")
+                    shutil.copyfile(source, temp)
+                    temp.replace(master_path)
+            raw_video_path = str(master_path)
+
         # Step 1: Synthesize speech (ElevenLabs or Local TTS)
         tts_provider = str(vc.get("tts_provider") or settings.get("local_tts_mode") or "edge_tts")
         voice_id = str(vc.get("voice_id") or "")
@@ -692,6 +703,7 @@ def process_voiceover_job(job_id: str, raw_video_path: str | None = None) -> dic
         bgm_vol = float(vc.get("bgm_volume") if vc.get("bgm_volume") is not None else 0.16)
         dub_video_with_voiceover(
             base_video_path=base_video,
+            preserve_cut=vc.get("visual_mode") == "muse_master",
             voice_audio_path=tts_res.audio_path,
             out_mp4=dubbed_mp4,
             srt_path=tts_res.srt_path,
@@ -708,6 +720,7 @@ def process_voiceover_job(job_id: str, raw_video_path: str | None = None) -> dic
         outro_title = (vc.get("outro_text") or "").strip() or None
         res = process_raw_video_dropin(
             raw_video_path=dubbed_mp4,
+            normalized_input=True,
             output_dir=job_dir,
             max_part_sec=int(job.get("max_part_sec") or settings.get("max_part_seconds", 45)),
             winner_name=outro_title,
@@ -759,25 +772,21 @@ def process_voiceover_job(job_id: str, raw_video_path: str | None = None) -> dic
 
         # Language-appropriate QA report (Vietnamese videos allow Vietnamese; English enforces 0% VI)
         vi_in_en = (lang == "en") and contains_vietnamese(script)
-        qa_score = 92 if not vi_in_en else 68
+        outputs = [probe_media(Path(part["file_path"])) for part in res.parts]
+        failures = []
+        if vi_in_en:
+            failures.append("Phát hiện tiếng Việt trong kịch bản video tiếng Anh")
+        if not all(info["has_audio"] for info in outputs):
+            failures.append("Thiếu luồng âm thanh")
+        if not all((info["width"], info["height"]) == (1080, 1920) for info in outputs):
+            failures.append("Sai kích thước khung hình")
+        if sum(info["duration"] for info in outputs) + 0.15 < tts_res.duration:
+            failures.append("Video ngắn hơn lời đọc")
         qa_report = {
-            "passed": not vi_in_en,
-            "total_score": qa_score,
-            "hard_fails": ["Phát hiện tiếng Việt trong kịch bản video tiếng Anh"] if vi_in_en else [],
-            "rules": {
-                "no_vietnamese": (not vi_in_en) if lang == "en" else True,
-                "vietnamese_ok": (lang == "vi"),
-                "voice_ok": True,
-                "subtitles_ok": burn_subs,
-                "has_winner": True,
-                "split_cta_ok": True,
-            },
-            "scores": {
-                "hook_2s": 23,
-                "visual_craft": 23,
-                "pacing_cliffhanger": 23,
-                "safezone_english": 23 if not vi_in_en else 10,
-            },
+            "passed": not failures,
+            "technical_status": "failed" if failures else "passed",
+            "hard_fails": failures,
+            "outputs": outputs,
             "voice_meta": {
                 "language": lang,
                 "tts_provider": tts_res.provider,
@@ -787,7 +796,8 @@ def process_voiceover_job(job_id: str, raw_video_path: str | None = None) -> dic
             },
             "summary_vi": (
                 f"Video giọng đọc {'Tiếng Việt' if lang == 'vi' else 'Tiếng Anh'} ({tts_res.provider}) "
-                f"dài {res.total_duration:.1f}s · {len(parts)} part · {'có phụ đề' if burn_subs else 'không phụ đề'}."
+                f"dài {res.total_duration:.1f}s · {len(parts)} phần. "
+                + (" · ".join(failures) if failures else "Đạt kiểm tra kỹ thuật. Cần duyệt nội dung và nhịp kể.")
             ),
         }
 
@@ -815,7 +825,7 @@ def process_voiceover_job(job_id: str, raw_video_path: str | None = None) -> dic
             total_duration=res.total_duration,
             num_parts=len(parts),
             qa_sheet_path=qa_sheet_ref,
-            qa_score=qa_score,
+            qa_score=None,
             qa_passed=1 if qa_report["passed"] else 0,
             qa_report=qa_report,
             claimed_by=None,
