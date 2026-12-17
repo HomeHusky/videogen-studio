@@ -11,6 +11,27 @@ from app.main import app
 
 
 class MuseTest(unittest.TestCase):
+    def test_eclipse_order(self):
+        from app import eclipse_batch as order, pipeline
+        self.assertTrue(order.enqueue_once())
+        self.assertFalse(order.enqueue_once())
+        self.dispatch = self.poll()["batch_id"]
+        claim = self.claim().json()
+        self.assertEqual([j["job_id"] for j in claim["jobs"]], [order.MASTER])
+        self.assertEqual(len(claim["jobs"][0]["segments"]), 2)
+        with patch.object(pipeline, "run_voiceover_job_async") as dub:
+            order.release_voice(order.MASTER)
+            dub.assert_not_called()
+            with patch("app.muse_qa.muse_drive.local_video"), patch(
+                    "app.muse_qa.inspect_video", return_value=({"technical_status": "PASS", "duration": 20}, None)):
+                self.send(claim, "DONE", drive_file_id="abc123456789").raise_for_status()
+            order.release_voice(order.MASTER)
+            dub.assert_called_once_with(order.DUB)
+        job = db.get_job(order.DUB)
+        self.assertEqual(job["voice_config"]["master_file"], "abc123456789")
+        self.assertEqual(job["voice_config"]["tts_provider"], "elevenlabs")
+        self.assertEqual(job["platforms"], [])
+
     def test_director_to_deferred_voice(self):
         brief = "A duck jumps over the waffle press.\n\nThe duck lands on the edge of a cup."
         script = "Vịt con thoát khỏi chiếc máy làm bánh khi chiếc nắp vừa chuẩn bị sập xuống.\nNó bật lên cao rồi đáp gọn xuống vành chiếc cốc trên bàn ăn trong bếp."

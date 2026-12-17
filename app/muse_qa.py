@@ -112,3 +112,6 @@ def check_job(job_id, fid):
                     "UPDATE video_parts SET duration=? WHERE job_id=? AND gdrive_file_id=?",
                     (float(report["duration"]), job_id, fid),
                 )
+    if passed:
+        from app.eclipse_batch import release_voice
+        release_voice(job_id)

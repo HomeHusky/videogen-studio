@@ -127,6 +127,12 @@ def _merge_form_creative_payload(
 async def lifespan(_app: FastAPI):
     db.init_db()
     pipeline.start_scheduler()
+    from app import eclipse_batch
+    try:
+        eclipse_batch.on_deploy()
+    except Exception:
+        import logging
+        logging.exception("Eclipse order could not be initialized")
     yield
 
 
