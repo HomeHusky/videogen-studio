@@ -121,6 +121,8 @@
                   <option value="comedy">Hài động vật / không lời</option>
                   <option value="drama">Phim ngắn</option><option value="game">Game đối kháng</option>
                   <option value="recap">Recap Trung → Việt</option><option value="science">Khoa học</option>
+                  <option value="history">Lịch sử</option><option value="ad">Quảng cáo</option>
+                  <option value="story">Kể chuyện</option><option value="entertainment">Giải trí</option>
                   <option value="survival">Sinh tồn</option><option value="mystery">Bí ẩn</option>
                   <option value="oddity">Chuyện lạ</option><option value="invention">Phát minh</option>
                 </select>
@@ -128,13 +130,15 @@
                   <option value="10">10 giây</option><option value="20" selected>20 giây</option><option value="30">30 giây</option><option value="40">40 giây</option><option value="50">50 giây</option><option value="60">60 giây</option>
                 </select>
               </div>
-              <label><input type="checkbox" id="narrated"> Viết lời kể tiếng Việt để lồng tiếng sau</label>
+              <label><input type="checkbox" id="narrated"> Viết lời kể tiếng Việt</label>
               <textarea id="material" rows="4" maxlength="16000" placeholder="Ý tưởng hư cấu hoặc tư liệu thực tế. Với recap, dán phụ đề hoặc diễn biến gốc, có thể dùng tiếng Trung."></textarea>
               <button class="btn" type="button" onclick="loadPopular(this,'director-list')">Tìm trên Bilibili</button>
               <button class="btn btn-primary" type="button" onclick="planVideo(this)">AI lên cảnh</button>
               <div id="director-list" style="max-height:190px;overflow:auto"></div>
             </details>
             <div id="cut-review" hidden>
+              <label><input type="checkbox" id="auto-edit" checked> Tự dựng sau khi Muse đạt QA · Có lời sẽ dùng credit ElevenLabs</label>
+              <div id="shot-list"></div>
               <p class="muted-sm" id="cut-status" role="status"></p>
               <textarea id="narration" rows="4" aria-label="Lời kể theo cảnh"></textarea>
               <button type="button" class="btn btn-sm" onclick="clearPlan()">Chuyển sang nhập tay</button>

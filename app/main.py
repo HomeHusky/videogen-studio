@@ -565,6 +565,7 @@ def api_get_job(job_id: str):
 @app.post("/api/jobs")
 async def api_create_job(
     genre: str = Form(""),
+    storyboard: str = Form(""),
     narration: str = Form(""),
     batch_id: str = Form(...),
     title: str = Form(...),
@@ -636,6 +637,12 @@ async def api_create_job(
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc
 
+    if storyboard and (not is_muse or norm["duration_mode"] != "exact"):
+        raise HTTPException(400, "Storyboard cần Muse và thời lượng cố định.")
+    try:
+        edit = director.edit_config(storyboard, genre, effective_sec, narration.strip())
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     saved_paths: list[str] = []
     for idx, up in enumerate(images):
         if not up.filename:
@@ -684,7 +691,7 @@ async def api_create_job(
         series_id=norm["series_id"],
         experiment_id=norm["experiment_id"],
         parent_job_id=norm["parent_job_id"],
-        voice_config={"genre": genre} if genre else None,
+        voice_config=edit,
         voice_script=narration.strip() if genre else None,
         language="vi" if genre and narration.strip() else "en",
     )

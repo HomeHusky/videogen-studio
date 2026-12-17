@@ -11,6 +11,28 @@ from app.main import app
 
 
 class MuseTest(unittest.TestCase):
+    def test_director_auto_edit(self):
+        import json
+        from app import editor, pipeline
+        data = dict(batch_id=self.batch, title="Trăng", genre="science",
+                    brief="A full moon rises over the pine ridge.", max_part_sec=10,
+                    storyboard=json.dumps([dict(caption="Trăng đỏ", diagram=True)]))
+        res = self.admin.post("/api/jobs", data=data)
+        self.assertEqual(res.status_code, 200, res.text)
+        jid = res.json()["id"]
+        self.dispatch = self.poll()["batch_id"]
+        claim = self.claim().json()
+        with patch.object(pipeline, "run_voiceover_job_async") as run, patch(
+                "app.muse_qa.muse_drive.local_video"), patch("app.muse_qa.inspect_video",
+                return_value=({"technical_status": "PASS", "duration": 10}, None)):
+            self.send(claim, "DONE", drive_file_id="abc123456789").raise_for_status()
+            editor.release(db.get_job(jid), "abc123456789")
+            run.assert_called_once()
+            child = db.get_job(run.call_args.args[0])
+            self.assertEqual(child["parent_job_id"], jid)
+            self.assertEqual(child["voice_config"]["master_file"], "abc123456789")
+            self.assertFalse(child["voice_script"])
+
     def test_eclipse_order(self):
         from app import eclipse_batch as order, pipeline
         self.assertTrue(order.enqueue_once())

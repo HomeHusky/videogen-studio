@@ -115,3 +115,5 @@ def check_job(job_id, fid):
     if passed:
         from app.eclipse_batch import release_voice
         release_voice(job_id)
+        from app.editor import release
+        release(job, fid)

@@ -2364,6 +2364,12 @@ async function submitJob(ev) {
     fd.append("max_part_sec", document.getElementById("job-max-part").value);
     if (activePlan) {
       fd.append("genre", activePlan.genre);
+      if (document.getElementById("auto-edit").checked) {
+        const board = activePlan.board.map((shot,i) => ({
+          ...shot, caption: document.getElementById("shot-" + i).value.trim()
+        }));
+        fd.append("storyboard", JSON.stringify(board));
+      }
       if (activePlan.narrated) {
         const script = document.getElementById("narration").value.trim();
         if (!script) return toast("Cần lời kể hoặc chuyển sang nhập tay.");
@@ -5333,7 +5339,10 @@ async function planVideo(button) {
       const title = document.getElementById("job-title");
       const brief = document.getElementById("job-brief");
       if ((brief.value || title.value) && !confirm("Thay bản nháp hiện tại bằng kịch bản mới?")) return;
-      activePlan = {genre, narrated};
+      activePlan = {genre, narrated, board: draft.board};
+      document.getElementById("shot-list").innerHTML = draft.board.map((shot,i) =>
+        `<label>${10*i}–${10*i+10}s · Muse${shot.diagram ? " + sơ đồ nguyệt thực" : ""}${shot.window ? " + tiêu đề" : " · Ghi chú cảnh"}
+        <input id="shot-${i}" maxlength="42" value="${esc(shot.caption)}"></label>`).join("");
       title.value = draft.title;
       brief.value = draft.brief;
       setJobDuration("", true, seconds);
@@ -5342,7 +5351,7 @@ async function planVideo(button) {
       lines.hidden = !narrated;
       document.getElementById("cut-review").hidden = false;
       document.getElementById("cut-status").textContent = (seconds / 10) + " clip × 10 giây · " +
-        (narrated ? "Mỗi dòng lời kể ứng với một clip. Sau khi dựng, chọn bản hình trong Voice Studio." : "Không lời · Chỉ âm thanh hiện trường.");
+        (narrated ? "Mỗi dòng lời kể ứng với một clip. Bản dựng tự động có phụ đề và chờ duyệt." : "Không lời · Chỉ âm thanh hiện trường.");
     } catch (error) { toast(error.message); }
   });
 }

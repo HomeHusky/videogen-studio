@@ -622,6 +622,12 @@ def process_voiceover_job(job_id: str, raw_video_path: str | None = None) -> dic
                     temp.replace(master_path)
             raw_video_path = str(master_path)
 
+        if vc.get("auto_cut"):
+            from app.editor import finish
+            result = finish(job, raw_video_path, job_dir, settings, batch_name)
+            _refresh_batch_status(job["batch_id"])
+            return result
+
         # Step 1: Synthesize speech (ElevenLabs or Local TTS)
         tts_provider = str(vc.get("tts_provider") or settings.get("local_tts_mode") or "edge_tts")
         voice_id = str(vc.get("voice_id") or "")
