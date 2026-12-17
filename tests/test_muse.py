@@ -33,6 +33,24 @@ class MuseTest(unittest.TestCase):
             self.assertEqual(child["voice_config"]["master_file"], "abc123456789")
             self.assertFalse(child["voice_script"])
 
+    def test_director_trial(self):
+        from app import eclipse_batch as order, pipeline
+        self.assertTrue(order.enqueue_director_trial())
+        self.assertFalse(order.enqueue_director_trial())
+        self.dispatch = self.poll()["batch_id"]
+        claim = self.claim(2).json()
+        self.assertEqual([j["job_id"] for j in claim["jobs"]], [order.TRIAL])
+        self.assertEqual(len(claim["jobs"][0]["segments"]), 2)
+        with patch.object(pipeline, "run_voiceover_job_async") as run, patch(
+                "app.muse_qa.muse_drive.local_video"), patch("app.muse_qa.inspect_video",
+                return_value=({"technical_status": "PASS", "duration": 20}, None)):
+            self.send(claim, "DONE", drive_file_id="abc123456789").raise_for_status()
+            run.assert_called_once()
+            child = db.get_job(run.call_args.args[0])
+            self.assertEqual(len(child["voice_script"].splitlines()), 2)
+            self.assertEqual(child["platforms"], [])
+            self.assertTrue(all(s["diagram"] for s in child["voice_config"]["board"]))
+
     def test_eclipse_order(self):
         from app import eclipse_batch as order, pipeline
         self.assertTrue(order.enqueue_once())

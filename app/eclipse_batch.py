@@ -66,5 +66,48 @@ def on_deploy():
     if os.getenv("RENDER_EXTERNAL_HOSTNAME") != "videogen-studio.onrender.com" or not db.IS_POSTGRES:
         return
     if db.utc_now()[:10] <= "2026-12-19":
-        enqueue_once()
+        enqueue_director_trial()
     release_voice(MASTER)
+
+
+TRIAL = "job_d4b75f819c"
+
+
+def enqueue_director_trial():
+    """One clean source and one automatic Vietnamese edit, both review only."""
+    from app.director import edit_config, validate_cut
+
+    lock = ("Vertical 9:16 locked-off realistic telephoto time lapse. One full Moon, "
+            "diameter 58% of frame width, centered at x50% y45%, Tycho crater near bottom. "
+            "Black pine ridge along bottom fifth, tallest pine at left, clear midnight navy sky. "
+            "No camera moves, cuts, text, other celestial bodies, graphics, music or speech. "
+            "Soft continuous wind in pine needles. ")
+    brief = "\n\n".join([
+        lock + "0-3s a curved umbral shadow already covering the left quarter moves right "
+        "over a silver full Moon. 3-7s the shadow deepens. 7-10s all but a narrow silver "
+        "crescent at the right edge is dim reddish brown. Preserve crater detail throughout.",
+        lock + "0-3s the dim reddish brown full Moon has just a narrow silver crescent on "
+        "its right edge. 3-7s this last sliver darkens into totality. 7-10s hold a rich "
+        "copper-red lunar disk with subtle darker shading on the left and crisp craters.",
+    ])
+    script = ("Vì sao Mặt Trăng đỏ khi nguyệt thực? Trái Đất chắn ánh nắng trực tiếp, nhưng Mặt Trăng vẫn nhận được chút ánh sáng.\n"
+              "Khí quyển tán xạ ánh sáng xanh mạnh hơn. Ánh đỏ bị bẻ cong vào vùng bóng tối, nhuộm Mặt Trăng màu đồng.")
+    validate_cut(brief, script, 20)
+    board = [{"caption": title, "diagram": True} for title in
+             ("Vì sao trăng đỏ?", "Ánh đỏ đến từ đâu?")]
+    config = edit_config(json.dumps(board), "science", 20, script)
+    now = db.utc_now()
+    batch = "batch_d4b75f819c"
+    with db.get_conn(immediate=True) as conn:
+        if not conn.execute("INSERT INTO app_settings(key,value) VALUES (?,?) ON CONFLICT(key) DO NOTHING",
+                            ("order_" + batch, now)).rowcount:
+            return False
+        conn.execute("INSERT INTO batches(id,name,status,created_at) VALUES (?,?,?,?)",
+                     (batch, "Auto Director · Nguyệt thực V2", "RUNNING", now))
+        conn.execute("""INSERT INTO jobs(id,batch_id,title,brief,max_part_sec,status,
+            source_mode,source_provider,video_type,language,voice_script,voice_config_json,
+            duration_target_seconds,source_clip_budget,created_at,updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (TRIAL, batch, "Vì sao trăng đỏ? · V2", brief, 20, "QUEUED", "muse_hook",
+             "muse_hook", "silent_game", "vi", script, json.dumps(config), 20, 2, now, now))
+    return True
