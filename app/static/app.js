@@ -1277,11 +1277,24 @@ function drivePartUrl(part) {
       ? `https://drive.google.com/file/d/${fid}/view` : "");
 }
 
+async function linkReviewCut(partId, jobId) {
+  const value = prompt(`Tải ${jobId}.mp4 lên thư mục Drive của Muse, rồi dán link file vào đây`);
+  if (!value) return;
+  const fid = googleDriveUrl(value.trim()).match(/\/file\/d\/([\w-]+)/)?.[1];
+  if (!fid) return toast("Link file Google Drive không hợp lệ");
+  try {
+    await api(`/api/parts/${partId}/drive/${fid}`, {method: "PUT"});
+    await refreshAll();
+    toast("Đã xác minh và lưu link Drive");
+  } catch (err) { toast(err.message); }
+}
+
 function drivePreviewCard(job, part, posterUrl) {
   const fileUrl = drivePartUrl(part);
-  const url = fileUrl || googleDriveUrl(job.gdrive_folder_url);
+  const stream = part?.video_url === `/api/parts/${part?.id}/stream` ? part.video_url : "";
+  const url = fileUrl || stream || googleDriveUrl(job.gdrive_folder_url);
   const image = posterUrl ? `<img src="${esc(posterUrl)}" alt="" loading="lazy" />` : "";
-  const title = fileUrl ? "Xem video trên Google Drive ↗" : "Mở thư mục Google Drive ↗";
+  const title = fileUrl ? "Xem video trên Google Drive ↗" : stream ? "Xem video trực tiếp ↗" : "Mở thư mục Google Drive ↗";
   return url
     ? `<a class="drive-preview" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${image}<span>${title}</span></a>`
     : `<div class="drive-preview">${image}<span>Chưa có link Google Drive</span></div>`;
@@ -1323,7 +1336,7 @@ function renderReviewList() {
     const ma = (j.qa_report || {}).memory_audit;
     const mas = ma ? `${ma.applied || 0}/${ma.total_active || 0}/${ma.all_passed ? 1 : 0}` : "";
     const part = (j.parts || [])[idx] || (j.parts || [])[0];
-    const previewSig = syncVideo ? "" : JSON.stringify([drivePartUrl(part), j.gdrive_folder_url, j.image_urls?.[0], j.poster_url]);
+    const previewSig = JSON.stringify([drivePartUrl(part), part?.video_url, j.gdrive_folder_url, j.image_urls?.[0], j.poster_url]);
     return `${previewSig}:${j.id}:${j.qa_report?.technical_status}:${j.qa_report?.summary_vi || ""}:${j.qa_sheet_url}:${j.title}:${j.video_type || ""}:${j.language || ""}:${j.winner || ""}:${batchNameById[j.batch_id] || ""}:${idx}:${j.qa_score}:${j.attempt || 1}:${fbc}:${mas}`;
   }).join("|");
   if (wrap.dataset.sig === sig) return;
@@ -1473,7 +1486,10 @@ function renderReviewList() {
             <div class="quiet-links" style="margin-bottom:4px;">
               ${j.gdrive_folder_url ? `<a class="text-link" href="${esc(j.gdrive_folder_url)}" target="_blank">Mở Google Drive ↗</a>` : ""}
               ${j.qa_sheet_url ? `<button type="button" class="text-link" onclick="openSheet('${j.qa_sheet_url}')">Xem bảng frame QA</button>` : ""}
-              ${syncVideo && part?.video_url
+              ${j.source_mode === "voiceover_direct" && parts.length === 1 && !drivePartUrl(part) && part?.file_path?.startsWith("db://vblob_")
+                ? `<a class="text-link" href="${esc(part.video_url)}" download="${esc(j.id)}.mp4">Tải bản dựng</a>
+                   <button class="text-link" onclick="linkReviewCut('${part.id}', '${j.id}')">Gắn link Drive</button>`
+                : syncVideo && part?.video_url
                 ? `<a class="text-link" href="${esc(part.video_url)}" download>Tải Part ${part.part_index}</a>`
                 : (drivePartUrl(part) ? `<a class="text-link" href="${esc(drivePartUrl(part))}" target="_blank" rel="noopener noreferrer">Mở Part ${part.part_index} trên Drive ↗</a>` : "")}
             </div>

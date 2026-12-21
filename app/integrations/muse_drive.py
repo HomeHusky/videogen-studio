@@ -107,7 +107,7 @@ def _source(fid, job_id, version):
     try:
         config = json.loads(_cipher().decrypt(row["encrypted_config"].encode()))
         client = _session(config)
-        r = client.get(FILES + fid, params={"fields": "name,parents,mimeType,trashed,thumbnailLink"}, timeout=15)
+        r = client.get(FILES + fid, params={"fields": "name,parents,mimeType,trashed,thumbnailLink,sha256Checksum"}, timeout=15)
         r.raise_for_status()
         meta = r.json()
         if (config["folder_id"] not in meta.get("parents", []) or meta.get("trashed")
@@ -119,6 +119,35 @@ def _source(fid, job_id, version):
     finally:
         if client is not None:
             client.close()
+
+
+@router.put("/api/parts/{part_id}/drive/{fid}")
+def link_review_cut(part_id: str, fid: str):
+    """Bind an externally uploaded cut only if it matches the persisted MP4."""
+    with db.get_conn() as conn:
+        part = conn.fetchone("""SELECT p.job_id,p.file_path,p.gdrive_file_id FROM video_parts p
+            JOIN jobs j ON j.id=p.job_id WHERE p.id=? AND j.source_mode='voiceover_direct'
+            AND j.status='PENDING_APPROVAL' AND p.total_parts=1""", (part_id,))
+    if not part or part["file_path"] != f"db://vblob_{part['job_id']}_p1.mp4":
+        raise HTTPException(404, "Không tìm thấy bản dựng đang chờ duyệt")
+    if part["gdrive_file_id"] == fid:
+        return {"ok": True}
+    blob = db.get_media_blob(f"vblob_{part['job_id']}_p1")
+    if not blob or part["gdrive_file_id"]:
+        raise HTTPException(409, "Bản dựng đã thay đổi")
+    digest = hashlib.sha256(base64.b64decode(blob["data_b64"])).hexdigest()
+    with _source(fid, part["job_id"], 1) as (_, meta):
+        if meta.get("sha256Checksum") != digest:
+            raise HTTPException(409, "File Drive không khớp với bản dựng")
+    with db.get_conn(immediate=True) as conn:
+        updated = conn.execute("""UPDATE video_parts SET gdrive_file_id=?,gdrive_web_link=?
+            WHERE id=? AND gdrive_file_id IS NULL AND job_id IN
+            (SELECT id FROM jobs WHERE status='PENDING_APPROVAL')
+            AND EXISTS (SELECT 1 FROM media_blobs WHERE id=? AND created_at=?)""",
+            (fid, f"https://drive.google.com/file/d/{fid}/view", part_id, blob["id"], blob["created_at"]))
+        if not updated.rowcount:
+            raise HTTPException(409, "Bản dựng đã thay đổi")
+    return {"ok": True}
 
 
 @contextmanager
