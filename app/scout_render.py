@@ -67,7 +67,8 @@ def timing(shots, track):
     return round(clock + .45, 3)
 
 
-def build(day, prepare=False):
+def build(day, prepare=False, wait=1200):
+    from app import scout_muse
     plan = read(day / "episode.json")
     out = day / "composition"
     shots = reference_shots(day)
@@ -79,7 +80,8 @@ def build(day, prepare=False):
     run("node", SCRIPTS / "scout_seo.cjs", cwd=day)
     run(BIN / "python.exe", "-X", "utf8", SCRIPTS / "scout_voice.py", day, cwd=day)
     track = read(out / "track.json")
-    total = timing(shots, track)
+    groups = plan.get("muse_groups")
+    total = scout_muse.arrange(track, groups) if groups is not None else timing(shots, track)
     sys.path.insert(0, str(TOOLS / "OpenMontage"))
     try:
         from lib.hyperframes_style_bridge import style_bridge
@@ -103,7 +105,8 @@ def build(day, prepare=False):
         return day / "storyboard.json"
     style = ";".join(f"{k}:{v}" for k,v in css.items())
     shutil.copyfile(MODULES / "gsap/dist/gsap.min.js", out / "gsap.min.js")
-    art = (day / "art.html").read_text(encoding="utf8")
+    art = (scout_muse.picture(day, plan["title"], board, groups, total, wait, plan.get("existing_muse"))
+           if groups else (day / "art.html").read_text(encoding="utf8"))
     cues = []
     for i, cue in enumerate(track):
         start = cue["start"]
@@ -148,9 +151,10 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--prepare", action="store_true")
     mode.add_argument("--finish", action="store_true")
+    parser.add_argument("--wait", type=int, default=1200)
     args = parser.parse_args()
     folder = args.day.resolve()
     if args.finish:
         print(finish(folder, "review.mp4")["qa"])
     else:
-        print(build(folder, args.prepare))
+        print(build(folder, args.prepare, args.wait))

@@ -64,3 +64,16 @@ class ScoutApiTest(unittest.TestCase):
         self.assertEqual(self.client.post(path).status_code, 409)
         self.assertEqual(self.client.get("/api/scout").json()["runs"][0]["status"], "APPROVED")
         self.assertFalse(db.list_publish_tasks())
+
+    def test_variant_requires_valid_source_and_preserves_daily(self):
+        self.login()
+        url = self.url + "?variant=muse"
+        self.assertEqual(self.client.put(url, json=self.report).status_code, 422)
+        self.report.update(muse_job="job_missing", muse_file="source")
+        self.assertEqual(self.client.put(url, json=self.report).status_code, 409)
+        master = dict(source_mode="muse_hook", qa_passed=True, parts=[dict(gdrive_file_id="source")])
+        with patch("app.scout_api.db.get_job", return_value=master), patch(
+                "app.scout_api.muse_drive._source", return_value=nullcontext()):
+            self.client.put(self.url, json={"stage":"PLANNING"}).raise_for_status()
+            self.client.put(url, json=self.report).raise_for_status()
+            self.assertEqual(len(self.client.get("/api/scout").json()["runs"]), 2)

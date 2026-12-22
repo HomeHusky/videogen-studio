@@ -1,5 +1,6 @@
 let scoutRuns = [];
 const scoutStages = {
+  MUSE: "Muse · Bản hình",
   RESEARCH: "Đang thu thập", PENDING_LLM: "Chờ AI biên tập", PLANNING: "Chia cảnh và tạo giọng",
   RENDERING: "Đang dựng", QA: "Kiểm tra hình và tiếng", DRIVE: "Đồng bộ Drive",
   FAILED: "Cần kiểm tra", READY: "Đã bàn giao"
@@ -20,7 +21,7 @@ function renderScout(data) {
     document.getElementById("scout-enable").checked = enabled;
     document.getElementById("scout-topic").value = topic;
   }
-  const sig = scoutRuns.map(r => r.updated_at + r.status).join("|");
+  const sig = scoutRuns.map(r => r.updated_at + r.status + r.muse_status).join("|");
   if (report.dataset.sig === sig) return;
   report.dataset.sig = sig;
   report.innerHTML = scoutRuns.map((r,i) => {
@@ -32,7 +33,10 @@ function renderScout(data) {
       <button class="btn btn-sm" onclick="copyScoutCaption('${r.job_id}')">Sao chép caption</button>` : ""}
       ${r.status === "PENDING_APPROVAL" ? `<button class="btn btn-primary btn-sm" onclick="reviewScout()">Duyệt video</button>` : ""}
       </div>
-      <div class="muted-sm">${esc(r.day)} · ${r.stories} bài · ${r.guides} hướng dẫn
+      ${r.muse_job ? `<div class="scout-bar"><strong>Muse · ${r.reused ? "Dựng lại từ cảnh có sẵn" : "Tạo cảnh mới"}</strong>
+        ${cut ? "VieNeu → HyperFrames" : pillHtml(r.muse_status)}
+        <span class="muted-sm">${esc(r.muse_job)}</span></div>` : ""}
+      <div class="muted-sm">${esc(r.day.slice(0,10))} · ${r.stories} bài · ${r.guides} hướng dẫn
         ${cut ? " · " + esc(cut.voice) + " · " + cut.duration + " giây" : ""}
         · Cập nhật ${new Date(r.updated_at).toLocaleString("vi-VN")}</div>
       ${r.error ? `<p>${esc(r.error)}</p>` : ""}
@@ -44,7 +48,7 @@ function renderScout(data) {
       </div></details>` : ""}
       ${r.notes ? `<details><summary>Ghi chú biên tập và bài học</summary><div class="scout-copy">${esc(r.notes)}</div></details>` : ""}
       ${cut ? `<details><summary>Kịch bản và caption</summary><div class="scout-copy">${esc(cut.script)}<hr>${esc(cut.caption)}</div></details>` : ""}`;
-    return i ? `<details><summary>${esc(r.day)} · ${esc(cut?.title || scoutStages[r.stage])}</summary>${body}</details>` : body;
+    return i ? `<details><summary>${esc(r.day.slice(0,10))} · ${esc(cut?.title || scoutStages[r.stage])}</summary>${body}</details>` : body;
   }).join("") || "Chưa có báo cáo của máy dựng.";
 }
 

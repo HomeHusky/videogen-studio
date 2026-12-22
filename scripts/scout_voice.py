@@ -8,12 +8,13 @@ def narrate(day):
     out.mkdir(exist_ok=True)
     tts = None
     track = []
+    nano = plan.get("voice_model") == "v3nano"
     for line in plan["lines"]:
-        name = hashlib.sha256((plan["voice"] + "\0" + line).encode()).hexdigest()[:20]
+        name = hashlib.sha256((("nano:" if nano else "") + plan["voice"] + "\0" + line).encode()).hexdigest()[:20]
         path = out / (name + ".wav")
         if not path.exists():
             if tts is None:
-                tts = Vieneu(backend="onnx")
+                tts = Vieneu(mode="v3nano") if nano else Vieneu(backend="onnx")
             tmp = path.with_suffix(".tmp.wav")
             tts.save(tts.infer(line, voice=plan["voice"]), str(tmp))
             tmp.replace(path)

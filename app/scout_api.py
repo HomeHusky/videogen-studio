@@ -3,7 +3,7 @@ from datetime import date
 import json
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field, HttpUrl, StrictBool
 
 from app import db
@@ -35,7 +35,10 @@ class Delivery(BaseModel):
 
 
 class Report(BaseModel):
-    stage: Literal["RESEARCH", "PENDING_LLM", "PLANNING", "RENDERING", "QA", "DRIVE", "FAILED", "READY"]
+    stage: Literal["RESEARCH", "PENDING_LLM", "PLANNING", "MUSE", "RENDERING", "QA", "DRIVE", "FAILED", "READY"]
+    muse_job: str | None = Field(default=None, pattern=r"^job_[a-zA-Z0-9_]+$")
+    muse_file: str | None = None
+    reused: bool = False
     stories: int = Field(default=0, ge=0)
     guides: int = Field(default=0, ge=0)
     ideas: list[Idea] = Field(default_factory=list, max_length=3)
@@ -50,8 +53,11 @@ def dashboard():
         row = conn.fetchone("SELECT value FROM app_settings WHERE key='scout_controls'")
         runs = conn.fetchall("""SELECT r.*,j.status FROM scout_runs r LEFT JOIN jobs j ON r.job_id=j.id
                                  ORDER BY r.day DESC LIMIT 14""")
-    for run in runs:
-        run.update(json.loads(run.pop("payload")))
+        for run in runs:
+            run.update(json.loads(run.pop("payload")))
+            if run.get("muse_job"):
+                source = conn.fetchone("SELECT status FROM jobs WHERE id=?", (run["muse_job"],))
+                run["muse_status"] = source["status"] if source else "DELETED"
     return {"controls": json.loads(row["value"]) if row else Controls().model_dump(), "runs": runs}
 
 
@@ -64,16 +70,26 @@ def configure(settings: Controls):
 
 
 @router.put("/runs/{day}")
-def sync(day: date, report: Report):
-    key = day.isoformat()
+def sync(day: date, report: Report, variant: str = Query("daily", pattern="^[a-z][a-z0-9-]{0,30}$")):
+    suffix = "" if variant == "daily" else "_" + variant
+    key = day.isoformat() + suffix
     cut = report.delivery
+    if report.muse_job:
+        source = db.get_job(report.muse_job)
+        if not source or source["source_mode"] != "muse_hook":
+            raise HTTPException(409, "Nguồn không phải video Muse.")
+        if cut and (not source["qa_passed"] or not report.muse_file or not any(
+                p["gdrive_file_id"] == report.muse_file for p in source["parts"])):
+            raise HTTPException(409, "Nguồn Muse đã thay đổi hoặc chưa đạt QA.")
+    elif (suffix and cut) or report.stage == "MUSE":
+        raise HTTPException(422, "Thiếu nguồn Muse")
     if (report.stage == "READY") != bool(cut) or (cut and len(report.ideas) != 3):
         raise HTTPException(422, "Cần ba ý tưởng và video đã kiểm tra để bàn giao.")
     if cut:
         with muse_drive._source(cut.file_id, "", 1, digest=cut.digest):
             pass
     now = db.utc_now()
-    jid = f"job_scout_{day:%Y%m%d}" if cut else None
+    jid = f"job_scout_{day:%Y%m%d}{suffix}" if cut else None
     payload = report.model_dump_json(exclude={"stage"})
     with db.get_conn(immediate=True) as conn:
         changed = conn.execute("""INSERT INTO scout_runs(day,stage,payload,updated_at,job_id)

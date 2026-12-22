@@ -24,6 +24,10 @@ def payload(day, stage, error=""):
     if (day / "youtube.json").exists():
         seo = read("youtube.json")
         result["ideas"] = seo["ideas"]
+    if (day / "muse.json").exists():
+        master = read("muse.json")
+        result.update(muse_job=master["job_id"], muse_file=master.get("file_id"),
+                      reused=master.get("reused", False))
     if stage == "READY":
         data = read("research.json")
         if data["status"] != "PENDING_APPROVAL" or data["video"] != "review.mp4":
@@ -48,19 +52,24 @@ def payload(day, stage, error=""):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("stage", choices=["controls", "RESEARCH", "PENDING_LLM", "PLANNING",
-                                        "RENDERING", "QA", "DRIVE", "FAILED", "READY"])
+                                        "MUSE", "RENDERING", "QA", "DRIVE", "FAILED", "READY"])
+    parser.add_argument("--variant", default="daily", type=str)
     parser.add_argument("--day", type=date.fromisoformat, default=date.today())
     parser.add_argument("--error", default="")
     args = parser.parse_args()
     key = args.day.isoformat()
+    if not re.fullmatch("[a-z][a-z0-9-]{0,30}", args.variant):
+        parser.error("Invalid variant")
+    folder = ROOT / key if args.variant == "daily" else ROOT / key / args.variant
     with _build_client(_get_base_url(None), None, None, None) as client:
         if args.stage == "controls":
             data = client.get("/api/scout").raise_for_status().json()
-            today = next((r for r in data["runs"] if r["day"] == key), {})
+            run_key = key if args.variant == "daily" else key + "_" + args.variant
+            today = next((r for r in data["runs"] if r["day"] == run_key), {})
             print(json.dumps(dict(**data["controls"], delivered=bool(today.get("job_id"))), ensure_ascii=False))
         else:
-            report = payload(ROOT / key, args.stage, args.error)
-            response = client.put(f"/api/scout/runs/{key}", json=report)
+            report = payload(folder, args.stage, args.error)
+            response = client.put(f"/api/scout/runs/{key}", params={"variant": args.variant}, json=report)
             if response.is_error:
                 print(response.status_code, response.text[:200])
             print(response.raise_for_status().json())
