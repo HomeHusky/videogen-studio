@@ -3,10 +3,10 @@ from datetime import date
 import json
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
 from pydantic import BaseModel, Field, HttpUrl, StrictBool
 
-from app import db
+from app import db, muse_qa
 from app.integrations import muse_drive
 
 router = APIRouter(prefix="/api/scout")
@@ -56,9 +56,42 @@ def dashboard():
         for run in runs:
             run.update(json.loads(run.pop("payload")))
             if run.get("muse_job"):
-                source = conn.fetchone("SELECT status FROM jobs WHERE id=?", (run["muse_job"],))
+                source = conn.fetchone("SELECT status,error_message,attempt,brief FROM jobs WHERE id=?", (run["muse_job"],))
                 run["muse_status"] = source["status"] if source else "DELETED"
+                if source and manual_allowed(source):
+                    run["manual_filename"] = muse_drive.filename(run["muse_job"], source["attempt"])
+                    run["manual_prompt"] = source["brief"]
     return {"controls": json.loads(row["value"]) if row else Controls().model_dump(), "runs": runs}
+
+
+def manual_allowed(job):
+    return (job["status"] == "FAILED" and
+            "scheduled_video_not_available" in (job["error_message"] or "").lower())
+
+
+@router.put("/master/{jid}/{fid}")
+def manual_master(jid: str, fid: str, background: BackgroundTasks):
+    job = db.get_job(jid)
+    if (not job or job["source_mode"] != "muse_hook" or not manual_allowed(job)
+            or job["parts"] or not job["title"].startswith("Scout · Muse · ")):
+        raise HTTPException(409, "Job không chờ video Muse thủ công.")
+    with muse_drive._source(fid, jid, job["attempt"]):
+        pass
+    now = db.utc_now()
+    with db.get_conn(immediate=True) as conn:
+        changed = conn.execute("""UPDATE jobs SET status='PENDING_APPROVAL',error_message=NULL,
+            muse_retry_after=NULL,qa_passed=0,qa_report_json=?,num_parts=1,updated_at=?
+            WHERE id=? AND status='FAILED' AND attempt=? AND updated_at=?""",
+            (json.dumps({"technical_status":"RUNNING"}), now, jid, job["attempt"], job["updated_at"]))
+        if not changed.rowcount:
+            raise HTTPException(409, "Job đã thay đổi.")
+        conn.execute("""INSERT INTO video_parts(id,job_id,part_index,total_parts,file_path,
+            duration,is_final,gdrive_file_id,gdrive_web_link,created_at)
+            VALUES (?,?,1,1,'',?,1,?,?,?)""",
+            (db.new_id("part"), jid, job["max_part_sec"], fid,
+             f"https://drive.google.com/file/d/{fid}/view", now))
+    background.add_task(muse_qa.check_job, jid, fid)
+    return {"ok": True}
 
 
 @router.put("/controls")

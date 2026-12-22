@@ -36,6 +36,10 @@ function renderScout(data) {
       ${r.muse_job ? `<div class="scout-bar"><strong>Muse · ${r.reused ? "Dựng lại từ cảnh có sẵn" : "Tạo cảnh mới"}</strong>
         ${cut ? "VieNeu → HyperFrames" : pillHtml(r.muse_status)}
         <span class="muted-sm">${esc(r.muse_job)}</span></div>` : ""}
+      ${r.manual_filename ? `<div class="scout-bar">
+        <span>Muse yêu cầu tạo video trong chat. Lưu file ${esc(r.manual_filename)} vào VideoGen_Pipeline.</span>
+        <button class="btn btn-sm" onclick="copyMuseRequest(${i})">Sao chép prompt Muse</button>
+        <button class="btn btn-primary btn-sm" onclick="receiveMuse(${i})">Nhận link MP4</button></div>` : ""}
       <div class="muted-sm">${esc(r.day.slice(0,10))} · ${r.stories} bài · ${r.guides} hướng dẫn
         ${cut ? " · " + esc(cut.voice) + " · " + cut.duration + " giây" : ""}
         · Cập nhật ${new Date(r.updated_at).toLocaleString("vi-VN")}</div>
@@ -50,6 +54,28 @@ function renderScout(data) {
       ${cut ? `<details><summary>Kịch bản và caption</summary><div class="scout-copy">${esc(cut.script)}<hr>${esc(cut.caption)}</div></details>` : ""}`;
     return i ? `<details><summary>${esc(r.day.slice(0,10))} · ${esc(cut?.title || scoutStages[r.stage])}</summary>${body}</details>` : body;
   }).join("") || "Chưa có báo cáo của máy dựng.";
+}
+
+async function copyMuseRequest(i) {
+  const r = scoutRuns[i];
+  const prompt = `Tạo ngay trong cuộc trò chuyện này bằng Muse Video, không dùng hook. Mỗi đoạn là một cảnh 10 giây. Ghép cắt thẳng đúng thứ tự, dọc 720×1280, 24 fps, H.264 và AAC, không chữ hay thoại. Lưu MP4 tên ${r.manual_filename} vào thư mục Drive VideoGen_Pipeline, gửi lại link. Không đăng mạng xã hội.\n\n${r.manual_prompt}`;
+  try {
+    await navigator.clipboard.writeText(prompt);
+    toast("Đã sao chép prompt Muse");
+  } catch { window.prompt("Sao chép prompt", prompt); }
+}
+
+async function receiveMuse(i) {
+  const r = scoutRuns[i];
+  const link = window.prompt("Link Drive của " + r.manual_filename);
+  if (!link) return;
+  const id = googleDriveUrl(link.trim()).match(/\/file\/d\/([\w-]+)/)?.[1];
+  if (!id) return toast("Link Drive không hợp lệ");
+  try {
+    await api(`/api/scout/master/${r.muse_job}/${id}`, {method:"PUT"});
+    toast("Đã nhận bản hình, đang kiểm tra video.");
+    await refreshAll();
+  } catch (e) { toast(e.message); }
 }
 
 function reviewScout() {

@@ -77,3 +77,24 @@ class ScoutApiTest(unittest.TestCase):
             self.client.put(self.url, json={"stage":"PLANNING"}).raise_for_status()
             self.client.put(url, json=self.report).raise_for_status()
             self.assertEqual(len(self.client.get("/api/scout").json()["runs"]), 2)
+
+    def test_manual_muse_recovery_after_hook_restriction(self):
+        from app import muse
+        self.login()
+        j = db.create_job(db.create_batch("Muse")["id"], "Scout · Muse · Sea", "scene", [], [], 20,
+                          source_mode="muse_hook", initial_status="FAILED")
+        db.update_job(j["id"], attempt=1, error_message="403 scheduled_video_not_available",
+                      muse_retry_after="2026-01-01T00:00:00+00:00")
+        with db.get_conn() as conn:
+            self.assertIsNone(conn.fetchone("SELECT id FROM jobs WHERE " + muse.READY,
+                                           (db.utc_now(), db.utc_now())))
+        self.client.put(self.url, json={"stage":"MUSE","muse_job":j["id"]}).raise_for_status()
+        run = self.client.get("/api/scout").json()["runs"][0]
+        self.assertEqual(run["manual_filename"], j["id"] + ".mp4")
+        endpoint = "/api/scout/master/" + j["id"] + "/abcdefghijk"
+        with patch("app.scout_api.muse_drive._source", return_value=nullcontext()), patch(
+                "app.scout_api.muse_qa.check_job") as qa:
+            self.client.put(endpoint).raise_for_status()
+            qa.assert_called_once_with(j["id"], "abcdefghijk")
+            self.assertEqual(self.client.put(endpoint).status_code, 409)
+        self.assertFalse(db.get_job(j["id"])["qa_passed"])

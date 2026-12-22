@@ -44,7 +44,8 @@ MAX_CLIPS = 6
 READY = """source_mode='muse_hook' AND
     (status='QUEUED'
      OR (status='MUSE_RENDERING' AND lease_until <= ?)
-     OR (status='FAILED' AND muse_retry_after IS NOT NULL AND muse_retry_after <= ?))"""
+     OR (status='FAILED' AND muse_retry_after IS NOT NULL AND muse_retry_after <= ?
+         AND lower(coalesce(error_message,'')) = replace(lower(coalesce(error_message,'')), 'scheduled_video_not_available', '')))"""
 _poll_lock = Lock()
 _last_poll = 0.0
 
@@ -885,7 +886,7 @@ _ACCOUNT_BLOCK_RE = re.compile(
     re.IGNORECASE,
 )
 _PERMANENT_FAIL_RE = re.compile(
-    r"(?:^rejected$|policy|safety|nsfw|copyright|prohibited|violat|moderation|inappropriate|invalid\s+prompt)",
+    r"(?:^rejected$|policy|safety|nsfw|copyright|prohibited|violat|moderation|inappropriate|invalid\s+prompt|scheduled_video_not_available)",
     re.IGNORECASE,
 )
 
