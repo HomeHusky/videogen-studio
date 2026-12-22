@@ -96,7 +96,7 @@ def filename(job_id, version):
 
 
 @contextmanager
-def _source(fid, job_id, version):
+def _source(fid, job_id, version, *, digest=None):
     if not re.fullmatch(r"[a-zA-Z0-9_-]{10,200}", fid or ""):
         raise HTTPException(404, "Invalid file")
     with db.get_conn() as conn:
@@ -110,8 +110,10 @@ def _source(fid, job_id, version):
         r = client.get(FILES + fid, params={"fields": "name,parents,mimeType,trashed,thumbnailLink,sha256Checksum"}, timeout=15)
         r.raise_for_status()
         meta = r.json()
+        matches = (meta.get("name") == filename(job_id, version) if digest is None
+                   else bool(digest) and digest == meta.get("sha256Checksum"))
         if (config["folder_id"] not in meta.get("parents", []) or meta.get("trashed")
-                or meta.get("name") != filename(job_id, version) or meta.get("mimeType") != "video/mp4"):
+                or not matches or meta.get("mimeType") != "video/mp4"):
             raise HTTPException(404, "File does not match Muse job")
         yield client, meta
     except (InvalidToken, ValueError, KeyError, GoogleAuthError, RequestException):
@@ -165,12 +167,12 @@ def local_video(fid, job_id, version):
         yield path
 
 
-def preview(fid, job_id, byte_range=None, poster_only=False, version=1):
+def preview(fid, job_id, byte_range=None, poster_only=False, version=1, *, digest=None):
     if not re.fullmatch(r"[a-zA-Z0-9_-]{10,200}", fid or ""):
         raise HTTPException(404, "Invalid file")
     if byte_range and not re.fullmatch(r"bytes=(?:[0-9]+-[0-9]*|-[0-9]+)", byte_range):
         raise HTTPException(416, "Invalid range")
-    source = _source(fid, job_id, version)
+    source = _source(fid, job_id, version) if digest is None else _source(fid, job_id, version, digest=digest)
     client, meta = source.__enter__()
     media = None
 

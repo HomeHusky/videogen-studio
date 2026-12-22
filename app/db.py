@@ -109,6 +109,13 @@ def _existing_columns(conn: _DBSession, table: str) -> set[str]:
 
 def init_db() -> None:
     ddl_statements = [
+        """CREATE TABLE IF NOT EXISTS scout_runs (
+            day TEXT PRIMARY KEY,
+            stage TEXT NOT NULL,
+            payload TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            job_id TEXT UNIQUE
+        )""",
         """
         CREATE TABLE IF NOT EXISTS app_settings (
             key TEXT PRIMARY KEY,

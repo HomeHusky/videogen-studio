@@ -364,7 +364,7 @@ let reviewVideoSyncRevision = 0;
 async function _doRefreshAll() {
   const previewRevision = reviewVideoSyncRevision;
   try {
-    const [bRes, jRes, pRes, sRes, vsRes, saRes, agRes, memRes, aiAccRes] = await Promise.all([
+    const [bRes, jRes, pRes, sRes, vsRes, saRes, agRes, memRes, aiAccRes, scoutRes] = await Promise.all([
       api("/api/batches"),
       api("/api/jobs"),
       api("/api/publish-tasks"),
@@ -374,7 +374,9 @@ async function _doRefreshAll() {
       api("/api/agents"),
       api("/api/memory"),
       api("/api/ai-accounts").catch(() => null),
+      api("/api/scout").catch(() => null),
     ]);
+    renderScout(scoutRes);
     state.batches = bRes.batches || [];
     state.jobs = jRes.jobs || [];
     state.publishTasks = pRes.tasks || [];
@@ -1139,7 +1141,7 @@ function renderSingleJobRow(j) {
       <div class="row-actions">
         ${primaryBtn}
         ${j.logs && j.logs.length ? `<button type="button" class="btn-chip" onclick="toggleLog('${j.id}')" title="Xem nhật ký xử lý">${ICO.log}<span>${logOpen ? "Ẩn" : "Log"}</span></button>` : ""}
-        <button type="button" class="btn-chip" onclick="openEditJob('${j.id}')" title="Sửa ý tưởng">${ICO.edit}<span>Sửa</span></button>
+        ${j.source_mode === "scout" ? "" : `<button type="button" class="btn-chip" onclick="openEditJob('${j.id}')" title="Sửa ý tưởng">${ICO.edit}<span>Sửa</span></button>`}
         <button type="button" class="icon-chip danger" onclick="deleteJob('${j.id}', this)" title="Xóa ý tưởng" aria-label="Xóa ý tưởng">${ICO.trash}</button>
       </div>
     </div>
@@ -1504,9 +1506,9 @@ function renderReviewList() {
           ${j.source_mode === "muse_hook" && parts.length === 1 && part?.gdrive_file_id ?
             `<button type="button" class="btn btn-primary" onclick="continueVoice('${esc(part.id)}')">Lồng tiếng từ bản hình này</button>` : ""}
           <div class="review-actions">
-            ${j.source_mode === "muse_hook" ? museActions(j, qa) : `<button type="button" class="btn btn-primary review-actions-primary" onclick="approveJob('${j.id}', this)">${ICO.check}<span>Duyệt &amp; Lên lịch đăng</span></button>`}
+            ${j.source_mode === "muse_hook" ? museActions(j, qa) : `<button type="button" class="btn btn-primary review-actions-primary" onclick="approveJob('${j.id}', this)">${ICO.check}<span>${j.source_mode === "scout" ? "Duyệt để tự đăng" : "Duyệt &amp; Lên lịch đăng"}</span></button>`}
             <div class="review-actions-secondary">
-              <button type="button" class="btn" onclick="openRegen('${j.id}')">${ICO.msg}<span>Chưa đồng ý</span></button>
+              ${j.source_mode === "scout" ? `<button type="button" class="btn" onclick="copyScoutCaption('${j.id}')">Sao chép caption</button>` : `<button type="button" class="btn" onclick="openRegen('${j.id}')">${ICO.msg}<span>Chưa đồng ý</span></button>`}
               <button type="button" class="btn btn-danger-ghost" style="border-color:var(--line-strong);" onclick="rejectJob('${j.id}', this)">${ICO.x}<span>Loại bỏ</span></button>
             </div>
           </div>
@@ -1813,7 +1815,7 @@ function renderScheduleList() {
   const jobById = Object.fromEntries(state.jobs.map(j => [j.id, j]));
 
   // Approved videos button badge
-  const approvedCount = state.jobs.filter(j => (j.status === "APPROVED" || j.status === "PUBLISHED") && (j.parts || []).length > 0).length;
+  const approvedCount = state.jobs.filter(j => j.source_mode !== "scout" && (j.status === "APPROVED" || j.status === "PUBLISHED") && (j.parts || []).length > 0).length;
   const schedBtn = document.getElementById("btn-sched-approved");
   if (schedBtn) schedBtn.textContent = approvedCount ? `+ Lên lịch (${approvedCount})` : "+ Lên lịch video";
 
@@ -2061,7 +2063,7 @@ async function saveEditPublishTask(btnEl) {
 }
 
 function openScheduleJobModal() {
-  const approved = state.jobs.filter(j => (j.status === "APPROVED" || j.status === "PUBLISHED") && (j.parts || []).length > 0);
+  const approved = state.jobs.filter(j => j.source_mode !== "scout" && (j.status === "APPROVED" || j.status === "PUBLISHED") && (j.parts || []).length > 0);
   const jWrap = document.getElementById("sj-jobs-list");
   if (!approved.length) {
     jWrap.innerHTML = `<div class="muted-sm" style="padding:8px;">Chưa có video đã duyệt nào. Hãy duyệt video ở tab Duyệt trước.</div>`;
@@ -2787,7 +2789,7 @@ async function approveJob(jobId, btnEl) {
   await withActionLock(`approve:${jobId}`, btnEl, "Đang duyệt...", async () => {
     try {
       const r = await api(`/api/jobs/${jobId}/approve`, { method: "POST" });
-      toast(`Đã duyệt và lên ${r.scheduled_tasks} lịch đăng.`);
+      toast(r.manual ? "Đã duyệt. Bạn tự đăng video này." : `Đã duyệt và lên ${r.scheduled_tasks} lịch đăng.`);
       await refreshAll();
     } catch (e) {
       toast(`Duyệt thất bại: ${e.message}`);

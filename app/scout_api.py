@@ -1,0 +1,108 @@
+"""Local Scout reports progress. Only a verified Drive cut becomes a review job."""
+from datetime import date
+import json
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field, HttpUrl, StrictBool
+
+from app import db
+from app.integrations import muse_drive
+
+router = APIRouter(prefix="/api/scout")
+
+
+class Controls(BaseModel):
+    enabled: StrictBool = True
+    topic: str = Field(default="", max_length=350)
+
+
+class Idea(BaseModel):
+    topic: str = Field(min_length=1, max_length=200)
+    angle: str = Field(max_length=500)
+    rationale: str = Field(max_length=1000)
+    sourceUrls: list[HttpUrl] = Field(min_length=1, max_length=10)
+
+
+class Delivery(BaseModel):
+    title: str = Field(min_length=1, max_length=100)
+    script: str = Field(min_length=1, max_length=4000)
+    caption: str = Field(min_length=1, max_length=6000)
+    voice: str = Field(max_length=100)
+    duration: float = Field(gt=0, le=360)
+    file_id: str = Field(pattern=r"^[A-Za-z0-9_-]{10,200}$")
+    digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class Report(BaseModel):
+    stage: Literal["RESEARCH", "PENDING_LLM", "PLANNING", "RENDERING", "QA", "DRIVE", "FAILED", "READY"]
+    stories: int = Field(default=0, ge=0)
+    guides: int = Field(default=0, ge=0)
+    ideas: list[Idea] = Field(default_factory=list, max_length=3)
+    notes: str = Field(default="", max_length=18000)
+    error: str = Field(default="", max_length=500)
+    delivery: Delivery | None = None
+
+
+@router.get("")
+def dashboard():
+    with db.get_conn() as conn:
+        row = conn.fetchone("SELECT value FROM app_settings WHERE key='scout_controls'")
+        runs = conn.fetchall("""SELECT r.*,j.status FROM scout_runs r LEFT JOIN jobs j ON r.job_id=j.id
+                                 ORDER BY r.day DESC LIMIT 14""")
+    for run in runs:
+        run.update(json.loads(run.pop("payload")))
+    return {"controls": json.loads(row["value"]) if row else Controls().model_dump(), "runs": runs}
+
+
+@router.put("/controls")
+def configure(settings: Controls):
+    with db.get_conn() as conn:
+        conn.execute("""INSERT INTO app_settings(key,value) VALUES('scout_controls',?)
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value""", (settings.model_dump_json(),))
+    return settings
+
+
+@router.put("/runs/{day}")
+def sync(day: date, report: Report):
+    key = day.isoformat()
+    cut = report.delivery
+    if (report.stage == "READY") != bool(cut) or (cut and len(report.ideas) != 3):
+        raise HTTPException(422, "Cần ba ý tưởng và video đã kiểm tra để bàn giao.")
+    if cut:
+        with muse_drive._source(cut.file_id, "", 1, digest=cut.digest):
+            pass
+    now = db.utc_now()
+    jid = f"job_scout_{day:%Y%m%d}" if cut else None
+    payload = report.model_dump_json(exclude={"stage"})
+    with db.get_conn(immediate=True) as conn:
+        changed = conn.execute("""INSERT INTO scout_runs(day,stage,payload,updated_at,job_id)
+            VALUES(?,?,?,?,?) ON CONFLICT(day) DO UPDATE SET stage=excluded.stage,
+            payload=excluded.payload,updated_at=excluded.updated_at,job_id=excluded.job_id
+            WHERE scout_runs.job_id IS NULL""", (key, report.stage, payload, now, jid))
+        if not changed.rowcount:
+            previous = conn.fetchone("SELECT payload FROM scout_runs WHERE day=?", (key,))
+            if cut and json.loads(previous["payload"])["delivery"]["digest"] == cut.digest:
+                return {"job_id": jid, "duplicate": True}
+            raise HTTPException(409, "Ngày này đã bàn giao video.")
+        if cut:
+            conn.execute("""INSERT INTO batches(id,name,status,created_at)
+                VALUES('batch_scout','Scout · Video mỗi sáng','COMPLETED',?) ON CONFLICT(id) DO NOTHING""", (now,))
+            conn.execute("""INSERT INTO jobs(id,batch_id,title,brief,status,source_mode,source_provider,
+                video_type,language,voice_script,total_duration,num_parts,qa_passed,created_at,updated_at)
+                VALUES(?,'batch_scout',?,?,'PENDING_APPROVAL','scout','scout','voiceover','vi',?,?,1,1,?,?)""",
+                (jid, cut.title, cut.caption, cut.script, cut.duration, now, now))
+            conn.execute("""INSERT INTO video_parts(id,job_id,part_index,total_parts,file_path,duration,
+                is_final,gdrive_file_id,gdrive_web_link,created_at) VALUES(?,?,1,1,?,?,1,?,?,?)""",
+                (db.new_id("part"), jid, "sha256:" + cut.digest, cut.duration, cut.file_id,
+                 f"https://drive.google.com/file/d/{cut.file_id}/view", now))
+    return {"job_id": jid}
+
+
+def decide(job_id, status):
+    with db.get_conn(immediate=True) as conn:
+        changed = conn.execute("""UPDATE jobs SET status=?,updated_at=? WHERE id=? AND
+            source_mode='scout' AND status='PENDING_APPROVAL'""", (status, db.utc_now(), job_id))
+        if not changed.rowcount:
+            raise HTTPException(409, "Video không còn chờ duyệt.")
+    return {"ok": True, "manual": True, "scheduled_tasks": 0, "tasks": []}

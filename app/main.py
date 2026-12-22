@@ -40,6 +40,7 @@ from app.integrations import muse_drive
 from app.integrations.gdrive import authorize_gdrive_oauth, test_gdrive_connection
 from app.integrations.notifier import notify_job_ready, send_messenger_message, send_test_notification
 from app import director
+from app import scout_api
 from app.recap import router as recap_router
 from app.integrations.tts import VOICE_CATALOG, list_elevenlabs_voices, synthesize_speech
 from app.memory import _classify_scope, _has_semantic_conflict, consolidate_feedbacks, detect_active_rule_conflicts
@@ -138,6 +139,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="HusVeo — Autonomous Short-Video Studio", lifespan=lifespan)
 app.include_router(recap_router)
+app.include_router(scout_api.router)
 app.include_router(director.router)
 app.include_router(muse.router)
 app.include_router(muse_drive.router)
@@ -285,12 +287,12 @@ def _decorate_job(j: dict[str, Any]) -> dict[str, Any]:
         fp = p.get("file_path")
         has_local = _is_part_playable(fp)
         fid = p.get("gdrive_file_id")
-        drive_preview = fid and j.get("source_mode") == "muse_hook"
+        drive_preview = fid and j.get("source_mode") in ("muse_hook", "scout")
         p["video_url"] = f"/api/parts/{p['id']}/stream" if has_local or drive_preview else None
-        if drive_preview:
+        if drive_preview and j["source_mode"] == "muse_hook":
             j["poster_url"] = f"/api/parts/{p['id']}/poster"
         p["drive_embed_url"] = f"https://drive.google.com/file/d/{fid}/preview" if fid else None
-        pct, stage, active = _get_sync_progress(j["id"], int(p.get("part_index") or 1), has_local)
+        pct, stage, active = _get_sync_progress(j["id"], int(p.get("part_index") or 1), has_local or bool(drive_preview))
         p["sync_pct"] = pct
         p["sync_stage"] = stage
         p["sync_active"] = active
@@ -373,6 +375,9 @@ def api_stream_part(part_id: str, request: Request):
     if not row:
         raise HTTPException(404, "Preview video not found")
     fp = str(row["file_path"] or "")
+    if row["source_mode"] == "scout":
+        return muse_drive.preview(row["gdrive_file_id"], row["job_id"], request.headers.get("range"),
+                                  digest=fp.removeprefix("sha256:"))
     if row["source_mode"] == "muse_hook" and row["gdrive_file_id"] and not _is_part_playable(fp):
         return muse_drive.preview(row["gdrive_file_id"], row["job_id"], request.headers.get("range"), version=row["attempt"])
     if fp.startswith("db://"):
@@ -992,9 +997,12 @@ class RegenReq(BaseModel):
 
 @app.post("/api/jobs/{job_id}/run")
 def api_run_job(job_id: str, req: RegenReq | None = None):
-    if not db.get_job(job_id):
+    job = db.get_job(job_id)
+    if not job:
         raise HTTPException(404, "Job not found")
-    if db.get_job(job_id)["source_mode"] == "muse_hook":
+    if job["source_mode"] == "scout":
+        raise HTTPException(409, "Scout chạy trên máy dựng.")
+    if job["source_mode"] == "muse_hook":
         raise HTTPException(409, "Muse nhận việc qua hook.")
     res = pipeline.run_job_async(
         job_id,
@@ -1015,6 +1023,8 @@ class ApproveReq(BaseModel):
 @app.post("/api/jobs/{job_id}/approve")
 def api_approve_job(job_id: str, req: ApproveReq | None = None):
     job = db.get_job(job_id)
+    if job and job["source_mode"] == "scout":
+        return scout_api.decide(job_id, "APPROVED")
     if job and job["source_mode"] == "muse_hook":
         return muse.approve(job, req)
     try:
@@ -1045,6 +1055,8 @@ def api_request_revision(job_id: str, req: RevisionReq):
     job = db.get_job(job_id)
     if not job:
         raise HTTPException(404, "Job not found")
+    if job["source_mode"] == "scout":
+        raise HTTPException(409, "Chọn chủ đề tiếp theo trong Scout.")
     fb_text = (req.feedback or "").strip()
     try:
         updated = db.append_job_feedback(job_id, fb_text, requeue=True)
@@ -1094,6 +1106,8 @@ async def api_revise_job_with_edits(
     job = db.get_job(job_id)
     if not job:
         raise HTTPException(404, "Job not found")
+    if job["source_mode"] == "scout":
+        raise HTTPException(409, "Video Scout được quản lý ở mục Scout.")
     if not title.strip() or not brief.strip():
         raise HTTPException(400, "Tên và kịch bản không được để trống")
 
@@ -1226,6 +1240,8 @@ async def api_edit_job(
     job = db.get_job(job_id)
     if not job:
         raise HTTPException(404, "Job not found")
+    if job["source_mode"] == "scout":
+        raise HTTPException(409, "Video Scout được quản lý ở mục Scout.")
     if not title.strip() or not brief.strip():
         raise HTTPException(400, "Tên và kịch bản không được để trống")
 
@@ -1358,6 +1374,8 @@ async def api_edit_job(
 @app.post("/api/jobs/{job_id}/requeue")
 def api_requeue_job(job_id: str):
     job = db.get_job(job_id)
+    if job and job["source_mode"] == "scout":
+        raise HTTPException(409, "Scout chạy trên máy dựng.")
     if not job:
         raise HTTPException(404, "Job not found")
     if job["source_mode"] == "muse_hook" and (job.get("parts") or job["status"] == "MUSE_RENDERING"):
@@ -1408,6 +1426,8 @@ def api_delete_job(job_id: str):
 @app.post("/api/jobs/{job_id}/reject")
 def api_reject_job(job_id: str):
     job = db.get_job(job_id)
+    if job and job["source_mode"] == "scout":
+        return scout_api.decide(job_id, "REJECTED")
     if not job:
         raise HTTPException(404, "Job not found")
     if job["source_mode"] == "muse_hook":
@@ -1690,6 +1710,8 @@ def api_schedule_approved_job(req: ScheduleApprovedJobReq):
     jobs: list[dict[str, Any]] = []
     for jid in jids:
         job = db.get_job(jid)
+        if job and job["source_mode"] == "scout":
+            raise HTTPException(409, "Video Scout chỉ đăng thủ công.")
         if not job:
             raise HTTPException(404, f"Job {jid} not found")
         if job["status"] not in ("APPROVED", "PUBLISHED") or not job.get("parts"):

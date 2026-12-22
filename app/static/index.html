@@ -80,6 +80,19 @@
         </div>
       </div>
 
+      <section id="scout" aria-label="Scout">
+        <div class="scout-bar">
+          <strong>Scout · Video mỗi sáng</strong>
+          <span id="scout-mode" class="muted-sm"></span>
+          <button class="btn btn-sm" onclick="document.getElementById('scout-form').hidden = !document.getElementById('scout-form').hidden">Cài đặt</button>
+        </div>
+        <form id="scout-form" hidden onsubmit="saveScout(event)">
+          <label><input type="checkbox" id="scout-enable"> Chạy lúc 8 giờ sáng trên máy dựng</label>
+          <label>Chủ đề ưu tiên <input id="scout-topic" maxlength="350" placeholder="Để trống để AI tự chọn"></label>
+          <button class="btn btn-sm btn-primary">Lưu cho các lần sau</button>
+        </form>
+        <div id="scout-report" aria-live="polite">Đang tải báo cáo…</div>
+      </section>
       <!-- Legacy Hourly Strip Hidden (Muse polls every 60s) -->
       <div id="hourly-countdown-bar" class="hourly-strip" style="display:none;">
         <div class="hourly-strip-left">
@@ -1894,6 +1907,7 @@
   </div>
 
   <div id="toast-wrap" class="toast-wrap"></div>
+  <script src="/static/scout.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

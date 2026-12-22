@@ -2934,3 +2934,14 @@ body.modal-open {
   .ai-nr-grid { grid-template-columns: 1fr; }
 }
 
+
+#scout {border:1px solid var(--line-strong);border-radius:16px;background:var(--bg-band);padding:16px 18px;margin:12px 0;overflow-wrap:anywhere}
+#scout .scout-bar, #scout-form:not([hidden]) {display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+#scout .scout-bar b,#scout-mode {flex:1;min-width:165px}
+#scout summary {cursor:pointer;padding-top:10px;font-weight:600;font-size:13px}
+.scout-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:12px;margin-top:10px}
+.scout-grid article,.scout-copy {padding:14px;border:1px solid var(--line);background:var(--bg);border-radius:12px;font-size:13px;line-height:1.6}
+.scout-copy {white-space:pre-wrap;max-height:320px;overflow:auto}
+.scout-grid p {margin:7px 0;color:var(--muted)}
+.scout-grid a {margin-right:12px}
+#scout-topic {background:var(--bg);color:var(--ink);border:1px solid var(--line-strong);border-radius:8px;padding:8px;width:min(370px,65vw)}
