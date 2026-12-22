@@ -88,6 +88,13 @@ def read_guide(row):
         return
 
 
+def platform_guide():
+    row = dict(source="TikTok", title="TikTok Creative Codes",
+               url="https://ads.tiktok.com/business/en/creative-codes", text="")
+    read_guide(row)
+    return row
+
+
 def collect(folder):
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / "research.json"
@@ -98,6 +105,7 @@ def collect(folder):
     result = dict(status="PENDING_LLM", stories=[], guides=[], errors={})
     seen = set()
     with ThreadPoolExecutor(max_workers=5) as pool:
+        platform = pool.submit(platform_guide)
         for name, (rows, error) in zip(FEEDS, pool.map(fetch, FEEDS)):
             if error:
                 result["errors"][name] = error
@@ -108,6 +116,11 @@ def collect(folder):
         selected = [g for g in result["guides"] if re.search(
             "how to|short.form|storytell|tutorial", g["title"], re.I)]
         list(pool.map(read_guide, (selected or result["guides"])[:5]))
+        guide = platform.result()
+        if guide["text"]:
+            result["guides"].append(guide)
+        else:
+            result["errors"]["TikTok"] = "No readable paragraphs"
     if not result["stories"] or not result["guides"]:
         raise RuntimeError(result["errors"])
     save(path, result)

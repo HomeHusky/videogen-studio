@@ -13,7 +13,8 @@ class ScoutTest(unittest.TestCase):
         self.assertTrue(row["text"].startswith("One useful"))
         self.assertFalse(list(scout.parse_feed("IT Home", raw.replace(b".com/", b".com.evil/"))))
 
-    def test_no_partial_or_duplicate_orders(self):
+    @patch("app.scout.platform_guide", return_value={"text": ""})
+    def test_no_partial_or_duplicate_orders(self, platform):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             with patch.object(scout, "fetch", return_value=([], "offline")):
@@ -27,6 +28,7 @@ class ScoutTest(unittest.TestCase):
                 self.assertEqual(data["status"], "PENDING_LLM")
                 self.assertEqual(scout.collect(folder), data)
                 self.assertEqual(fetch.call_count, len(scout.FEEDS))
+                self.assertEqual(platform.call_count, 2)
             (folder / "brief.md").write_text("IT Home and Videomaker")
             with patch("app.video_sdk.video_post.probe_media", return_value=dict(width=720,height=1280,has_audio=True)):
                 with self.assertRaises(ValueError):
